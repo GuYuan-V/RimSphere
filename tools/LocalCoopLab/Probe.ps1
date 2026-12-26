@@ -7,11 +7,16 @@ param(
     [switch]$CheckForecast,
     [switch]$CheckLetters,
     [switch]$CheckCargo,
+    [switch]$Single,
     [switch]$FullMods,
     [switch]$Render,
     [switch]$BothWindows
 )
 $ErrorActionPreference = 'Stop'
+if ($Single -and ($CheckSession -or $CheckOrders -or $CheckForecast -or $CheckLetters -or $CheckCargo -or
+    $BothWindows -or $Gap -or $PSBoundParameters.ContainsKey('Network'))) {
+    throw '单实例检查不能与双开或网络测试参数合用。'
+}
 if ($CheckCargo) {
     if ($CheckSession -or $CheckOrders -or $CheckForecast -or $CheckLetters) { throw '打包物与遗体检查需单独运行。' }
     $BothWindows = $true
@@ -37,7 +42,7 @@ if ($LASTEXITCODE) { throw '测试服编译失败。' }
 dotnet build (Join-Path $driver 'RealCoopProbe.csproj') -c Release --nologo -v:q "-p:RimWorldDir=$Game"
 if ($LASTEXITCODE) { throw '双端测试模组编译失败。' }
 
-# This additional mod is only enabled by the two newly created test profiles.
+# This additional mod is only enabled by the disposable test profiles.
 # Refuse to replace unrelated content in a similarly named mod folder.
 $id = Get-Date -Format 'yyyyMMdd-HHmmss-fff'
 $run = Join-Path $env:LOCALAPPDATA "RimSphere/CoopLab/Probe-$id"
@@ -57,6 +62,35 @@ foreach ($name in @('About/About.xml','Assemblies/RimSphere.LocalProbe.dll')) {
     Copy-Item -LiteralPath (Join-Path $driver $name) -Destination $dest
 }
 $owner = New-LabProfile $run Owner -AutoProbe -FullMods:$FullMods
+if ($Single) {
+    $list = Join-Path $owner 'Config/ModsConfig.xml'
+    $config = [xml][IO.File]::ReadAllText($list)
+    if (!$FullMods) {
+        $entry = $config.SelectSingleNode('/ModsConfigData/activeMods/li[text()="rimsphere.multiplayer"]')
+        foreach ($expansion in $config.ModsConfigData.knownExpansions.li) {
+            $node = $config.CreateElement('li')
+            $node.InnerText = $expansion
+            [void]$entry.ParentNode.InsertBefore($node, $entry)
+        }
+        $config.Save($list)
+    }
+    if ($config.ModsConfigData.activeMods.li -notcontains 'ludeon.rimworld.odyssey') {
+        throw '穿梭机检查需要启用奥德赛。'
+    }
+    [IO.File]::WriteAllText("$run/check-single.flag", '1')
+    $probe = Start-LabGame -Game $Game -Profile $owner -Quick -AutoProbe -Render -Hidden
+    Write-Host "单实例检查日志 $owner/localprobe.log"
+    if (!$probe.WaitForExit(450000)) {
+        [IO.File]::WriteAllText("$run/stop.flag", 'stop')
+        [void]$probe.WaitForExit(30000)
+        throw "检查超时，请查看进程 $($probe.Id) 和日志。"
+    }
+    $log = Get-Content -LiteralPath "$owner/localprobe.log"
+    $log | Select-String 'SINGLE_TOTAL|SINGLE FAIL|SINGLE SKIP|TRAVEL_|LAB_'
+    if ($probe.ExitCode -ne 0 -or !($log -match 'SINGLE_TOTAL pass=[1-9][0-9]* fail=0$') -or
+        !($log -match 'LAB_PASS') -or ($log -match 'SINGLE FAIL|LAB_FAIL')) { throw '单实例检查失败。' }
+    return
+}
 $friend = New-LabProfile $run Friend -AutoProbe -FullMods:$FullMods
 if ($CheckSession) { [IO.File]::WriteAllText((Join-Path $run 'check-session.flag'),'1') }
 if ($CheckOrders) { [IO.File]::WriteAllText((Join-Path $run 'check-orders.flag'),'1') }

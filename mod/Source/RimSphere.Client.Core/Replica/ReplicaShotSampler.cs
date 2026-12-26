@@ -97,7 +97,7 @@ internal sealed class ReplicaShotSampler
     {
         if (!_active.Remove(shot, out var flight) || _pending.Count >= ShotLimit) return;
         if (Observe(shot, flight, out var end, out bool landed))
-            Emit(flight, end, landed, tick, removed: true);
+            Emit(shot, flight, end, landed, tick, removed: true);
     }
 
     // x/z represent the physical point used for fog checks. y stores a draw offset only.
@@ -149,8 +149,10 @@ internal sealed class ReplicaShotSampler
         DurationTicks = (byte)Math.Clamp(ticks, 0, 255)
     };
 
-    private void Emit(Flight f, Vector3 point, bool landed, int tick, bool removed)
+    private void Emit(Thing shot, Flight f, Vector3 point, bool landed, int tick, bool removed)
     {
+        if (f.First && shot is Projectile { Launcher: Pawn pawn } && pawn.Spawned)
+            ReplicaEffectSampler.Attack(pawn, ReplicaCue.Fire, point - f.Last);
         var kind = f.Hit != null ? ProjectileImpact : landed || f.Contact ? ProjectileLanding :
             removed ? ProjectileEnd : ProjectileFlight;
         if (_pending.Count < ShotLimit && (kind != ProjectileFlight || (point - f.Last).sqrMagnitude > 0.00001f))
@@ -171,7 +173,7 @@ internal sealed class ReplicaShotSampler
                 _active.Remove(shot);
                 continue;
             }
-            Emit(f, point, landed, now, removed: false);
+            Emit(shot, f, point, landed, now, removed: false);
             if (landed || f.Contact) _active.Remove(shot);
         }
         foreach (var (tick, fx) in _pending)

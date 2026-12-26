@@ -9,8 +9,37 @@ namespace RimSphere.Client.Replica;
 /// <summary>Display only. No spawning, simulated damage, local RNG, jobs or explosions.</summary>
 internal static class ReplicaShotRenderer
 {
-    // Draw the installed flash material directly. The map's fleck manager is
-    // not ticked on the replica, so spawning a fleck would leave it frozen.
+    // Submit native particles on the buffered impact timeline. No spawned
+    // entities, emitter ticks, explosion logic or random state changes.
+    internal static void DrawBursts(Map map, DrawBatch batch, ReplicaCombatTimeline timeline)
+    {
+        if (timeline.Marks.Count == 0 || !WorldRendererUtility.DrawingMap) return;
+        var visible = Find.CameraDriver.CurrentViewRect.ExpandedBy(2);
+        int budget = 48;
+        foreach (var mark in timeline.Marks)
+        {
+            var fx = mark.Fx;
+            bool blast = fx.Kind == CombatVisualKind.Explosion;
+            float age = (float)(timeline.RenderTick - mark.EndTick) / 60f;
+            if ((!blast && !fx.IsContact) || age < 0f) continue;
+            var cell = new IntVec3((int)fx.TargetX, 0, (int)fx.TargetZ);
+            if (!visible.Contains(cell) || !cell.InBounds(map) || cell.Fogged(map)) continue;
+            var def = blast ? FleckDefOf.ExplosionFlash : FleckDefOf.ShotHit_Dirt;
+            if (def?.graphicData is not { } data || age >= def.Lifetime ||
+                data.graphicClass != typeof(Graphic_Fleck) || data.Graphic is not Graphic_Fleck graphic) continue;
+            float size = blast ? Math.Clamp(fx.Value * 1.5f, .6f, 18f) : .5f;
+            var fade = new FleckStatic { def = def, ageSecs = age, solidTimeOverride = -1f };
+            graphic.DrawFleck(new FleckDrawData
+            {
+                pos = new(fx.TargetX, def.altitudeLayer.AltitudeFor(def.altitudeLayerIncOffset), fx.TargetZ + fx.TargetLift),
+                scale = new(size, 1, size), alpha = fade.Alpha, ageSecs = age,
+                color = Color.white, id = mark.EndTick
+            }, batch);
+            if (--budget == 0) break;
+        }
+    }
+
+    // Draw the installed flash material directly.
     public static void DrawFlash(Vector3 weapon, float angle, float scale)
     {
         if (FleckDefOf.ShotFlash?.graphicData is not { } data || !float.IsFinite(scale)) return;

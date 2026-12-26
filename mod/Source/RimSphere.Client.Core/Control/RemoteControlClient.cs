@@ -331,6 +331,7 @@ public static partial class RemoteControlClient
 
     public static void OnRemoteReply(RemoteReplyPacket reply)
     {
+        if (World.TravelSync.Reply(reply)) return;
         if (HandleGotoFeedback(reply)) return;
         if (Compat.ComponentBridge.Receive(reply)) return;
         ReplicaZoneSync.OnReply(reply);

@@ -32,7 +32,7 @@ internal static class WorldPointers
         _supported = supported;
     }
 
-    private static bool Globe => Current.ProgramState == ProgramState.Playing && Current.Game?.World?.grid != null &&
+    internal static bool Globe => Current.ProgramState == ProgramState.Playing && Current.Game?.World?.grid != null &&
         WorldRendererUtility.WorldSelected && !WorldRendererUtility.WorldBackgroundNow &&
         Find.WorldCamera?.gameObject.activeInHierarchy == true;
 
@@ -89,11 +89,7 @@ internal static class WorldPointers
             foreach (var cursor in Peers.Values)
             {
                 if (now >= cursor.Until || cursor.Tile.Layer != layer) continue;
-                Vector3 radius = layer.GetTileCenter(cursor.Tile);
-                Vector3 world = layer.Origin + radius;
-                if (Vector3.Dot(radius, Find.WorldCamera.transform.position - world) <= 0f) continue;
-                Vector2 tip = GenWorldUI.WorldToUIPosition(world);
-                if (tip.x < 0 || tip.y < 0 || tip.x > Verse.UI.screenWidth || tip.y > Verse.UI.screenHeight) continue;
+                if (!TryProject(layer.Origin + layer.GetTileCenter(cursor.Tile), out var tip)) continue;
                 Rows.TryGetValue(cursor.Tile, out int index);
                 Rows[cursor.Tile] = index + 1;
                 var tail = tip + new Vector2(14f, 18f + index * 17f);
@@ -108,6 +104,15 @@ internal static class WorldPointers
             }
         }
         finally { GUI.color = color; Text.Font = font; Text.Anchor = anchor; }
+    }
+
+    internal static bool TryProject(Vector3 world, out Vector2 point)
+    {
+        point = default;
+        var radius = world - Find.WorldSelector.SelectedLayer.Origin;
+        if (Vector3.Dot(radius, Find.WorldCamera.transform.position - world) <= 0f) return false;
+        point = GenWorldUI.WorldToUIPosition(world);
+        return point.x >= 0 && point.y >= 0 && point.x <= Verse.UI.screenWidth && point.y <= Verse.UI.screenHeight;
     }
 
     private static void Arrow(Vector2 tip, Vector2 tail, Color color, float width)

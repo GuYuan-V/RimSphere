@@ -466,7 +466,9 @@ public enum MapDeltaEventKind : byte
     PawnSpawned = 8,
     PawnDespawned = 9,
     // Same event layout as earlier versions. Older clients skip unknown kinds.
-    PawnSelectionPath = 10
+    PawnSelectionPath = 10,
+    SoundCue = 11,
+    PawnEffect = 12
 }
 
 public sealed class MapDeltaEvent

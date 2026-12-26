@@ -308,6 +308,7 @@ internal static class Patch_ReplicaActivityIcon
     // local jobs or ideology assignments to drive these icons reliably.
     public static bool Prefix(Rect __0, Pawn __1)
     {
+        if (TravelPortraits.DrawStatus(__0, __1)) return false;
         if (!ReplicaReadouts.TryGet(__1, out var row) || __1.Dead) return true;
         var oldColor = GUI.color;
         try

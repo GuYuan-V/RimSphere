@@ -14,7 +14,7 @@ namespace RimSphere.Client.Replica;
 internal static class ReplicaWeaponVisuals
 {
     private readonly record struct Endpoint(int Tick, float X, float Z);
-    private readonly record struct Shot(int Tick, float Angle, ThingWithComps Weapon);
+    private readonly record struct Shot(int Tick, float Angle, ThingWithComps Weapon, bool Swing = false);
     private static readonly Dictionary<int, Shot> Shots = [];
     private static readonly HashSet<Endpoint> Ends = [];
     private static HashSet<CombatVisualEvent> _seen = [], _current = [];
@@ -33,7 +33,11 @@ internal static class ReplicaWeaponVisuals
     public static void Advance(ReplicaCombatTimeline timeline)
     {
         var marks = timeline.Marks;
-        if (marks.Count == 0 && Shots.Count == 0 && _seen.Count == 0) return;
+        if (marks.Count == 0 && Shots.Count == 0 && _seen.Count == 0)
+        {
+            _now = timeline.RenderTick;
+            return;
+        }
         var map = ReplicaClientManager.ActiveMap;
         if (!ReplicaClientManager.CurrentReplica(map) || map != Find.CurrentMap || !WorldRendererUtility.DrawingMap ||
             timeline.RenderTick < _now)
@@ -98,6 +102,15 @@ internal static class ReplicaWeaponVisuals
         (_seen, _current) = (_current, _seen);
     }
 
+    // Explicit shooter IDs cover leaning, overlapping pawns and melee. Keep the
+    // segment heuristic above for older hosts and projectiles without a launcher.
+    internal static void Attack(Pawn pawn, ReplicaClientManager.PuppetVisualState state, float angle, bool swing)
+    {
+        if (pawn.equipment?.Primary is not { } weapon || !CanHold(pawn, state, out _) ||
+            !swing && !weapon.def.IsRangedWeapon) return;
+        Shots[state.RemoteThingId] = new((int)_now, angle, weapon, swing);
+    }
+
     private static bool Matches(CombatVisualEvent fx, ReplicaClientManager.PuppetVisualState state,
         int start, float angle, float facing, bool attacking)
     {
@@ -147,6 +160,15 @@ internal static class ReplicaWeaponVisuals
         request.Aiming = true;
         var def = weapon.def;
         float age = shot ? (float)(_now - fired.Tick) : float.PositiveInfinity;
+        if (shot && fired.Swing)
+        {
+            float progress = Mathf.Clamp01(age / 17f);
+            float lean = Mathf.Sin(Mathf.PI * progress);
+            request.Angle = Mathf.Repeat(fired.Angle + (fired.Angle > 180f ? -1 : 1) *
+                Mathf.Lerp(-55f, 28f, progress), 360f);
+            request.Position += Vector3.forward.RotatedBy(request.Angle) * ((.32f + .19f * lean) * distance);
+            return request;
+        }
         float recoil = Kick(age, def.recoilPower, def.recoilRelaxation);
         float angle = shot ? fired.Angle : facing.AsAngle;
         request.Angle = Mathf.Repeat(angle + (angle > 180 ? 1f : -1f) * recoil * 3f, 360f);

@@ -140,7 +140,8 @@ public static class FogOfWarFilter
             foreach (var ev in events)
             {
                 // Seeing one tile of a route must not expose its unseen destination.
-                if (ev.Kind == MapDeltaEventKind.PawnSelectionPath) continue;
+                if (ev.Kind is MapDeltaEventKind.PawnSelectionPath or MapDeltaEventKind.SoundCue
+                    or MapDeltaEventKind.PawnEffect) continue;
                 if (ev.Kind is MapDeltaEventKind.ThingDespawned or MapDeltaEventKind.PawnDespawned ||
                     attackerOwnedThingIds.Contains(ev.ThingId) ||
                     IsPointVisible(ev.CellX + 0.5f, ev.CellZ + 0.5f, attackerPositions, sightRadius, isOpaqueCell))

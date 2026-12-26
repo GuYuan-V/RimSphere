@@ -242,7 +242,7 @@ public static class Patch_ReplicaPuppetTweener
     {
         if (ReplicaClientManager.TryGetPuppetState(___pawn, out var state))
         {
-            ___tweenedPos = state.CurrentDrawPos;
+            ___tweenedPos = state.CurrentDrawPos + state.ActionOffset;
             return false;
         }
         return true;
@@ -274,8 +274,7 @@ internal static class Patch_FinishReplicaExit
 }
 
 /// <summary>
-/// In Pure Co-op sessions, keep ONLY the host replica map's colonists on the top ColonistBar so
-/// shell-colony colonists can never appear or be clicked.
+/// Keep the host's map and its passenger groups. Never expose shell colonists.
 /// </summary>
 [HarmonyPatch(typeof(ColonistBar), "CheckRecacheEntries")]
 public static class Patch_ReplicaColonistBarFilter
@@ -286,9 +285,13 @@ public static class Patch_ReplicaColonistBarFilter
     private static readonly FieldInfo? CachedScaleField = AccessTools.Field(typeof(ColonistBar), "cachedScale");
     private static readonly FieldInfo? DrawLocsFinderField = AccessTools.Field(typeof(ColonistBar), "drawLocsFinder");
 
-    public static void Postfix(ColonistBar __instance)
+    // The native layout calculation reads Entries again. Only filter once,
+    // after a real recache, never inside those nested property reads.
+    private static void Prefix(bool ___entriesDirty, out bool __state) => __state = ___entriesDirty;
+
+    public static void Postfix(ColonistBar __instance, bool __state)
     {
-        if (!ReplicaClientManager.HasActiveReplica || !ReplicaClientManager.ShouldIsolatePureCoopReplica)
+        if (!__state || !ReplicaClientManager.HasActiveReplica || !ReplicaClientManager.ShouldIsolatePureCoopReplica)
             return;
 
         Map? replicaMap = ReplicaClientManager.ActiveMap;
@@ -307,7 +310,7 @@ public static class Patch_ReplicaColonistBarFilter
                 break;
             }
         }
-        if (!needsFilter)
+        if (!needsFilter && !TravelPortraits.HasPassengers)
             return;
 
         var filtered = new List<ColonistBar.Entry>(cachedEntries.Count);
@@ -317,6 +320,10 @@ public static class Patch_ReplicaColonistBarFilter
             if (e.map == replicaMap && e.pawn != null)
                 filtered.Add(new ColonistBar.Entry(e.pawn, e.map, 0));
         }
+
+        int groups = filtered.Count > 0 ? 1 : 0;
+        if (Find.PlaySettings.showColonistBar)
+            groups = TravelPortraits.AppendGroups(filtered, groups);
 
         cachedEntries.Clear();
         cachedEntries.AddRange(filtered);
@@ -333,7 +340,7 @@ public static class Patch_ReplicaColonistBarFilter
         if (DrawLocsFinderField?.GetValue(__instance) is ColonistBarDrawLocsFinder finder &&
             CachedDrawLocsField?.GetValue(__instance) is List<Vector2> drawLocs)
         {
-            finder.CalculateDrawLocs(drawLocs, out float newScale, filtered.Count > 0 ? 1 : 0);
+            finder.CalculateDrawLocs(drawLocs, out float newScale, groups);
             CachedScaleField?.SetValue(__instance, newScale);
         }
     }

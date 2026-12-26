@@ -30,6 +30,7 @@ internal static class ReplicaFallenColonists
     }
 
     internal static bool HasNativeCorpse(int id) => Bodies.TryGetValue(id, out var entry) && entry.Body.Spawned;
+    internal static bool ContainsPawn(int id) => Bodies.Values.Any(entry => entry.PawnId == id && entry.Body.Spawned);
 
     internal static bool Resolve(int id, out Thing thing)
     {
@@ -55,10 +56,27 @@ internal static class ReplicaFallenColonists
             pawn.Map != map || pawn.Destroyed) return false;
         pawn.DeSpawn();
         if (pawn.Spawned) return false;
+        KeepDetached(id, pawn);
+        TravelPortraits.LeftMap(id);
+        return true;
+    }
+
+    internal static void KeepDetached(int id, Pawn pawn)
+    {
         if (RecentlyRemoved.Count >= 128)
             RecentlyRemoved.Remove(RecentlyRemoved.MinBy(p => p.Value.Time).Key);
         RecentlyRemoved[id] = (pawn, Environment.TickCount64);
-        return true;
+    }
+
+    // Despawns may arrive just before the passenger list or just after it.
+    // A real corpse still owns its pawn and cannot be taken by this path.
+    internal static Pawn? TakePassenger(int id, string race)
+    {
+        if (!RecentlyRemoved.TryGetValue(id, out var saved) || Environment.TickCount64 - saved.Time > 30000 ||
+            saved.Pawn is not { Dead: false, Destroyed: false, Spawned: false, ParentHolder: null } pawn ||
+            pawn.Faction != Faction.OfPlayer || pawn.def.defName != race) return null;
+        RecentlyRemoved.Remove(id);
+        return pawn;
     }
 
     internal static void Sync(Map map, IReadOnlyDictionary<int, ReplicaCargo.Row> rows, IntVec3? requestedCell = null)

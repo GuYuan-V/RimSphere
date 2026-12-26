@@ -41,6 +41,8 @@ public sealed class ClientSession
     internal bool SupportsMotion;
     internal bool SupportsWalkRoutes;
     internal bool SupportsRoomInfo;
+    internal bool TravelReady;
+    internal readonly TokenBucketRateLimiter TravelRate = new(8, 6);
     internal bool WorldPointerReady;
     internal bool WorldPointerVisible;
     internal readonly TokenBucketRateLimiter WorldPointerRate = new(12, 3);
@@ -471,6 +473,7 @@ public sealed class RimSphereServerHost : IAsyncDisposable
             ServerCapacity = hello.SupportsRoomInfo ? Config.MaxPlayers : 0,
             RequiresPassword = hello.SupportsRoomInfo && !string.IsNullOrEmpty(Config.Password),
             SupportsWorldPointer = hello.SupportsRoomInfo,
+            SupportsTravel = hello.SupportsRoomInfo,
             AssignedPlayerId = auth.PlayerId,
             IssuedAuthToken = auth.IssuedToken,
             Role = auth.Role,
@@ -550,6 +553,9 @@ public sealed class RimSphereServerHost : IAsyncDisposable
 
             case WorldPointerPacket pointer:
                 RelayWorldPointer(session, pointer);
+                break;
+            case TravelStatePacket travel:
+                RelayTravel(session, travel);
                 break;
 
             case DiplomacyActionPacket dip:
@@ -1097,6 +1103,31 @@ public sealed class RimSphereServerHost : IAsyncDisposable
         IsCurrentSession(peer) && peer.IsManaging(key) && peer.CoopPermissions.HasFlag(ColonyPermissionFlags.View) &&
         ReplicaRouter.HasViewer(key, peer.PlayerId) && !IsAttacker(key, peer.PlayerId);
 
+    private void RelayTravel(ClientSession sender, TravelStatePacket packet)
+    {
+        lock (_streamChanges)
+        {
+            if (!IsCurrentSession(sender) || !sender.SupportsRoomInfo || !sender.TravelRate.TryConsume()) return;
+            if (packet.Subscribe && packet.SettlementKey.Length == 0)
+            {
+                sender.TravelReady = true;
+                return;
+            }
+            string key = packet.SettlementKey;
+            if (!sender.TravelReady || !TryGetLiveHost(key, out var host) || !host.TravelReady) return;
+            if (packet.Subscribe)
+            {
+                if (sender != host && IsCurrentMember(sender, key)) host.Connection.TryEnqueue(packet);
+                return;
+            }
+            if (host != sender) return;
+            foreach (string id in ReplicaRouter.GetViewers(key))
+                if (_sessionsByPlayerId.TryGetValue(id, out var viewer) && viewer != host &&
+                    viewer.TravelReady && IsCurrentMember(viewer, key))
+                    viewer.Connection.TryEnqueue(packet);
+        }
+    }
+
     private void HandleRemoteCommand(ClientSession sender, RemoteCommandPacket cmd)
     {
         lock (_streamChanges)
@@ -1138,6 +1169,8 @@ public sealed class RimSphereServerHost : IAsyncDisposable
                (!member || Database.HasActivePawnsAtSettlement(sender.PlayerId, cmd.SettlementKey))))
             : member && HasPermissionForCommand(perms, cmd);
         if (host == sender || !authorized ||
+            (cmd.Kind == RemoteCommandKind.EditTravel &&
+                (!sender.TravelReady || !host.TravelReady || !TravelStatePacket.ValidOrder(cmd))) ||
             (cmd.Kind is RemoteCommandKind.QueryComponents or RemoteCommandKind.EditComponent &&
                 (cmd.ClickedThingIds.Count != 1 || cmd.ClickedThingIds[0] <= 0 || cmd.PawnIds.Count != 0 ||
                  cmd.DefName.Length is 0 or > 256 || cmd.Label.Length > 512)) ||
@@ -1356,7 +1389,7 @@ public sealed class RimSphereServerHost : IAsyncDisposable
         RemoteCommandKind.EditBed => cmd.PawnIds.Count == 0 && perms.HasFlag(ColonyPermissionFlags.ManageLogistics),
         RemoteCommandKind.EditBill or RemoteCommandKind.EditGrower or RemoteCommandKind.ToggleForbid or RemoteCommandKind.SetWorkPriority
             => perms.HasFlag(ColonyPermissionFlags.ManageLogistics),
-        RemoteCommandKind.EditPawn => perms.HasFlag(ColonyPermissionFlags.ControlHostPawns),
+        RemoteCommandKind.EditPawn or RemoteCommandKind.EditTravel => perms.HasFlag(ColonyPermissionFlags.ControlHostPawns),
         RemoteCommandKind.EditTurret when cmd.Label == "reload"
             => perms.HasFlag(ColonyPermissionFlags.BuildAndPlan | ColonyPermissionFlags.ControlHostPawns),
         RemoteCommandKind.DesignateBuild or RemoteCommandKind.DesignateOrder

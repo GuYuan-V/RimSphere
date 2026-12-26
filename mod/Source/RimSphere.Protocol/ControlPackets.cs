@@ -38,7 +38,8 @@ public enum RemoteCommandKind : byte
     EditGrower = 18,
     EditTurret = 19,
     QueryComponents = 20,
-    EditComponent = 21
+    EditComponent = 21,
+    EditTravel = 22
 }
 
 public sealed class RemoteMenuOptionDto

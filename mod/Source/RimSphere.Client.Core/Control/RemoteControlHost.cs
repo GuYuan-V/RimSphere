@@ -64,6 +64,10 @@ public static partial class RemoteControlHost
             using var remote = new UI.CoopAccess.RemoteScope();
             switch (cmd.Kind)
             {
+                case RemoteCommandKind.EditTravel:
+                    string? rejection = World.TravelSync.Execute(map, cmd);
+                    SendReply(cmd, rejection == null, rejection ?? string.Empty);
+                    break;
                 case RemoteCommandKind.RefreshColonyPanels:
                     ReplicaHostSampler.RequestPanelRefresh(map);
                     return;

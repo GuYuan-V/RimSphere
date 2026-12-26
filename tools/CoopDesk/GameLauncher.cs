@@ -104,6 +104,25 @@ internal sealed class GameLauncher
             .Select(x => x.Value.Trim()).Where(x => x.Length > 0).ToArray() ?? [];
     }
 
+    // Copy only the five audio sliders. Never import save paths or identity settings.
+    private static string AudioPreferences()
+    {
+        string path = Path.Combine(Daily, "Prefs.xml");
+        if (!File.Exists(path)) return "";
+        try
+        {
+            using var reader = XmlReader.Create(path, new XmlReaderSettings { DtdProcessing = DtdProcessing.Prohibit });
+            var prefs = XElement.Load(reader);
+            var settings = new List<XElement>();
+            foreach (var key in new[] { "volumeMaster", "volumeGame", "volumeAmbient", "volumeMusic", "volumeUI" })
+                if (float.TryParse(prefs.Element(key)?.Value, System.Globalization.CultureInfo.InvariantCulture,
+                        out var value) && value is >= 0 and <= 1)
+                    settings.Add(new XElement(key, value));
+            return string.Join("\n", settings);
+        }
+        catch (Exception e) when (e is IOException or UnauthorizedAccessException or XmlException) { return ""; }
+    }
+
     private static string CreateRun(bool full, CancellationToken token)
     {
         byte[] list;
@@ -120,6 +139,7 @@ internal sealed class GameLauncher
         var run = Path.Combine(Lab, $"Play-{DateTime.Now:yyyyMMdd-HHmmss-fff}-{Guid.NewGuid():N}");
         if (run.Contains('=') || Directory.Exists(run))
             throw new InvalidOperationException("无法新建独立测试目录，请检查目录名称中是否包含等号。");
+        var audio = AudioPreferences();
         foreach (var role in new[] { "Owner", "Friend" })
         {
             token.ThrowIfCancellationRequested();
@@ -136,7 +156,7 @@ internal sealed class GameLauncher
                   <windowPositionX>{(owner ? 8 : 1160)}</windowPositionX><windowPositionY>45</windowPositionY>
                   <scaleRelativeToSystem>False</scaleRelativeToSystem><uiScale>1</uiScale>
                   <runInBackground>True</runInBackground>
-                  <volumeMaster>0</volumeMaster>
+                  {audio}
                   <langFolderName>ChineseSimplified (简体中文)</langFolderName>
                 </PrefsData>
                 """);

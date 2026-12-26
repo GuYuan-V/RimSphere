@@ -92,9 +92,11 @@ internal static class ReplicaAmbientFlecks
     [HarmonyPatch(typeof(FleckManager), nameof(FleckManager.FleckManagerDraw))]
     private static class Draw
     {
-        public static void Prefix(FleckManager __instance, Map ___parent)
+        public static void Prefix(FleckManager __instance, Map ___parent, DrawBatch ___drawBatch)
         {
             if (!Active(___parent) || ___parent.flecks != __instance) return;
+            try { ReplicaShotRenderer.DrawBursts(___parent, ___drawBatch, ReplicaClientManager.CombatTimeline); }
+            catch (Exception ex) { Log.WarningOnce($"[RimSphere] 跳过无法绘制的冲击效果 {ex.Message}", 515726); }
             var frame = Frames.GetOrCreateValue(__instance);
             double tick = ReplicaClientManager.VisualTicks;
             if (tick == frame.LastTick) return;

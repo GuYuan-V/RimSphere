@@ -6,7 +6,7 @@ using Rights = RimSphere.Protocol.ColonyPermissionFlags;
 
 namespace RimSphere.Tests;
 
-public sealed class CoopPresenceTests
+public sealed partial class CoopPresenceTests
 {
     private const string Home = "base-alpha";
 

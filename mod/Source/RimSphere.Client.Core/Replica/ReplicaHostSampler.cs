@@ -23,6 +23,7 @@ public static class ReplicaHostSampler
         public readonly List<MapDeltaEvent> PendingEvents = new();
         public readonly Dictionary<int, Thing> ChangedForbids = new();
         public readonly ReplicaShotSampler Shots = new();
+        public readonly ReplicaEffectSampler Effects = new();
         public readonly Dictionary<int, (PawnSignature Signature, long Stamp, int Interval)> LastSentPawns = new();
         public readonly ReplicaViewportPolicy Views = new();
         public readonly ReplicaSelectionRoutes SelectionRoutes = new();
@@ -84,6 +85,10 @@ public static class ReplicaHostSampler
     }
 
     public static bool IsSamplingMap(Map? map) => IsSamplingAny && map != null && SessionsByMap.ContainsKey(map);
+
+    internal static ReplicaEffectSampler? PresentationFor(Map? map) =>
+        IsSamplingAny && map is { Disposed: false } && SessionsByMap.TryGetValue(map, out var s) &&
+        s.ViewerCount > s.HostileFoggedViewers.Count ? s.Effects : null;
 
     internal static bool HasCameraCoverage => IsSamplingAny && SessionsByKey.Values.Any(s => s.UsingViews);
     internal static long ReducedPositions => SessionsByKey.Values.Sum(s => s.TotalReduced);
@@ -566,6 +571,9 @@ public static class ReplicaHostSampler
             }
             session.Shots.Flush(session.Map, batch);
             anyActivity |= batch.CombatVisuals.Count > 0;
+            if (session.ViewerCount > session.HostileFoggedViewers.Count)
+                session.Effects.Flush(session.Map, session.PendingEvents, batch);
+            else session.Effects.Reset();
 
             if (session.PendingEvents.Count > 0)
             {
@@ -739,35 +747,7 @@ public static class ReplicaHostSampler
         foreach (Pawn p in map.mapPawns.AllPawnsSpawned)
         {
             if (p == null || !p.Spawned) continue;
-            byte moodPct = p.needs?.mood != null
-                ? (byte)Math.Clamp((int)(p.needs.mood.CurLevelPercentage * 100f), 0, 100)
-                : (byte)100;
-
-            var look = new CompactPawnLook
-            {
-                ThingId = p.thingIDNumber,
-                KindDefIdx = snap.InternDef(p.kindDef?.defName, defLookup),
-                RaceDefIdx = snap.InternDef(p.def.defName, defLookup),
-                DisplayName = p.LabelShortCap ?? p.LabelCap ?? "Pawn",
-                Gender = (byte)p.gender,
-                FactionTag = ComputeFactionTag(p.Faction),
-                LockedToHost = Control.RemoteControlHost.IsPawnLockedToHost(p.thingIDNumber),
-                WeaponDefIdx = snap.InternDef(p.equipment?.Primary?.def.defName, defLookup),
-                DisplayOrder = p.playerSettings?.displayOrder ?? 0,
-                HairDefIdx = snap.InternDef(p.story?.hairDef?.defName, defLookup),
-                HeadTypeDefIdx = snap.InternDef(p.story?.headType?.defName, defLookup),
-                BodyTypeDefIdx = snap.InternDef(p.story?.bodyType?.defName, defLookup),
-                HairColorRgba = p.story != null ? ColorToRgba(p.story.HairColor) : 0u,
-                SkinColorRgba = p.story != null ? ColorToRgba(p.story.SkinColor) : 0u,
-                XenotypeDefIdx = snap.InternDef(p.genes?.Xenotype?.defName, defLookup),
-                MoodPercent = moodPct
-            };
-
-            if (p.apparel != null)
-            {
-                foreach (var app in p.apparel.WornApparel)
-                    look.ApparelDefIdxs.Add(snap.InternDef(app.def.defName, defLookup));
-            }
+            var look = TravelPortraits.Capture(p, snap, defLookup);
 
             if (!isHostileFogged && p.Faction == Faction.OfPlayer && p.RaceProps.Humanlike)
                 colonistsToPack.Add(p);
@@ -781,7 +761,7 @@ public static class ReplicaHostSampler
                 Z = pos.z,
                 Rotation = p.Rotation.AsByte,
                 HealthPercent = (byte)Math.Clamp((int)(p.health.summaryHealth.SummaryHealthPercent * 100f), 0, 100),
-                MoodPercent = moodPct,
+                MoodPercent = look.MoodPercent,
                 Flags = BuildPawnFlags(p, p.pather?.Moving == true)
             });
         }
@@ -857,7 +837,7 @@ public static class ReplicaHostSampler
         }
     }
 
-    private static uint ColorToRgba(Color c) =>
+    internal static uint ColorToRgba(Color c) =>
         ((uint)Math.Clamp((int)(c.r * 255f), 0, 255) << 24)
         | ((uint)Math.Clamp((int)(c.g * 255f), 0, 255) << 16)
         | ((uint)Math.Clamp((int)(c.b * 255f), 0, 255) << 8)
@@ -1033,7 +1013,7 @@ public static class ReplicaHostSampler
         return flags;
     }
 
-    private static byte ComputeFactionTag(Faction? faction)
+    internal static byte ComputeFactionTag(Faction? faction)
     {
         if (faction == null) return 0;
         if (faction == Faction.OfPlayer) return 1;

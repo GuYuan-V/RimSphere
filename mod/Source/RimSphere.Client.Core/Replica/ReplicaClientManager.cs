@@ -62,6 +62,7 @@ public static partial class ReplicaClientManager
         public int RemoteThingId;
         public required Pawn LocalPawn;
         public Vector3 CurrentDrawPos;
+        internal Vector3 ActionOffset;
         public Vector3 TargetDrawPos;
         internal readonly ReplicaWalkPlayback Walk = new();
         internal readonly ReplicaSelectionPath SelectionPath = new();
@@ -143,7 +144,7 @@ public static partial class ReplicaClientManager
     private static readonly Dictionary<Thing, int> LocalToRemoteId = new(ReferenceEqualityComparer.Instance);
     private static readonly Dictionary<int, PuppetVisualState> PuppetsByRemoteId = new();
     private static readonly Dictionary<Pawn, PuppetVisualState> PuppetsByLocalPawn = new(ReferenceEqualityComparer.Instance);
-    private static ReplicaCombatTimeline CombatTimeline = new();
+    internal static ReplicaCombatTimeline CombatTimeline { get; private set; } = new();
 
     public static LiveReplicaMapParent? ActiveParent { get; private set; }
     public static Map? ActiveMap
@@ -300,6 +301,7 @@ public static partial class ReplicaClientManager
 
     private static void ResetActiveReplica(bool notifyServer, bool releaseWithShell = false)
     {
+        World.TravelSync.CloseView(releaseWithShell);
         if (!notifyServer)
         {
             _bootstrappingPureCoopPlay = false;
@@ -335,6 +337,7 @@ public static partial class ReplicaClientManager
         PuppetsByLocalPawn.Clear();
         CombatTimeline = new();
         ReplicaWeaponVisuals.Clear();
+        ReplicaLocalEffects.Clear();
         Control.RemoteControlClient.ClearSelectionCache();
 
         // Removing the only map forces the temporary planet renderer on while it is being disposed.
@@ -763,6 +766,12 @@ public static partial class ReplicaClientManager
         {
             foreach (var ev in MapDeltaEvent.DecodeList(batch.CustomDeltaBlob))
             {
+                if (ReplicaCueBudget.IsCue(ev.Kind))
+                {
+                    if (ShouldIsolatePureCoopReplica && RimSphereRuntime.ActiveMode == PlayMode.PureCoop)
+                        ReplicaLocalEffects.Receive(ev, batch.HostTicksGame, frameMs, arrivalMs);
+                    continue;
+                }
                 if (ev.Kind == MapDeltaEventKind.PawnSelectionPath)
                 {
                     if (PuppetsByRemoteId.TryGetValue(ev.ThingId, out var selected))
@@ -1034,6 +1043,7 @@ public static partial class ReplicaClientManager
             if (LoadingDeltas.Count > 1) CompactLoadingDeltas();
             while (LoadingDeltas.TryDequeue(out var batch))
                 ApplyDeltaBatch(batch);
+            if (!_buildingThings) TravelPortraits.Tick();
         }
 
         // Keep multiple movement samples even when the transport drains a burst in one frame.
@@ -1062,6 +1072,7 @@ public static partial class ReplicaClientManager
             puppet.CurrentDrawPos = new Vector3(point.X, puppet.TargetDrawPos.y, point.Z);
         }
         ReplicaWeaponVisuals.Advance(CombatTimeline);
+        ReplicaLocalEffects.Update(timeMs);
     }
 
     // Check each cell touched by the short correction, including both neighbours
@@ -1447,7 +1458,7 @@ public static partial class ReplicaClientManager
             play.mapUI?.colonistBar?.MarkColonistsDirty();
     }
 
-    private static void ApplyFallbackPawnAppearance(Pawn pawn, MapSnapshotData snap, CompactPawnLook look)
+    internal static void ApplyFallbackPawnAppearance(Pawn pawn, MapSnapshotData snap, CompactPawnLook look)
     {
         try
         {
@@ -1497,7 +1508,7 @@ public static partial class ReplicaClientManager
         }
     }
 
-    private static void RestoreReplicaGear(Pawn pawn, MapSnapshotData snap, CompactPawnLook look, bool generated)
+    internal static void RestoreReplicaGear(Pawn pawn, MapSnapshotData snap, CompactPawnLook look, bool generated)
     {
         try
         {
@@ -1572,9 +1583,11 @@ public static partial class ReplicaClientManager
                         Faction? pf = ReplicaHostility.FactionFor(ev.Flags);
                         IntVec3 pcell = new IntVec3(ev.CellX, 0, ev.CellZ);
                         if (!pcell.InBounds(map)) break;
-                        Pawn newPawn = PawnGenerator.GeneratePawn(new PawnGenerationRequest(pk, pf, PawnGenerationContext.NonPlayer, forceGenerateNewPawn: true, allowDead: false, allowDowned: true));
-                        if (!string.IsNullOrEmpty(ev.Label)) newPawn.Name = new NameSingle(ev.Label);
-                        try { ReplicaPawnRegistration.Spawn(map, newPawn, pcell, new Rot4(ev.Rotation), ev.ThingId, false); }
+                        var passenger = TravelPortraits.TakeLanding(ev, out bool locked);
+                        Pawn newPawn = passenger ?? PawnGenerator.GeneratePawn(new PawnGenerationRequest(pk, pf, PawnGenerationContext.NonPlayer, forceGenerateNewPawn: true, allowDead: false, allowDowned: true));
+                        if (!string.IsNullOrEmpty(ev.Label) && (passenger == null || newPawn.Name == null))
+                            newPawn.Name = new NameSingle(ev.Label);
+                        try { ReplicaPawnRegistration.Spawn(map, newPawn, pcell, new Rot4(ev.Rotation), ev.ThingId, passenger != null); }
                         catch
                         {
                             ReplicaPawnRegistration.DiscardFailedSpawn(map, newPawn);
@@ -1588,6 +1601,7 @@ public static partial class ReplicaClientManager
                             TargetDrawPos = new Vector3(ev.CellX + 0.5f, newPawn.def.Altitude, ev.CellZ + 0.5f),
                             HealthPercent = 100,
                             Flags = (byte)(ev.Flags & ReplicaHostilityFlags.Hostile),
+                            LockedToHost = locked,
                             DisplayName = ev.Label
                         };
                         RegisterReplicaThing(ev.ThingId, newPawn);

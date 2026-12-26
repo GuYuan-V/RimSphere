@@ -58,6 +58,7 @@ public enum PacketType : ushort
     DiplomacyAction = 0x0107,
     DiplomacyState = 0x0108,
     WorldPointer = 0x0109,
+    TravelState = 0x010a,
     ExchangePost = 0x0110,
     ExchangeList = 0x0111,
     ExchangeBuy = 0x0112,

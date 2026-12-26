@@ -42,6 +42,22 @@
     <canHaveMap>true</canHaveMap>
   </WorldObjectDef>
 
+  <WorldObjectDef>
+    <defName>RimSphere_TravelMarker</defName>
+    <label>共管远行队</label>
+    <description>房主星球上正在行动的队伍或运输机。</description>
+    <worldObjectClass>RimSphere.Client.World.TravelMarker</worldObjectClass>
+    <texture>World/WorldObjects/Caravan</texture>
+    <expandingIconTexture>World/WorldObjects/Expanding/Caravan</expandingIconTexture>
+    <saved>false</saved>
+    <selectable>true</selectable>
+    <useDynamicDrawer>true</useDynamicDrawer>
+    <expandingIcon>true</expandingIcon>
+    <expandingIconPriority>101</expandingIconPriority>
+    <expandMore>true</expandMore>
+    <canHaveMap>false</canHaveMap>
+  </WorldObjectDef>
+
   <GenStepDef>
     <defName>RimSphere_ReplicaGenStep</defName>
     <order>100000</order>

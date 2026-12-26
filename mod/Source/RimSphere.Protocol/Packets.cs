@@ -97,6 +97,7 @@ public sealed class WelcomePacket : IPacket
     public int ServerCapacity { get; set; }
     public bool RequiresPassword { get; set; }
     public bool SupportsWorldPointer { get; set; }
+    public bool SupportsTravel { get; set; }
 
     public void Write(BinaryPackWriter w)
     {
@@ -108,7 +109,7 @@ public sealed class WelcomePacket : IPacket
         w.WriteList(ServerRequiredMods, static (bw, m) => m.Write(bw));
         w.WriteVarInt32(AllowedClientOptionalModCount);
         w.WriteVarInt64(ServerUnixTime);
-        bool includeInfo = ServerCapacity > 0 || ServerDescription.Length > 0 || RequiresPassword || SupportsWorldPointer;
+        bool includeInfo = ServerCapacity > 0 || ServerDescription.Length > 0 || RequiresPassword || SupportsWorldPointer || SupportsTravel;
         if (MotionTicket.Length > 0 || includeInfo) w.WriteBytes(MotionTicket);
         if (includeInfo)
         {
@@ -117,7 +118,8 @@ public sealed class WelcomePacket : IPacket
             w.WriteBool(RequiresPassword);
             // Keep the existing Hello byte (including motion negotiation) unchanged.
             // Older room-info clients ignore the optional capability byte here.
-            if (SupportsWorldPointer) w.WriteByte(1);
+            if (SupportsWorldPointer || SupportsTravel)
+                w.WriteByte((byte)((SupportsWorldPointer ? 1 : 0) | (SupportsTravel ? 2 : 0)));
         }
     }
 
@@ -146,7 +148,12 @@ public sealed class WelcomePacket : IPacket
                 p.ServerDescription = r.ReadString();
                 p.ServerCapacity = r.ReadVarInt32();
                 p.RequiresPassword = r.ReadBool();
-                p.SupportsWorldPointer = r.Remaining == 1 && (r.ReadByte() & 1) != 0;
+                if (r.Remaining == 1)
+                {
+                    byte flags = r.ReadByte();
+                    p.SupportsWorldPointer = (flags & 1) != 0;
+                    p.SupportsTravel = (flags & 2) != 0;
+                }
             }
         }
         return p;
@@ -809,6 +816,7 @@ public static class PacketRegistry
             PacketType.DiplomacyAction => DiplomacyActionPacket.Read(ref r),
             PacketType.DiplomacyState => DiplomacyStatePacket.Read(ref r),
             PacketType.WorldPointer => WorldPointerPacket.Read(ref r),
+            PacketType.TravelState => TravelStatePacket.Read(ref r),
             PacketType.ExchangePost => ExchangePostPacket.Read(ref r),
             PacketType.ExchangeList => ExchangeListPacket.Read(ref r),
             PacketType.ExchangeBuy => ExchangeBuyPacket.Read(ref r),

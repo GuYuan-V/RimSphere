@@ -211,6 +211,7 @@ public static class RimSphereRuntime
         UI.CoopAccess.Clear();
         Replica.CoopSelections.Clear();
         World.WorldPointers.Clear();
+        World.TravelSync.Disconnect();
         Replica.ReplicaHostSampler.ClearAll();
         Replica.ReplicaClientManager.CloseReplica(notifyServer: false, sceneUnloaded: sceneUnloaded);
     }
@@ -236,6 +237,7 @@ public static class RimSphereRuntime
         {
             Replica.CoopSelections.Tick();
             World.WorldPointers.Tick();
+            World.TravelSync.Tick();
             if (Replica.ReplicaClientManager.HasActiveReplica)
             {
                 Replica.ReplicaClientManager.ReportViewport();
@@ -343,6 +345,7 @@ public static class RimSphereRuntime
                 ServerDescription = PublicRoomListing.Text(welcome.ServerDescription, PublicRoomListing.DescriptionLimit);
                 _serverCapacity = welcome.ServerCapacity;
                 World.WorldPointers.Connect(welcome.SupportsWorldPointer);
+                World.TravelSync.Connect(welcome.SupportsTravel);
                 _serverLocked = welcome.RequiresPassword || _lastPassword.Length > 0;
                 LocalPlayerId = welcome.AssignedPlayerId;
                 UI.ChatAlerts.Clear();
@@ -482,6 +485,10 @@ public static class RimSphereRuntime
 
             case ReplicaStreamStatePacket streamState:
                 Replica.ReplicaHostSampler.OnStreamState(streamState);
+                World.TravelSync.StreamChanged(streamState);
+                break;
+            case TravelStatePacket travel:
+                World.TravelSync.Receive(travel);
                 break;
 
             case ReplicaViewportPacket viewport:

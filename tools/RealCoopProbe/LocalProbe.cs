@@ -45,6 +45,13 @@ internal static partial class Trial
     {
         folder = dir.FullName;
         run = dir.Parent!.FullName;
+        if (File.Exists(Path.Combine(run, "check-single.flag")))
+        {
+            if (!isOwner || !dir.Parent.Name.StartsWith("Probe-", StringComparison.Ordinal) ||
+                !Environment.GetCommandLineArgs().Contains("-quicktest") ||
+                Directory.EnumerateFiles(run, "check-*.flag").Count() != 1) return;
+            checkSingle = true;
+        }
         checkSession = dir.Parent.Name.StartsWith("Probe-", StringComparison.Ordinal) &&
             File.Exists(Path.Combine(run, "check-session.flag"));
         owner = isOwner;
@@ -69,13 +76,13 @@ internal static partial class Trial
             postfix: new HarmonyMethod(typeof(Trial), nameof(Tick)) { after = ["rimsphere.multiplayer"] });
         patch.Patch(AccessTools.Method(typeof(Client), nameof(Client.Connect)),
             prefix: new HarmonyMethod(typeof(Trial), nameof(AllowConnect)));
-        if (owner)
+        if (owner && !checkSingle)
             patch.Patch(AccessTools.Method(typeof(Client), "HandleIncomingCoopRequest"),
                 prefix: new HarmonyMethod(typeof(Trial), nameof(Approve)));
     }
 
     private static bool AllowConnect(string address, PlayMode mode) =>
-        address == endpoint && mode == (owner ? PlayMode.Independent : PlayMode.PureCoop);
+        !checkSingle && address == endpoint && mode == (owner ? PlayMode.Independent : PlayMode.PureCoop);
 
     private static bool Approve(CoopJoinRequestPacket req)
     {
@@ -113,7 +120,7 @@ internal static partial class Trial
             if (now > 420000) { Finish("timeout"); return; }
             if (File.Exists(Path.Combine(run, "stop.flag")) || File.Exists(Path.Combine(folder, "stop.flag")))
             { Finish("stop"); return; }
-            if (owner && File.Exists(Path.Combine(run, "Friend", "finished.flag")))
+            if (owner && !checkSingle && File.Exists(Path.Combine(run, "Friend", "finished.flag")))
             { Finish("friend finished"); return; }
             if (LongEventHandler.AnyEventNowOrWaiting)
             {
@@ -121,6 +128,12 @@ internal static partial class Trial
                 return;
             }
             bool playing = Current.ProgramState == ProgramState.Playing && Current.Game != null;
+            if (checkSingle)
+            {
+                if (Client.IsConnected || Client.IsConnecting) { Finish("unexpected connection"); return; }
+                if (playing) TickSingle();
+                return;
+            }
             if (returning)
             {
                 if (Current.ProgramState == ProgramState.Entry && now >= returnedAt + 1500 &&
@@ -303,7 +316,7 @@ internal static partial class Trial
         try
         {
             Log($"exit reason={reason} moves={steps} reports={reports}");
-            if (!owner)
+            if (!owner || checkSingle)
             {
                 Log(reason == "completed" ? "LAB_PASS" : "LAB_FAIL");
                 File.WriteAllText(Path.Combine(folder, "finished.flag"), reason);

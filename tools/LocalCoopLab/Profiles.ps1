@@ -1,3 +1,21 @@
+function Get-LabAudioPreferences {
+    $prefs = Join-Path $env:USERPROFILE 'AppData/LocalLow/Ludeon Studios/RimWorld by Ludeon Studios/Config/Prefs.xml'
+    if (!(Test-Path -LiteralPath $prefs -PathType Leaf)) { return '' }
+    try {
+        $doc = [xml][IO.File]::ReadAllText($prefs)
+        $culture = [Globalization.CultureInfo]::InvariantCulture
+        $audio = foreach ($name in 'volumeMaster','volumeGame','volumeAmbient','volumeMusic','volumeUI') {
+            $node = $doc.SelectSingleNode("/PrefsData/$name")
+            [float]$value = 0
+            if ($node -and [float]::TryParse($node.InnerText, [Globalization.NumberStyles]::Float, $culture, [ref]$value) -and
+                $value -ge 0 -and $value -le 1) {
+                "<$name>$($value.ToString($culture))</$name>"
+            }
+        }
+        return ($audio -join [Environment]::NewLine)
+    } catch { return '' }
+}
+
 function New-LabProfile {
     param([string]$Run, [ValidateSet('Owner','Friend')][string]$Role, [switch]$AutoProbe, [switch]$FullMods)
     $folder = Join-Path $Run $Role
@@ -63,6 +81,7 @@ function New-LabProfile {
         if ($AutoProbe) { $mods = $mods.Replace('</activeMods>','  <li>rimsphere.localprobe</li></activeMods>') }
         [IO.File]::WriteAllText((Join-Path $config 'ModsConfig.xml'), $mods, $utf8)
     }
+    $audio = if ($AutoProbe) { '<volumeMaster>0</volumeMaster>' } else { Get-LabAudioPreferences }
     $preferences = @"
 <?xml version="1.0" encoding="utf-8"?>
 <PrefsData>
@@ -71,7 +90,7 @@ function New-LabProfile {
   <windowPositionX>$left</windowPositionX><windowPositionY>45</windowPositionY>
   <scaleRelativeToSystem>False</scaleRelativeToSystem><uiScale>1</uiScale>
   <runInBackground>True</runInBackground>
-  <volumeMaster>0</volumeMaster>
+  $audio
   <langFolderName>ChineseSimplified (简体中文)</langFolderName>
 </PrefsData>
 "@
@@ -90,7 +109,7 @@ function New-LabProfile {
 }
 
 function Start-LabGame {
-    param([string]$Game, [string]$Profile, [switch]$Quick, [switch]$BootProbe, [switch]$AutoProbe, [switch]$Render)
+    param([string]$Game, [string]$Profile, [switch]$Quick, [switch]$BootProbe, [switch]$AutoProbe, [switch]$Render, [switch]$Hidden)
     $options = @(('"-savedatafolder=' + $Profile + '"'), '-NoFileLog', '-NoCrashDialog')
     if ($BootProbe) { $options += @('-Headless','-QuitAfterBoot') }
     if ($AutoProbe) {
@@ -106,6 +125,6 @@ function Start-LabGame {
         RedirectStandardError = Join-Path $Profile 'errors.log'
         PassThru = $true
     }
-    if ($BootProbe -or ($AutoProbe -and !$Render)) { $launch.WindowStyle = 'Hidden' }
+    if ($Hidden -or $BootProbe -or ($AutoProbe -and !$Render)) { $launch.WindowStyle = 'Hidden' }
     Start-Process @launch
 }

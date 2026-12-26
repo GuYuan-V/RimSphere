@@ -69,6 +69,9 @@ public static class ReplicaCatchUp
             {
                 foreach (var ev in MapDeltaEvent.DecodeList(frame.CustomDeltaBlob))
                 {
+                    // Loading a map must not replay a backlog of sounds or attacks.
+                    // Current sustained effects are refreshed after joining.
+                    if (ReplicaCueBudget.IsCue(ev.Kind)) continue;
                     if (ev.Kind is MapDeltaEventKind.PawnSpawned or MapDeltaEventKind.PawnDespawned)
                         pawns.Remove(ev.ThingId);
                     events.Add(ev);
