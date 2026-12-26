@@ -1,0 +1,521 @@
+using System.Reflection;
+using HarmonyLib;
+using RimWorld;
+using RimWorld.Planet;
+using UnityEngine;
+using Verse;
+
+namespace RimSphere.Client.Replica;
+
+// ================= HOST-SIDE ZERO-OVERHEAD EVENT HOOKS =================
+
+[HarmonyPatch(typeof(Thing), nameof(Thing.SpawnSetup))]
+public static class Patch_HostThingSpawned
+{
+    public static void Postfix(Thing __instance)
+    {
+        if (!ReplicaHostSampler.IsSamplingAny) return;
+        ReplicaHostSampler.NotifyThingSpawned(__instance);
+    }
+}
+
+[HarmonyPatch(typeof(Thing), nameof(Thing.DeSpawn))]
+public static class Patch_HostThingDespawned
+{
+    public static void Prefix(Thing __instance, out Map? __state)
+    {
+        __state = ReplicaHostSampler.IsSamplingAny ? __instance.Map : null;
+        // Some projectile position getters need the map. Read before DeSpawn clears it.
+        if (__state != null && ReplicaShotSampler.IsShot(__instance))
+            ReplicaHostSampler.NotifyProjectileRemoved(__state, __instance);
+    }
+
+    public static void Postfix(Thing __instance, Map? __state)
+    {
+        if (__state != null)
+            ReplicaHostSampler.NotifyThingDespawned(__instance, __state);
+    }
+}
+
+[HarmonyPatch(typeof(TerrainGrid), nameof(TerrainGrid.SetTerrain))]
+public static class Patch_HostTerrainChanged
+{
+    private static readonly FieldInfo? MapField = AccessTools.Field(typeof(TerrainGrid), "map");
+
+    public static void Postfix(TerrainGrid __instance, IntVec3 c, TerrainDef newTerr)
+    {
+        if (!ReplicaHostSampler.IsSamplingAny) return;
+        if (MapField?.GetValue(__instance) is Map map)
+            ReplicaHostSampler.NotifyTerrainChanged(map, c, newTerr);
+    }
+}
+
+[HarmonyPatch(typeof(RoofGrid), nameof(RoofGrid.SetRoof))]
+public static class Patch_HostRoofChanged
+{
+    private static readonly FieldInfo? MapField = AccessTools.Field(typeof(RoofGrid), "map");
+
+    public static void Postfix(RoofGrid __instance, IntVec3 c, RoofDef def)
+    {
+        if (!ReplicaHostSampler.IsSamplingAny) return;
+        if (MapField?.GetValue(__instance) is Map map)
+            ReplicaHostSampler.NotifyRoofChanged(map, c, def);
+    }
+}
+
+[HarmonyPatch(typeof(DesignationManager), nameof(DesignationManager.AddDesignation))]
+public static class Patch_HostDesignationAdded
+{
+    public static void Postfix(DesignationManager __instance, Designation newDes)
+    {
+        if (!ReplicaHostSampler.IsSamplingAny) return;
+        ReplicaHostSampler.NotifyDesignation(__instance.map, newDes, added: true);
+    }
+}
+
+[HarmonyPatch(typeof(DesignationManager), nameof(DesignationManager.RemoveDesignation))]
+public static class Patch_HostDesignationRemoved
+{
+    public static void Postfix(DesignationManager __instance, Designation des)
+    {
+        if (!ReplicaHostSampler.IsSamplingAny) return;
+        ReplicaHostSampler.NotifyDesignation(__instance.map, des, added: false);
+    }
+}
+
+[HarmonyPatch]
+internal static class Patch_HostProjectileContact
+{
+    private static IEnumerable<MethodBase> TargetMethods()
+    {
+        foreach (var type in new[] { typeof(Projectile), typeof(Bullet), typeof(Projectile_Explosive),
+                     ReplicaShotSampler.CeType("ProjectileCE"), ReplicaShotSampler.CeType("BulletCE"),
+                     ReplicaShotSampler.CeType("ProjectileCE_Explosive") })
+        {
+            if (type == null || !typeof(Thing).IsAssignableFrom(type)) continue;
+            Type[] signature = typeof(Projectile).IsAssignableFrom(type) ? [typeof(Thing), typeof(bool)] : [typeof(Thing)];
+            var method = type.GetMethod("Impact", ReplicaShotSampler.Declared, null, signature, null);
+            if (method is { IsAbstract: false }) yield return method;
+        }
+    }
+
+    private static void Prefix(Thing __instance, Thing? __0)
+    {
+        if (ReplicaHostSampler.IsSamplingAny) ReplicaHostSampler.NotifyProjectileContact(__instance, __0);
+    }
+}
+
+[HarmonyPatch]
+internal static class Patch_HostInstantBeam
+{
+    private static MethodBase? TargetMethod() =>
+        ReplicaShotSampler.CeType("Lasers.LaserBeamCE")?.GetMethod("SpawnBeam", ReplicaShotSampler.Declared,
+            null, [typeof(Vector3), typeof(Vector3)], null);
+    private static bool Prepare() => TargetMethod()?.DeclaringType?.IsAssignableTo(typeof(Thing)) == true;
+    private static void Prefix(Thing __instance, Vector3 __0, Vector3 __1)
+    {
+        if (ReplicaHostSampler.IsSamplingAny) ReplicaHostSampler.NotifyInstantBeam(__instance, __0, __1);
+    }
+}
+
+[HarmonyPatch]
+public static class Patch_HostExplosion
+{
+    private static IEnumerable<MethodBase> TargetMethods()
+    {
+        Type[] signature = [typeof(SoundDef), typeof(List<Thing>)];
+        yield return AccessTools.DeclaredMethod(typeof(Explosion), nameof(Explosion.StartExplosion), signature);
+        var ce = ReplicaShotSampler.CeType("ExplosionCE");
+        if (ce != null && typeof(Explosion).IsAssignableFrom(ce) &&
+            ce.GetMethod("StartExplosionCE", ReplicaShotSampler.Declared, null, signature, null) is { } method)
+            yield return method;
+    }
+
+    private static void Prefix(Explosion __instance)
+    {
+        if (ReplicaHostSampler.IsSamplingAny) ReplicaHostSampler.NotifyExplosion(__instance);
+    }
+}
+
+// ================= CLIENT-SIDE FROZEN REPLICA ISOLATION =================
+
+// MapPreTick/MapPostTick don't cover TickList, History or GameEnder. The temporary
+// co-op Game must render frames and drain network traffic but never simulate a colony.
+[HarmonyPatch(typeof(TickManager), nameof(TickManager.TickManagerUpdate))]
+public static class Patch_ReplicaClock
+{
+    [HarmonyPriority(Priority.First)]
+    public static bool Prefix(ref int ___ticksThisFrame, ref TimeSpeed ___curTimeSpeed)
+    {
+        if (!ReplicaClientManager.ShouldIsolatePureCoopReplica) return true;
+        // This is a remote display state, not a local player speed command. The public
+        // setter can reject changes during screen fades or while a modal is open.
+        if (ReplicaClientManager.HostSpeed is TimeSpeed speed) ___curTimeSpeed = speed;
+        ___ticksThisFrame = 0;
+        return false;
+    }
+}
+
+[HarmonyPatch(typeof(TickManager), nameof(TickManager.DoSingleTick))]
+public static class Patch_ReplicaSingleTick
+{
+    [HarmonyPriority(Priority.First)]
+    public static bool Prefix() =>
+        Current.ProgramState != ProgramState.Playing || !ReplicaClientManager.ShouldIsolatePureCoopReplica;
+}
+
+// Removing the temporary starting pawns can trigger a game-over check outside the tick loop.
+[HarmonyPatch]
+public static class Patch_ReplicaGameEnd
+{
+    private static IEnumerable<MethodBase> TargetMethods()
+    {
+        yield return AccessTools.Method(typeof(GameEnder), nameof(GameEnder.CheckOrUpdateGameOver));
+        yield return AccessTools.Method(typeof(GameEnder), nameof(GameEnder.GameEndTick));
+    }
+
+    [HarmonyPriority(Priority.First)]
+    public static bool Prefix() => !ReplicaClientManager.ShouldIsolatePureCoopReplica;
+}
+
+[HarmonyPatch(typeof(TimeControls), nameof(TimeControls.DoTimeControlsGUI))]
+public static class Patch_ReplicaTimeControls
+{
+    [HarmonyPriority(Priority.First)]
+    public static bool Prefix(Rect __0)
+    {
+        if (!ReplicaClientManager.ShouldIsolatePureCoopReplica) return true;
+        bool waiting = !ReplicaClientManager.HasActiveReplica ||
+            Time.realtimeSinceStartup - ReplicaClientManager.LastHostFrameRealtime > 3f;
+        string label = waiting ? "等待房主同步" : ReplicaClientManager.HostSpeed switch
+        {
+            TimeSpeed.Paused => "房主已暂停",
+            TimeSpeed.Normal => "房主 · 正常",
+            TimeSpeed.Fast => "房主 · 快速",
+            TimeSpeed.Superfast => "房主 · 超快",
+            TimeSpeed.Ultrafast => "房主 · 极速",
+            _ => "跟随房主"
+        };
+        TextAnchor anchor = Text.Anchor;
+        try
+        {
+            Text.Anchor = TextAnchor.MiddleCenter;
+            Widgets.Label(__0, label);
+            TooltipHandler.TipRegion(__0, "共管时由房主控制暂停和速度。");
+            GenUI.AbsorbClicksInRect(__0);
+        }
+        finally
+        {
+            Text.Anchor = anchor;
+        }
+        return false;
+    }
+}
+
+[HarmonyPatch(typeof(Map), nameof(Map.MapPreTick))]
+public static class Patch_FreezeReplicaPreTick
+{
+    public static bool Prefix(Map __instance) => !ReplicaClientManager.IsReplicaMap(__instance);
+}
+
+[HarmonyPatch(typeof(Map), nameof(Map.MapPostTick))]
+public static class Patch_FreezeReplicaPostTick
+{
+    public static bool Prefix(Map __instance) => !ReplicaClientManager.IsReplicaMap(__instance);
+}
+
+[HarmonyPatch(typeof(Map), nameof(Map.MapUpdate))]
+public static class Patch_ReplicaMapUpdateOverlay
+{
+    public static void Postfix(Map __instance)
+    {
+        if (ReplicaClientManager.IsReplicaMap(__instance))
+            ReplicaClientManager.DrawReplicaOverlays(__instance);
+    }
+}
+
+[HarmonyPatch(typeof(PawnTweener), nameof(PawnTweener.PreDrawPosCalculation))]
+public static class Patch_ReplicaPuppetTweener
+{
+    [HarmonyPriority(Priority.First)]
+    public static bool Prefix(Pawn ___pawn, ref Vector3 ___tweenedPos)
+    {
+        if (ReplicaClientManager.TryGetPuppetState(___pawn, out var state))
+        {
+            ___tweenedPos = state.CurrentDrawPos;
+            return false;
+        }
+        return true;
+    }
+}
+
+/// <summary>
+/// Hard safety guarantee: close any open replica map right before saving so replica data can NEVER pollute a save file.
+/// </summary>
+[HarmonyPatch(typeof(GameDataSaveLoader), nameof(GameDataSaveLoader.SaveGame))]
+public static class Patch_NeverSaveReplicaMap
+{
+    public static bool Prefix()
+    {
+        if (ReplicaClientManager.ShouldIsolatePureCoopReplica) return false;
+        if (ReplicaClientManager.HasActiveReplica)
+        {
+            Log.Message("[RimSphere.Replica] Closing transient live-replica map before saving local game.");
+            ReplicaClientManager.CloseReplica(notifyServer: true);
+        }
+        return true;
+    }
+}
+
+[HarmonyPatch(typeof(Root_Play), nameof(Root_Play.Update))]
+internal static class Patch_FinishReplicaExit
+{
+    public static void Postfix() => ReplicaClientManager.FinishShellExit();
+}
+
+/// <summary>
+/// In Pure Co-op sessions, keep ONLY the host replica map's colonists on the top ColonistBar so
+/// shell-colony colonists can never appear or be clicked.
+/// </summary>
+[HarmonyPatch(typeof(ColonistBar), "CheckRecacheEntries")]
+public static class Patch_ReplicaColonistBarFilter
+{
+    private static readonly FieldInfo? CachedEntriesField = AccessTools.Field(typeof(ColonistBar), "cachedEntries");
+    private static readonly FieldInfo? CachedDrawLocsField = AccessTools.Field(typeof(ColonistBar), "cachedDrawLocs");
+    private static readonly FieldInfo? CachedReorderableGroupsField = AccessTools.Field(typeof(ColonistBar), "cachedReorderableGroups");
+    private static readonly FieldInfo? CachedScaleField = AccessTools.Field(typeof(ColonistBar), "cachedScale");
+    private static readonly FieldInfo? DrawLocsFinderField = AccessTools.Field(typeof(ColonistBar), "drawLocsFinder");
+
+    public static void Postfix(ColonistBar __instance)
+    {
+        if (!ReplicaClientManager.HasActiveReplica || !ReplicaClientManager.ShouldIsolatePureCoopReplica)
+            return;
+
+        Map? replicaMap = ReplicaClientManager.ActiveMap;
+        if (replicaMap == null)
+            return;
+
+        if (CachedEntriesField?.GetValue(__instance) is not List<ColonistBar.Entry> cachedEntries)
+            return;
+
+        bool needsFilter = false;
+        for (int i = 0; i < cachedEntries.Count; i++)
+        {
+            if (cachedEntries[i].map != replicaMap || cachedEntries[i].pawn == null)
+            {
+                needsFilter = true;
+                break;
+            }
+        }
+        if (!needsFilter)
+            return;
+
+        var filtered = new List<ColonistBar.Entry>(cachedEntries.Count);
+        for (int i = 0; i < cachedEntries.Count; i++)
+        {
+            var e = cachedEntries[i];
+            if (e.map == replicaMap && e.pawn != null)
+                filtered.Add(new ColonistBar.Entry(e.pawn, e.map, 0));
+        }
+
+        cachedEntries.Clear();
+        cachedEntries.AddRange(filtered);
+
+        if (CachedReorderableGroupsField?.GetValue(__instance) is List<int> reorderableGroups)
+        {
+            reorderableGroups.Clear();
+            for (int i = 0; i < filtered.Count; i++)
+                reorderableGroups.Add(-1);
+        }
+
+        __instance.drawer?.Notify_RecachedEntries();
+
+        if (DrawLocsFinderField?.GetValue(__instance) is ColonistBarDrawLocsFinder finder &&
+            CachedDrawLocsField?.GetValue(__instance) is List<Vector2> drawLocs)
+        {
+            finder.CalculateDrawLocs(drawLocs, out float newScale, filtered.Count > 0 ? 1 : 0);
+            CachedScaleField?.SetValue(__instance, newScale);
+        }
+    }
+}
+
+/// <summary>
+/// Reflect the host map's live outdoor temperature on the replica map.
+/// </summary>
+[HarmonyPatch(typeof(MapTemperature), nameof(MapTemperature.OutdoorTemp), MethodType.Getter)]
+public static class Patch_ReplicaOutdoorTemp
+{
+    private static readonly FieldInfo? MapField = AccessTools.Field(typeof(MapTemperature), "map");
+
+    public static void Postfix(MapTemperature __instance, ref float __result)
+    {
+        if (!ReplicaClientManager.HasSyncedHostTemp)
+            return;
+        if (MapField?.GetValue(__instance) is Map map && ReplicaClientManager.IsReplicaMap(map))
+            __result = ReplicaClientManager.SyncedHostOutdoorTemp;
+    }
+}
+
+/// <summary>
+/// Override LongLatOf for the replica map's dummy PlanetTile so GenLocalDate computes the host's
+/// exact local year, quadrum, day, hour, season, and daylight.
+/// </summary>
+[HarmonyPatch(typeof(WorldGrid), nameof(WorldGrid.LongLatOf), new[] { typeof(PlanetTile) })]
+public static class Patch_ReplicaWorldGridLongLat
+{
+    public static void Postfix(PlanetTile tile, ref Vector2 __result)
+    {
+        if (!ReplicaClientManager.HasSyncedHostLocation)
+            return;
+        if (ReplicaClientManager.IsReplicaMap(Find.CurrentMap) &&
+            ReplicaClientManager.ActiveParent != null &&
+            tile == ReplicaClientManager.ActiveParent.Tile)
+        {
+            __result = ReplicaClientManager.SyncedHostLongLat;
+        }
+    }
+}
+
+/// <summary>
+/// Hide the shell colony's local tutorial helper while viewing a pure co-op replica map.
+/// </summary>
+[HarmonyPatch(typeof(LearningReadout), nameof(LearningReadout.LearningReadoutOnGUI))]
+public static class Patch_ReplicaLearningReadoutSuppress
+{
+    public static bool Prefix() =>
+        !(ReplicaClientManager.HasActiveReplica && ReplicaClientManager.ShouldIsolatePureCoopReplica);
+}
+
+/// <summary>
+/// Suppress local shell-colony alert calculation while inside a pure co-op replica map.
+/// </summary>
+[HarmonyPatch(typeof(AlertsReadout), nameof(AlertsReadout.AlertsReadoutUpdate))]
+public static class Patch_ReplicaAlertsUpdateSuppress
+{
+    public static bool Prefix() =>
+        !(ReplicaClientManager.IsReplicaMap(Find.CurrentMap) && ReplicaClientManager.ShouldIsolatePureCoopReplica);
+}
+
+[HarmonyPatch(typeof(AlertsReadout), nameof(AlertsReadout.AlertsHeight), MethodType.Getter)]
+public static class Patch_ReplicaAlertsHeight
+{
+    public static bool Prefix(ref float __result)
+    {
+        if (!ReplicaClientManager.IsReplicaMap(Find.CurrentMap) || !ReplicaClientManager.HasSyncedHostAlerts)
+            return true;
+
+        var alerts = ReplicaClientManager.SyncedHostAlerts;
+        float sum = 0f;
+        GameFont prevFont = Text.Font;
+        try
+        {
+            Text.Font = GameFont.Small;
+            for (int i = 0; i < alerts.Count; i++)
+                sum += Math.Max(28f, Text.CalcHeight(alerts[i].Label, 148f));
+        }
+        finally
+        {
+            Text.Font = prevFont;
+        }
+        __result = sum;
+        return false;
+    }
+}
+
+/// <summary>
+/// Draw the host colony's real active alerts (with priority color &amp; hover explanation) on the replica right panel.
+/// </summary>
+[HarmonyPatch(typeof(AlertsReadout), nameof(AlertsReadout.AlertsReadoutOnGUI))]
+public static class Patch_ReplicaAlertsOnGUI
+{
+    private static readonly Texture2D AlertBGTex = SolidColorMaterials.NewSolidColorTexture(Color.white);
+    private static readonly Texture2D AlertBGTexHighlight = SolidColorMaterials.NewSolidColorTexture(new Color(1f, 1f, 1f, 0.14f));
+    private static readonly Color HighAlertBg = new(0.65f, 0.15f, 0.15f, 0.85f);
+
+    public static bool Prefix()
+    {
+        if (!ReplicaClientManager.IsReplicaMap(Find.CurrentMap) || !ReplicaClientManager.HasSyncedHostAlerts)
+            return true;
+
+        if (Event.current.type is EventType.Layout or EventType.MouseDrag)
+            return false;
+
+        var alerts = ReplicaClientManager.SyncedHostAlerts;
+        if (alerts.Count == 0)
+            return false;
+
+        GameFont prevFont = Text.Font;
+        TextAnchor prevAnchor = Text.Anchor;
+        Color prevColor = GUI.color;
+        try
+        {
+            Text.Font = GameFont.Small;
+            var ordered = alerts.OrderByDescending(a => a.Priority).ToList();
+            float totalH = 0f;
+            for (int i = 0; i < ordered.Count; i++)
+                totalH += Math.Max(28f, Text.CalcHeight(ordered[i].Label, 148f));
+
+            float topY = Math.Max(0f, (Find.LetterStack?.LastTopY ?? Verse.UI.screenHeight - 350f) - totalH);
+            Rect blockRect = new Rect(Verse.UI.screenWidth - 154f, topY, 154f, totalH);
+            float darkAlpha = GenUI.BackgroundDarkAlphaForText();
+            if (darkAlpha > 0.001f)
+            {
+                GUI.color = new Color(1f, 1f, 1f, darkAlpha);
+                Widgets.DrawShadowAround(blockRect);
+                GUI.color = Color.white;
+            }
+
+            float curY = topY;
+            RimSphere.Protocol.RemoteAlertDto? hovered = null;
+            for (int i = 0; i < ordered.Count; i++)
+            {
+                var a = ordered[i];
+                float h = Math.Max(28f, Text.CalcHeight(a.Label, 148f));
+                Rect rect = new Rect(Verse.UI.screenWidth - 154f, curY, 154f, h);
+
+                Color bg = a.Priority switch
+                {
+                    2 => Alert_Critical.BgColor(),
+                    1 => HighAlertBg,
+                    _ => Color.clear
+                };
+                if (bg.a > 0.001f)
+                {
+                    GUI.color = bg;
+                    GUI.DrawTexture(rect, AlertBGTex);
+                    GUI.color = Color.white;
+                }
+
+                Widgets.BeginGroup(rect);
+                Text.Anchor = TextAnchor.MiddleRight;
+                Widgets.Label(new Rect(0f, 0f, 148f, h), a.Label);
+                Widgets.EndGroup();
+
+                if (Mouse.IsOver(rect))
+                {
+                    GUI.DrawTexture(rect, AlertBGTexHighlight);
+                    hovered = a;
+                }
+
+                curY += h;
+            }
+
+            if (hovered != null && !string.IsNullOrEmpty(hovered.Explanation))
+            {
+                Text.Anchor = TextAnchor.UpperLeft;
+                float expH = Text.CalcHeight(hovered.Explanation, 310f) + 20f;
+                float infoY = Mathf.Clamp(Event.current.mousePosition.y, 0f, Math.Max(0f, Verse.UI.screenHeight - expH));
+                Rect infoRect = new Rect(Verse.UI.screenWidth - 154f - 330f - 8f, infoY, 330f, expH);
+                Widgets.DrawWindowBackground(infoRect);
+                Widgets.Label(infoRect.ContractedBy(10f), hovered.Explanation);
+            }
+        }
+        finally
+        {
+            Text.Font = prevFont;
+            Text.Anchor = prevAnchor;
+            GUI.color = prevColor;
+        }
+        return false;
+    }
+}

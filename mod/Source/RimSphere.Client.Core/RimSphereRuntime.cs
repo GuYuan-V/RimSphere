@@ -1,0 +1,979 @@
+using System.Text.Json;
+using System.Text.Json.Nodes;
+using RimSphere.Protocol;
+using RimSphere.Transport;
+using RimWorld;
+using RimWorld.Planet;
+using Verse;
+
+namespace RimSphere.Client;
+
+public sealed record ChatLogEntry(
+    ChatChannel Channel,
+    string SenderName,
+    string Text,
+    long UnixTime);
+
+/// <summary>
+/// Central client runtime bridging background network I/O with RimWorld 1.7's main thread.
+/// </summary>
+public static class RimSphereRuntime
+{
+    public static readonly RimSphereClientTransport Transport = new();
+
+    public static bool IsConnected => Transport.IsConnected && Welcomed;
+    public static bool IsConnecting { get; private set; }
+    public static bool Welcomed { get; private set; }
+    public static string ServerName { get; private set; } = string.Empty;
+    internal static string ServerDescription { get; private set; } = "";
+    internal static string ConnectionAddress { get; private set; } = "";
+    private static bool _publicConnection;
+    private static int _serverCapacity;
+    private static bool _serverLocked;
+    private static string _registeredName = "";
+    private static string _localPassword = "";
+    private static LanServerBeacon? _hostRoom;
+    private static string? _pendingListing;
+    internal static bool LanVisible { get; private set; }
+    internal static bool CanAdvertiseRoom => LocalServerRunning || (IsConnected && LocalRole == PlayerRole.SuperAdmin);
+    internal static int ListedOnlinePlayers => IsConnected && (!LocalServerRunning ||
+        ConnectionAddress == GetHostLocalConnectAddress()) ? Players.Count : -1;
+    internal static string RoomName => _hostRoom?.ServerName ?? ServerName;
+    internal static string RoomDescription => _hostRoom?.ServerDescription ?? ServerDescription;
+    internal static void Advertise(string address)
+    {
+        if (!CanAdvertiseRoom || !PublicRoomListing.TryEndpoint(address, out var host, out int port)) return;
+        SteamRoomDirectory.Advertise(new LanServerBeacon
+        {
+            HostAddress = host, TcpPort = port, ServerName = RoomName, ServerDescription = RoomDescription,
+            MaxPlayers = _hostRoom?.MaxPlayers ?? _serverCapacity, OnlinePlayers = ListedOnlinePlayers,
+            PasswordProtected = _hostRoom?.PasswordProtected ?? _serverLocked
+        });
+    }
+    public static string LocalPlayerId { get; private set; } = string.Empty;
+    public static PlayerRole LocalRole { get; private set; } = PlayerRole.Player;
+    public static PlayMode ActiveMode { get; private set; } = PlayMode.Independent;
+    public static void SetActiveMode(PlayMode mode) => ActiveMode = mode;
+    public static WorldParamsDto? ServerWorldParams { get; private set; }
+    public static List<ModDescriptor> ServerRequiredMods { get; private set; } = new();
+    public static int AllowedClientOptionalMods { get; private set; }
+    public static string LastStatusMessage { get; private set; } = string.Empty;
+    public static bool PendingWorldCreationFlow { get; set; }
+
+    public static List<PlayerInfoDto> Players { get; private set; } = new();
+    public static List<SettlementInfoDto> Settlements { get; private set; } = new();
+    public static List<DiplomacyPairDto> DiplomacyPairs { get; private set; } = new();
+    public static List<ExchangeOfferDto> ExchangeOffers { get; private set; } = new();
+    public static List<ChatLogEntry> ChatHistory { get; } = new();
+
+    private static float _nextHeartbeatRealtime;
+    private static IDisposable? _embeddedServerHandle;
+    private static bool _manualDisconnect;
+    private static string _lastPassword = string.Empty;
+    private static float _nextAutoReconnectRealtime;
+    private static int _reconnectAttempts;
+    private static float _pendingLocalAutoConnectAt;
+    private static int _localAutoConnectRetriesRemaining;
+    private static bool _pendingLocalAutoStartNewWorld;
+
+    public static string LocalServerBindAddress { get; private set; } = "0.0.0.0";
+    public static int LocalServerPort { get; private set; } = ProtocolConstants.DefaultPort;
+    public static string LocalServerListenAddress => $"{LocalServerBindAddress}:{LocalServerPort}";
+    public static bool LocalServerRunning => _embeddedServerHandle != null;
+
+    public static string GetHostLocalConnectAddress()
+    {
+        if (string.IsNullOrWhiteSpace(LocalServerBindAddress) ||
+            LocalServerBindAddress == "0.0.0.0" ||
+            LocalServerBindAddress == "::")
+        {
+            return $"127.0.0.1:{LocalServerPort}";
+        }
+        return $"{LocalServerBindAddress}:{LocalServerPort}";
+    }
+
+    public static void Connect(string address, string playerName, string password, PlayMode mode) =>
+        StartConnection(address, playerName, password, mode, retry: false);
+
+    internal static void ConnectListed(string address, string playerName, string password, PlayMode mode, bool viaSteam) =>
+        StartConnection(address, playerName, password, mode, retry: false, viaSteam);
+
+    private static void StartConnection(string address, string playerName, string password, PlayMode mode, bool retry, bool viaSteam = false)
+    {
+        if (!TryParseAddress(address, out string host, out int port))
+        {
+            LastStatusMessage = "请输入域名或 IP，可在后面加端口，如 play.example.com:25670。";
+            RimSphereLog.Warn("CLIENT", LastStatusMessage);
+            Messages.Message(LastStatusMessage, MessageTypeDefOf.RejectInput, false);
+            return;
+        }
+
+        try
+        {
+            if (!LocalServerRunning) SteamRoomDirectory.Stop();
+            ConnectionAddress = ServerAccounts.Address(host, port);
+            _publicConnection = viaSteam;
+            var account = RimSphereMod.Settings.AccountFor(ConnectionAddress);
+            RimSphereMod.Settings.PlayerName = (playerName ?? string.Empty).Trim();
+            RimSphereMod.Settings.LastServerAddress = ConnectionAddress;
+            RimSphereMod.Settings.Write();
+
+            _manualDisconnect = false;
+            _lastPassword = password ?? string.Empty;
+            if (!retry) _reconnectAttempts = 0;
+            _nextAutoReconnectRealtime = 0f;
+            Welcomed = false;
+            IsConnecting = true;
+            ActiveMode = mode;
+            LastStatusMessage = "RimSphere_Status_Connecting".Translate(RimSphereMod.Settings.LastServerAddress);
+
+            var game = Current.Game;
+            var gameComp = game?.GetComponent<RimSphereGameComponent>();
+            var activeMods = MultiModScanner.CaptureActiveMods();
+            var hello = new HelloPacket
+            {
+                SupportsRoomInfo = true,
+                SupportsMotionPreview = mode == PlayMode.PureCoop && RimSphereMod.Settings.EnableMotionPreview,
+                SupportsWalkRoutes = mode == PlayMode.PureCoop && RimSphereMod.Settings.EnableRoutePlayback,
+                ProtocolVersion = ProtocolConstants.ProtocolVersion,
+                GameVersion = VersionControl.CurrentVersionStringWithRev,
+                PlayerId = account.PlayerId,
+                AuthToken = account.AuthToken,
+                DisplayName = RimSphereMod.Settings.PlayerName,
+                Password = password ?? string.Empty,
+                RequestedMode = mode,
+                SaveGuid = gameComp?.SaveGuid ?? string.Empty,
+                SaveTicksGame = game?.tickManager?.TicksGame ?? 0,
+                DevModeEnabled = Prefs.DevMode,
+                ActiveMods = activeMods
+            };
+
+            RimSphereLog.Info("CLIENT", $"正在连接 {host}:{port}（玩家={hello.DisplayName}，模式={mode}，Mod={activeMods.Count}，场景={Current.ProgramState}）");
+            Transport.Connect(host, port, hello, viaSteam);
+        }
+        catch (Exception ex)
+        {
+            IsConnecting = false;
+            Welcomed = false;
+            LastStatusMessage = $"连接失败：{ex.Message}";
+            RimSphereLog.Error("CLIENT", $"Connect({address}) 异常", ex);
+            Messages.Message(LastStatusMessage, MessageTypeDefOf.RejectInput, false);
+        }
+    }
+
+    internal static void ReturnedToMenu()
+    {
+        bool active = Welcomed || IsConnecting || Transport.IsConnected || _nextAutoReconnectRealtime > 0f ||
+            _pendingLocalAutoConnectAt > 0f || LocalServerRunning;
+        if (!active) return;
+        RimSphereLog.Info("CLIENT", "已返回主菜单，结束上一局联机。");
+        DisconnectCore("已返回主菜单", sceneUnloaded: true);
+        if (LocalServerRunning) StopLocalDedicatedServer();
+    }
+
+    public static void Disconnect(string reason = "已主动断开连接") =>
+        DisconnectCore(reason, sceneUnloaded: false);
+
+    private static void DisconnectCore(string reason, bool sceneUnloaded)
+    {
+        _manualDisconnect = true;
+        _pendingLocalAutoConnectAt = 0f;
+        _localAutoConnectRetriesRemaining = 0;
+        _pendingLocalAutoStartNewWorld = false;
+        _lastPassword = string.Empty;
+        _nextAutoReconnectRealtime = 0f;
+        _reconnectAttempts = 0;
+        PendingWorldCreationFlow = false;
+        Transport.Disconnect(reason);
+        ClearSession(sceneUnloaded);
+        ActiveMode = PlayMode.Independent;
+        LastStatusMessage = "RimSphere_Status_Disconnected".Translate();
+    }
+
+    private static void ClearSession(bool sceneUnloaded)
+    {
+        if (!LocalServerRunning) SteamRoomDirectory.Stop();
+        ServerDescription = _registeredName = "";
+        IsConnecting = false;
+        Welcomed = false;
+        _nextHeartbeatRealtime = 0f;
+        ServerName = LocalPlayerId = string.Empty;
+        LocalRole = PlayerRole.Player;
+        ServerWorldParams = null;
+        ServerRequiredMods = new();
+        AllowedClientOptionalMods = 0;
+        Players = new();
+        Settlements = new();
+        DiplomacyPairs = new();
+        ExchangeOffers = new();
+        ChatHistory.Clear();
+        UI.ChatAlerts.Clear();
+        UI.CoopAccess.Clear();
+        Replica.CoopSelections.Clear();
+        World.WorldPointers.Clear();
+        Replica.ReplicaHostSampler.ClearAll();
+        Replica.ReplicaClientManager.CloseReplica(notifyServer: false, sceneUnloaded: sceneUnloaded);
+    }
+
+    /// <summary>Called once per frame on RimWorld's main thread via Harmony Root.Update postfix.</summary>
+    public static void MainThreadUpdate()
+    {
+        SteamRoomDirectory.Update();
+        UI.CoopAccess.UpdateTools();
+        Replica.ReplicaFrameMonitor.Begin();
+        Replica.ReplicaBackground.Update(IsConnected && Replica.ReplicaClientManager.ShouldIsolatePureCoopReplica &&
+            Replica.ReplicaClientManager.HasActiveReplica);
+        Replica.ReplicaClientManager.MeasureViewerFrame();
+        Transport.DrainEvents(HandleTransportEvent, maxPerTick: 48,
+            recoverStale: Replica.ReplicaClientManager.HasActiveReplica);
+        Replica.ReplicaClientManager.FlushMotion();
+        Transport.DrainPreviews(Replica.ReplicaClientManager.ApplyPreview);
+        Replica.ReplicaFrameMonitor.AfterDrain();
+        Replica.ReplicaClientManager.TickFrameBudgetAndInterpolation();
+        Replica.ReplicaFrameMonitor.AfterPlayback();
+        Replica.ReplicaItemSync.FlushForbid();
+        if (IsConnected && !LongEventHandler.AnyEventNowOrWaiting)
+        {
+            Replica.CoopSelections.Tick();
+            World.WorldPointers.Tick();
+            if (Replica.ReplicaClientManager.HasActiveReplica)
+            {
+                Replica.ReplicaClientManager.ReportViewport();
+                Replica.ReplicaZoneSync.Tick();
+                Replica.ReplicaBillSync.Tick();
+                Replica.ReplicaPawnSync.Tick();
+                Replica.ReplicaCargoSync.Tick();
+                Compat.ComponentBridge.Tick();
+            }
+        }
+
+        // Delayed auto-connect right after launching the local embedded server.
+        if (_pendingLocalAutoConnectAt > 0f && UnityEngine.Time.realtimeSinceStartup >= _pendingLocalAutoConnectAt)
+        {
+            _pendingLocalAutoConnectAt = 0f;
+            if (!IsConnected && !IsConnecting && LocalServerRunning)
+            {
+                PendingWorldCreationFlow = _pendingLocalAutoStartNewWorld && Current.ProgramState == ProgramState.Entry;
+                Connect(GetHostLocalConnectAddress(), RimSphereMod.Settings.PlayerName, _localPassword, PlayMode.Independent);
+            }
+        }
+
+        // Polite exponential-backoff auto-reconnect for 10+ player long-running servers on transient network drops.
+        if (!IsConnected && !IsConnecting && !_manualDisconnect &&
+            _pendingLocalAutoConnectAt <= 0f &&
+            RimSphereMod.Settings.AutoReconnectOnLoad &&
+            _nextAutoReconnectRealtime > 0f &&
+            UnityEngine.Time.realtimeSinceStartup >= _nextAutoReconnectRealtime &&
+            !string.IsNullOrWhiteSpace(ConnectionAddress))
+        {
+            _nextAutoReconnectRealtime = 0f;
+            StartConnection(ConnectionAddress, RimSphereMod.Settings.PlayerName, _lastPassword, ActiveMode, retry: true, _publicConnection);
+        }
+
+        if (IsConnected && Current.ProgramState == ProgramState.Playing && Current.Game?.CurrentMap != null)
+        {
+            Replica.ReplicaHostSampler.TickSample();
+
+            float now = UnityEngine.Time.realtimeSinceStartup;
+            if (now >= _nextHeartbeatRealtime)
+            {
+                _nextHeartbeatRealtime = now + 15f; // Low-bandwidth: 1 tiny heartbeat every 15s!
+                SendColonyHeartbeatIfReady();
+            }
+        }
+        Replica.ReplicaFrameMonitor.End();
+    }
+
+    private static void HandleTransportEvent(ClientTransportEvent ev)
+    {
+        if (ev.PacketData is not ReplicaDeltaBatchPacket)
+            Replica.ReplicaClientManager.FlushMotion();
+        switch (ev.Kind)
+        {
+            case ClientTransportEventKind.Connected:
+                LastStatusMessage = $"已建立连接 {ev.Message}，正在握手校验多 Mod 与身份...";
+                RimSphereLog.Info("CLIENT", LastStatusMessage);
+                break;
+
+            case ClientTransportEventKind.Disconnected:
+                // Manual teardown already cleared the session. Keep a rejection reason visible, too.
+                if (_manualDisconnect) break;
+                ClearSession(sceneUnloaded: Current.ProgramState == ProgramState.Entry && Current.Game == null);
+
+                if (!_manualDisconnect && LocalServerRunning && _localAutoConnectRetriesRemaining > 0)
+                {
+                    _localAutoConnectRetriesRemaining--;
+                    _pendingLocalAutoConnectAt = UnityEngine.Time.realtimeSinceStartup + 1.0f;
+                    LastStatusMessage = $"本机服务端初始化中，正在自动重试连接本机 ({GetHostLocalConnectAddress()})...";
+                    RimSphereLog.Warn("CLIENT", $"{LastStatusMessage} 原因：{ev.Message}");
+                    break;
+                }
+
+                LastStatusMessage = $"已断开连接：{ev.Message}";
+                RimSphereLog.Warn("CLIENT", LastStatusMessage);
+                if (!_manualDisconnect && RimSphereMod.Settings.AutoReconnectOnLoad && _reconnectAttempts < 5)
+                {
+                    float delaySec = _reconnectAttempts switch { 0 => 5f, 1 => 15f, _ => 30f };
+                    _reconnectAttempts++;
+                    _nextAutoReconnectRealtime = UnityEngine.Time.realtimeSinceStartup + delaySec;
+                    LastStatusMessage += $"（将在 {delaySec:0} 秒后自动重连 #{_reconnectAttempts}）";
+                }
+                if (Current.ProgramState == ProgramState.Playing)
+                    Messages.Message(LastStatusMessage, MessageTypeDefOf.NeutralEvent, false);
+                break;
+
+            case ClientTransportEventKind.Packet when ev.PacketData != null:
+                HandlePacket(ev.PacketData);
+                break;
+        }
+    }
+
+    private static void HandlePacket(IPacket packet)
+    {
+        switch (packet)
+        {
+            case WelcomePacket welcome:
+                IsConnecting = false;
+                Welcomed = true;
+                _reconnectAttempts = 0;
+                _localAutoConnectRetriesRemaining = 0;
+                _pendingLocalAutoConnectAt = 0f;
+                _pendingLocalAutoStartNewWorld = false;
+                ServerName = PublicRoomListing.Text(welcome.ServerName, PublicRoomListing.NameLimit);
+                ServerDescription = PublicRoomListing.Text(welcome.ServerDescription, PublicRoomListing.DescriptionLimit);
+                _serverCapacity = welcome.ServerCapacity;
+                World.WorldPointers.Connect(welcome.SupportsWorldPointer);
+                _serverLocked = welcome.RequiresPassword || _lastPassword.Length > 0;
+                LocalPlayerId = welcome.AssignedPlayerId;
+                UI.ChatAlerts.Clear();
+                Replica.CoopSelections.Clear();
+                LocalRole = welcome.Role;
+                ServerWorldParams = welcome.WorldParams;
+                ServerRequiredMods = welcome.ServerRequiredMods;
+                AllowedClientOptionalMods = welcome.AllowedClientOptionalModCount;
+
+                // Persist assigned account credentials for seamless reconnect on 10+ player long-running servers.
+                RimSphereMod.Settings.RememberAccount(ConnectionAddress, welcome.AssignedPlayerId, welcome.IssuedAuthToken);
+                RimSphereMod.Settings.Write();
+                if (_pendingListing != null && LocalServerRunning && ConnectionAddress == GetHostLocalConnectAddress())
+                {
+                    if (LocalRole == PlayerRole.SuperAdmin) Advertise(_pendingListing);
+                    _pendingListing = null;
+                }
+
+                LastStatusMessage = $"已连接到「{ServerName}」";
+                RimSphereLog.Info("CLIENT", $"握手成功：{ServerName}（角色={LocalRole}，放行纯客户端Mod={AllowedClientOptionalMods}）");
+                AddSystemChat($"已连接服务器「{ServerName}」（角色权限：{LocalRole}，已放行客户端纯 UI/汉化 Mod：{AllowedClientOptionalMods} 个）");
+
+                if (Current.ProgramState == ProgramState.Playing)
+                {
+                    RegisterOrSyncLocalHomeSettlement();
+                }
+                else if (ActiveMode == PlayMode.Independent && PendingWorldCreationFlow)
+                {
+                    StartLockedWorldCreationFlow();
+                }
+                break;
+
+            case RejectPacket reject:
+                _manualDisconnect = true;
+                PendingWorldCreationFlow = false;
+                IsConnecting = false;
+                Welcomed = false;
+                LastStatusMessage = $"连接被拒绝：{reject.Detail}";
+                RimSphereLog.Warn("CLIENT", $"连接被拒绝 [{reject.Reason}]：{reject.Detail}");
+                if (reject.Reason == RejectReason.ModMismatch && reject.ServerRequiredMods.Count > 0)
+                {
+                    ServerRequiredMods = reject.ServerRequiredMods;
+                    Find.WindowStack.Add(new UI.Dialog_ModMismatch(reject.Detail, reject.ServerRequiredMods));
+                }
+                else
+                {
+                    Messages.Message(LastStatusMessage, MessageTypeDefOf.RejectInput, false);
+                }
+                break;
+
+            case PlayerListPacket plist:
+                Players = plist.Players;
+                UI.CoopAccess.UpdatePlayers(Players);
+                Replica.CoopSelections.UpdatePlayers(Players);
+                break;
+
+            case SettlementListPacket slist:
+                Settlements = slist.Settlements;
+                World.SharedWorldSync.SyncRemoteSettlements(Settlements, LocalPlayerId);
+                break;
+
+            case ChatBroadcastPacket chat:
+                UI.ChatAlerts.Receive(chat);
+                break;
+
+            case CoopSelectionPacket selection:
+                Replica.CoopSelections.Receive(selection);
+                break;
+
+            case ServerNoticePacket notice:
+                AddSystemChat($"[{notice.Code}] {notice.Message}");
+                Messages.Message(notice.Message, notice.IsWarning ? MessageTypeDefOf.RejectInput : MessageTypeDefOf.NeutralEvent, false);
+                break;
+
+            case RaidHelpAlertPacket raid:
+                AddSystemChat($"[紧急袭击呼救] {raid.HostPlayerName} 的殖民地「{raid.SettlementName}」遭到 {raid.EnemyFactionLabel} 袭击（威胁 {raid.ThreatPoints:0}）！");
+                Messages.Message($"【星环呼救】{raid.HostPlayerName} 正在遭受袭击，可立即派兵空投增援！", MessageTypeDefOf.ThreatBig, false);
+                Combat.RaidAidManager.OnIncomingRaidAlert(raid);
+                break;
+
+            case DiplomacyStatePacket dipState:
+                DiplomacyPairs = dipState.Pairs;
+                break;
+
+            case ExchangeListPacket exList:
+                ExchangeOffers = exList.Offers;
+                break;
+
+            case ExchangeActionResultPacket exRes:
+                Transfer.PawnTransferService.OnExchangeResult(exRes);
+                break;
+
+            case TransferResultPacket txRes:
+                Transfer.PawnTransferService.OnTransferResult(txRes);
+                break;
+
+            case TransferDeliverPacket txDel:
+                Transfer.PawnTransferService.OnTransferDeliver(txDel);
+                break;
+
+            case PawnReturnRequestPacket retReq:
+                Transfer.PawnTransferService.OnPawnReturnRequest(retReq);
+                break;
+
+            case PawnRevokedPacket revoked:
+                Transfer.PawnTransferService.OnPawnRevoked(revoked);
+                break;
+
+            case WarBattleStatusPacket warStatus:
+                Combat.WarClientManager.OnWarBattleStatus(warStatus);
+                break;
+
+            case WarRetreatRequestPacket warRetreat:
+                Combat.WarClientManager.OnWarRetreatRequest(warRetreat);
+                break;
+
+            case RansomListPacket ransomList:
+                Combat.WarClientManager.OpenRansoms = ransomList.Ransoms;
+                break;
+
+            case RemoteLogisticsQueryPacket logQuery:
+                Control.RemoteLogisticsService.OnHostQuery(logQuery);
+                break;
+
+            case RemoteLogisticsSnapshotPacket logSnap:
+                Control.RemoteLogisticsService.OnClientSnapshot(logSnap);
+                break;
+
+            case RemoteLogisticsMutatePacket logMut:
+                if (!Replica.ReplicaWorkScheduleSync.TryHandleHostMutation(logMut))
+                    Control.RemoteLogisticsService.OnHostMutate(logMut);
+                break;
+
+            case AdminResponsePacket adminResp:
+                AddSystemChat($"[管理回执 {(adminResp.Ok ? "OK" : "ERR")}] {adminResp.Output}");
+                break;
+
+            case ReplicaStreamStatePacket streamState:
+                Replica.ReplicaHostSampler.OnStreamState(streamState);
+                break;
+
+            case ReplicaViewportPacket viewport:
+                Replica.ReplicaHostSampler.OnViewport(viewport);
+                break;
+
+            case ReplicaSnapshotChunkPacket snapChunk:
+                Replica.ReplicaClientManager.OnSnapshotChunk(snapChunk);
+                break;
+
+            case ReplicaDeltaBatchPacket deltaBatch:
+                Replica.ReplicaClientManager.ReceiveFromNetwork(deltaBatch);
+                break;
+
+            case RemoteCommandPacket remoteCmd:
+                Control.RemoteControlHost.OnRemoteCommand(remoteCmd);
+                break;
+
+            case RemoteReplyPacket remoteReply:
+                Control.RemoteControlClient.OnRemoteReply(remoteReply);
+                break;
+
+            case WorldPointerPacket pointer:
+                World.WorldPointers.Receive(pointer);
+                break;
+
+            case PermissionUpdatePacket permUpd:
+                UI.CoopAccess.Confirmed(permUpd);
+                break;
+
+            case CoopJoinRequestPacket coopReq:
+                HandleIncomingCoopRequest(coopReq);
+                break;
+
+            case CoopJoinDecisionPacket coopDec:
+                if (coopDec.Approved)
+                {
+                    UI.CoopAccess.Joined(coopDec);
+                    RimSphereLog.Info("CLIENT", $"房主已同意加入「{coopDec.TargetSettlementKey}」共管，准备进入实时画面");
+                    AddSystemChat($"房主已同意你加入「{coopDec.TargetSettlementKey}」共管，正在同步实时镜像地图...");
+                    Messages.Message("共管申请已通过，正在加载对方殖民地实时画面...", MessageTypeDefOf.PositiveEvent, false);
+                    Replica.ReplicaClientManager.BeginPureCoopEntryIfNeeded(coopDec.TargetSettlementKey);
+                }
+                else
+                {
+                    RimSphereLog.Warn("CLIENT", $"共管申请被拒绝：{coopDec.Reason}");
+                    Messages.Message($"共管申请被拒绝：{coopDec.Reason}", MessageTypeDefOf.RejectInput, false);
+                }
+                break;
+        }
+    }
+
+    private static void HandleIncomingCoopRequest(CoopJoinRequestPacket req)
+    {
+        AddSystemChat($"[共管申请] {req.RequesterName} 申请加入你的殖民地共同操作与规划。");
+        UI.CoopAccess.Request(req);
+    }
+
+    public static void RequestCoopJoin(string targetSettlementKey)
+    {
+        if (!IsConnected || string.IsNullOrWhiteSpace(targetSettlementKey)) return;
+        Transport.Send(new CoopJoinRequestPacket
+        {
+            SupportsCompactRoutes = true,
+            TargetSettlementKey = targetSettlementKey,
+            Message = "Requesting co-op join"
+        });
+        Messages.Message("已向目标殖民地房主发送共管加入申请，请等待对方确认...", MessageTypeDefOf.NeutralEvent, false);
+    }
+
+    public static void ToggleLocalCoopOpen()
+    {
+        var comp = Current.Game?.GetComponent<RimSphereGameComponent>();
+        if (comp == null) return;
+        comp.CoopOpen = !comp.CoopOpen;
+        RegisterOrSyncLocalHomeSettlement();
+        Messages.Message(comp.CoopOpen ? "已开放本殖民地接受共管申请。" : "已关闭共管开放标记。", MessageTypeDefOf.NeutralEvent, false);
+    }
+
+    public static DiplomacyRelation GetRelationWith(string otherPlayerId)
+    {
+        foreach (var pair in DiplomacyPairs)
+        {
+            bool match = (string.Equals(pair.PlayerA, LocalPlayerId, StringComparison.OrdinalIgnoreCase) && string.Equals(pair.PlayerB, otherPlayerId, StringComparison.OrdinalIgnoreCase))
+                      || (string.Equals(pair.PlayerB, LocalPlayerId, StringComparison.OrdinalIgnoreCase) && string.Equals(pair.PlayerA, otherPlayerId, StringComparison.OrdinalIgnoreCase));
+            if (match) return pair.Relation;
+        }
+        return DiplomacyRelation.Neutral;
+    }
+
+    public static DiplomacyPairDto? GetDiplomacyPairWith(string otherPlayerId)
+    {
+        return DiplomacyPairs.FirstOrDefault(pair =>
+            (string.Equals(pair.PlayerA, LocalPlayerId, StringComparison.OrdinalIgnoreCase) && string.Equals(pair.PlayerB, otherPlayerId, StringComparison.OrdinalIgnoreCase))
+            || (string.Equals(pair.PlayerB, LocalPlayerId, StringComparison.OrdinalIgnoreCase) && string.Equals(pair.PlayerA, otherPlayerId, StringComparison.OrdinalIgnoreCase)));
+    }
+
+    public static void SendDiplomacyAction(string targetPlayerId, DiplomacyActionKind action)
+    {
+        if (!IsConnected || string.IsNullOrWhiteSpace(targetPlayerId)) return;
+        Transport.Send(new DiplomacyActionPacket { TargetPlayerId = targetPlayerId, Action = action });
+    }
+
+    public static void BroadcastRaidHelp()
+    {
+        if (!IsConnected) return;
+        Settlement? home = Current.Game?.World?.worldObjects?.Settlements?.FirstOrDefault(s => s.Faction == Faction.OfPlayer);
+        if (home == null) return;
+        var comp = Current.Game?.GetComponent<RimSphereGameComponent>();
+        string key = comp?.EnsureSettlementKey(home.Tile.tileId) ?? $"stl_{LocalPlayerId}_{home.Tile.tileId}";
+
+        Transport.Send(new RaidHelpAlertPacket
+        {
+            AlertId = Guid.NewGuid().ToString("N")[..10],
+            SettlementKey = key,
+            SettlementName = UI.ColonyName.Read(home),
+            EnemyFactionLabel = "敌方袭击部队",
+            ThreatPoints = home.Map?.wealthWatcher?.WealthTotal * 0.05f ?? 1000f,
+            AllowDropPodAid = true
+        });
+        Messages.Message("已向全服在线玩家/盟友广播紧急袭击呼救！", MessageTypeDefOf.ThreatBig, false);
+    }
+
+    public static bool SendChat(string text, ChatChannel channel = ChatChannel.Global, string targetPlayerId = "")
+    {
+        if (!IsConnected || string.IsNullOrWhiteSpace(text)) return false;
+
+        string trimmed = text.Trim();
+        if (trimmed.StartsWith('/'))
+        {
+            return Transport.Send(new AdminCommandPacket
+            {
+                RequestId = Guid.NewGuid().ToString("N")[..8],
+                CommandLine = trimmed
+            });
+        }
+
+        return Transport.Send(new ChatSendPacket
+        {
+            ChatChannel = channel,
+            TargetPlayerId = targetPlayerId,
+            Text = trimmed
+        });
+    }
+
+    public static void RegisterOrSyncLocalHomeSettlement()
+    {
+        if (Replica.ReplicaClientManager.ShouldIsolatePureCoopReplica) return;
+        var world = Current.Game?.World;
+        if (!IsConnected || world == null) return;
+        Settlement? home = world.worldObjects?.Settlements?.FirstOrDefault(s => s.Faction == Faction.OfPlayer);
+        if (home == null) return;
+
+        var comp = Current.Game?.GetComponent<RimSphereGameComponent>();
+        string key = comp?.EnsureSettlementKey(home.Tile.tileId) ?? $"stl_{LocalPlayerId}_{home.Tile.tileId}";
+
+        _registeredName = UI.ColonyName.Read(home);
+        Transport.Send(new SettlementRegisterPacket
+        {
+            SettlementKey = key,
+            SettlementName = _registeredName,
+            TileId = home.Tile.tileId,
+            LayerId = home.Tile.Layer?.LayerID ?? 0,
+            CoopOpen = comp?.CoopOpen ?? RimSphereMod.Settings.AllowCoopJoinDefault
+        });
+
+        SendColonyHeartbeatIfReady();
+    }
+
+    private static void SendColonyHeartbeatIfReady()
+    {
+        if (Replica.ReplicaClientManager.ShouldIsolatePureCoopReplica) return;
+        Settlement? home = Current.Game?.World?.worldObjects?.Settlements?.FirstOrDefault(s => s.Faction == Faction.OfPlayer);
+        if (home == null) return;
+
+        Map? map = home.Map;
+        if (_registeredName != UI.ColonyName.Read(home))
+        {
+            RegisterOrSyncLocalHomeSettlement();
+            return;
+        }
+        var comp = Current.Game?.GetComponent<RimSphereGameComponent>();
+        string key = comp?.EnsureSettlementKey(home.Tile.tileId) ?? $"stl_{LocalPlayerId}_{home.Tile.tileId}";
+
+        int colonists = map?.mapPawns?.FreeColonistsCount ?? 0;
+        int wealth = map != null ? (int)map.wealthWatcher.WealthTotal : 0;
+        int days = GenDate.DaysPassed;
+        bool underRaid = map?.attackTargetsCache?.TargetsHostileToColony?.Any(t => !t.ThreatDisabled(null)) == true;
+
+        Transport.Send(new ColonyStatsHeartbeatPacket
+        {
+            SettlementKey = key,
+            ColonistCount = colonists,
+            Wealth = wealth,
+            DaysPassed = days,
+            SaveTicksGame = Current.Game?.tickManager?.TicksGame ?? 0,
+            CoopOpen = comp?.CoopOpen ?? false,
+            UnderRaid = underRaid
+        });
+    }
+
+    private static void StartLockedWorldCreationFlow()
+    {
+        PendingWorldCreationFlow = false;
+        Find.WindowStack?.TryRemove(typeof(UI.Dialog_JoinRimSphere), doCloseSound: false);
+        if (Find.WindowStack != null && !Find.WindowStack.IsOpen<Page_SelectScenario>())
+            Find.WindowStack.Add(new Page_SelectScenario());
+        RimSphereLog.Info("CLIENT", "进入联机创世流程：选择开局剧本后将自动跳过叙事者与世界参数设置，直达星球着陆点选择。");
+        Messages.Message("已连接星环服务器：只需选择开局剧本，星球与叙事者将自动按服务器配置生成，直达选择着陆点。", MessageTypeDefOf.PositiveEvent, false);
+    }
+
+    private static string? FindLocalServerDll()
+    {
+        string modRoot = RimSphereMod.Instance.Content.RootDir;
+        string[] candidates =
+        {
+            Path.Combine(modRoot, "Server", "RimSphere.Server.dll"),
+            Path.Combine(modRoot, "Source", "RimSphere.Server", "bin", "Release", "net10.0", "RimSphere.Server.dll"),
+            Path.Combine(modRoot, "Source", "RimSphere.Server", "bin", "Debug", "net10.0", "RimSphere.Server.dll")
+        };
+
+        return candidates.FirstOrDefault(File.Exists);
+    }
+
+    internal sealed record HostOptions(string Name, string Description, int Port, bool Lan, string? SteamAddress);
+
+    private static JsonObject ReadConfig(string path)
+    {
+        var options = new JsonNodeOptions { PropertyNameCaseInsensitive = true };
+        return !File.Exists(path) ? new JsonObject(options) :
+            JsonNode.Parse(File.ReadAllText(path), options) as JsonObject ??
+                throw new InvalidDataException("无法读取 server.json，原文件已保留。");
+    }
+
+    internal static HostOptions ReadHostOptions()
+    {
+        string dir = Path.GetDirectoryName(FindLocalServerDll()) ?? RimSphereMod.Instance.Content.RootDir;
+        var root = ReadConfig(Path.Combine(dir, "server.json"));
+        return new(root["ServerName"]?.GetValue<string>() ?? "星环共境",
+            root["ServerDescription"]?.GetValue<string>() ?? "",
+            root["Port"]?.GetValue<int>() ?? ProtocolConstants.DefaultPort,
+            root["EnableLanDiscovery"]?.GetValue<bool>() ?? true, null);
+    }
+
+    public static bool TryLaunchLocalDedicatedServer(out string status, bool autoConnectHost = true, bool startNewWorldAfterConnect = false)
+        => LaunchConfigured(out status, autoConnectHost, startNewWorldAfterConnect, null);
+
+    internal static bool LaunchConfigured(out string status, bool autoConnectHost, bool startNewWorldAfterConnect, HostOptions? options)
+    {
+        if (LocalServerRunning)
+        {
+            if (autoConnectHost && !IsConnected && !IsConnecting)
+            {
+                _pendingLocalAutoStartNewWorld = startNewWorldAfterConnect;
+                _localAutoConnectRetriesRemaining = 3;
+                _pendingLocalAutoConnectAt = UnityEngine.Time.realtimeSinceStartup + 0.15f;
+            }
+            status = $"服务端已在运行，监听地址：{LocalServerListenAddress}";
+            RimSphereLog.Info("CLIENT", status);
+            return true;
+        }
+
+        string? serverDll = FindLocalServerDll();
+        if (serverDll == null)
+        {
+            status = "未找到 Server\\RimSphere.Server.dll，请确认模组文件完整。";
+            RimSphereLog.Error("CLIENT", status);
+            return false;
+        }
+
+        try
+        {
+            string serverDir = Path.GetDirectoryName(serverDll) ?? RimSphereMod.Instance.Content.RootDir;
+            string configPath = Path.Combine(serverDir, "server.json");
+            var jsonOpts = new JsonSerializerOptions { WriteIndented = true };
+
+            JsonObject root = ReadConfig(configPath);
+            if (options != null)
+            {
+                root["ServerName"] = options.Name;
+                root["ServerDescription"] = options.Description;
+                root["Port"] = options.Port;
+                root["EnableLanDiscovery"] = options.Lan;
+            }
+
+            if (root["BindAddress"] is JsonValue bindVal && bindVal.TryGetValue<string>(out string? bindStr) && !string.IsNullOrWhiteSpace(bindStr))
+            {
+                LocalServerBindAddress = bindStr.Trim();
+            }
+            else
+            {
+                LocalServerBindAddress = "0.0.0.0";
+                root["BindAddress"] = LocalServerBindAddress;
+            }
+
+            if (root["Port"] is JsonValue portVal && portVal.TryGetValue<int>(out int configuredPort) && configuredPort is >= 1 and <= 65535)
+            {
+                LocalServerPort = configuredPort;
+            }
+            else
+            {
+                LocalServerPort = ProtocolConstants.DefaultPort;
+                root["Port"] = LocalServerPort;
+            }
+
+            if (root["ServerName"] == null)
+                root["ServerName"] = $"{RimSphereMod.Settings.PlayerName} 的星环服务器";
+
+            var requiredMods = MultiModScanner.CaptureActiveMods()
+                .Where(m => m.Category != ModCategory.ClientOptional)
+                .ToList();
+            root["RequiredMods"] = JsonSerializer.SerializeToNode(requiredMods);
+
+            WorldInfo? worldInfo = Current.ProgramState == ProgramState.Playing ? Current.Game?.World?.info : null;
+            if (worldInfo != null)
+            {
+                var worldDto = World.SharedWorldSync.Capture(worldInfo);
+                root["WorldParams"] = JsonSerializer.SerializeToNode(worldDto);
+            }
+
+            var room = new LanServerBeacon
+            {
+                ServerName = root["ServerName"]!.GetValue<string>(),
+                ServerDescription = root["ServerDescription"]?.GetValue<string>() ?? "",
+                MaxPlayers = root["MaxPlayers"]?.GetValue<int>() ?? 32,
+                PasswordProtected = !string.IsNullOrEmpty(root["Password"]?.GetValue<string>())
+            };
+            var lan = root["EnableLanDiscovery"]?.GetValue<bool>() ?? true;
+            var password = root["Password"]?.GetValue<string>() ?? "";
+            File.WriteAllText(configPath, root.ToJsonString(jsonOpts));
+
+            _embeddedServerHandle = EmbeddedServerLoader.StartEmbeddedServer(
+                serverDll,
+                configPath,
+                msg => RimSphereLog.Info("SERVER", msg),
+                out int boundPort,
+                out string boundBindAddr);
+
+            LocalServerPort = boundPort;
+            LocalServerBindAddress = boundBindAddr;
+            _localPassword = password;
+            LanVisible = lan;
+            _hostRoom = room;
+            SteamRoomDirectory.Stop();
+            // Wait for the host to claim the fresh server's first administrator
+            // seat before publishing. Background-only servers are opt-in later.
+            _pendingListing = autoConnectHost ? options?.SteamAddress : null;
+
+            RimSphereLog.Info("CLIENT", $"内嵌服务端已启动（免外部 .NET 运行时），监听 {LocalServerListenAddress}");
+
+            if (autoConnectHost)
+            {
+                _pendingLocalAutoStartNewWorld = startNewWorldAfterConnect;
+                _localAutoConnectRetriesRemaining = 3;
+                _pendingLocalAutoConnectAt = UnityEngine.Time.realtimeSinceStartup + 0.35f;
+                LastStatusMessage = $"服务端已开启（监听 {LocalServerListenAddress}），正在自动连接本机...";
+                status = LastStatusMessage;
+            }
+            else
+            {
+                _pendingLocalAutoConnectAt = 0f;
+                _localAutoConnectRetriesRemaining = 0;
+                _pendingLocalAutoStartNewWorld = false;
+                LastStatusMessage = $"服务端已在后台开启（监听 {LocalServerListenAddress}）";
+                status = LastStatusMessage;
+            }
+
+            return true;
+        }
+        catch (Exception ex)
+        {
+            _embeddedServerHandle = null;
+            status = $"开启服务端失败：{ex.Message}";
+            LastStatusMessage = status;
+            RimSphereLog.Error("CLIENT", "开启内嵌服务端失败", ex);
+            return false;
+        }
+    }
+
+    public static void StopLocalDedicatedServer()
+    {
+        if (!Environment.HasShutdownStarted) SteamRoomDirectory.Stop();
+        _pendingListing = null;
+        _hostRoom = null;
+        LanVisible = false;
+        _localPassword = "";
+        _pendingLocalAutoConnectAt = 0f;
+        _localAutoConnectRetriesRemaining = 0;
+        _pendingLocalAutoStartNewWorld = false;
+
+        bool wasRunning = _embeddedServerHandle != null;
+        try
+        {
+            _embeddedServerHandle?.Dispose();
+        }
+        catch (Exception ex)
+        {
+            RimSphereLog.Warn("CLIENT", $"关闭内嵌服务端时出现异常：{ex.Message}");
+        }
+        finally
+        {
+            _embeddedServerHandle = null;
+        }
+
+        if (wasRunning)
+            RimSphereLog.Info("CLIENT", "已关闭本机服务端");
+
+        string lastAddr = ConnectionAddress;
+        string localConnect = GetHostLocalConnectAddress();
+        if ((IsConnected || IsConnecting) &&
+            (lastAddr.StartsWith("127.0.0.1", StringComparison.OrdinalIgnoreCase) ||
+             lastAddr.StartsWith("localhost", StringComparison.OrdinalIgnoreCase) ||
+             string.Equals(lastAddr, localConnect, StringComparison.OrdinalIgnoreCase)))
+        {
+            Disconnect("已关闭本机服务端");
+        }
+
+        LastStatusMessage = "已关闭本机服务端";
+        if (wasRunning && (Current.ProgramState == ProgramState.Playing || Find.WindowStack != null))
+            Messages.Message(LastStatusMessage, MessageTypeDefOf.NeutralEvent, false);
+    }
+
+    private static void AddSystemChat(string message)
+    {
+        ChatHistory.Add(new ChatLogEntry(ChatChannel.System, "SYSTEM", message, DateTimeOffset.UtcNow.ToUnixTimeSeconds()));
+        if (ChatHistory.Count > 200) ChatHistory.RemoveAt(0);
+    }
+
+    public static bool TryParseAddress(string raw, out string host, out int port) =>
+        ServerAccounts.TryParseAddress(raw, out host, out port);
+}
+
+public sealed class RimSphereGameComponent : GameComponent
+{
+    public string SaveGuid = string.Empty;
+    public string PublicColonyName = "";
+    public string SettlementKey = string.Empty;
+    public string BoundServerAddress = string.Empty;
+    public bool CoopOpen = RimSphereMod.Settings?.AllowCoopJoinDefault ?? false;
+    public List<Transfer.AwayPawnRecord> AwayPawns = new();
+    public List<Transfer.HostedGuestRecord> HostedGuests = new();
+
+    public RimSphereGameComponent(Game game)
+    {
+        if (string.IsNullOrEmpty(SaveGuid))
+            SaveGuid = Guid.NewGuid().ToString("N")[..16];
+    }
+
+    public string EnsureSettlementKey(int tileId)
+    {
+        if (string.IsNullOrEmpty(SettlementKey))
+        {
+            string pid = string.IsNullOrEmpty(RimSphereRuntime.LocalPlayerId) ? "local" : RimSphereRuntime.LocalPlayerId;
+            SettlementKey = $"stl_{pid}_{tileId}";
+        }
+        return SettlementKey;
+    }
+
+    public override void FinalizeInit()
+    {
+        base.FinalizeInit();
+        // Do NOT open replica maps or queue LongEvents inside FinalizeInit (runs on LongEventHandler background thread).
+        if (Replica.ReplicaClientManager.ShouldIsolatePureCoopReplica)
+            return;
+        if (RimSphereRuntime.IsConnected)
+        {
+            BoundServerAddress = RimSphereRuntime.ConnectionAddress;
+            RimSphereRuntime.RegisterOrSyncLocalHomeSettlement();
+        }
+        else if (!RimSphereRuntime.IsConnecting && RimSphereRuntime.LocalServerRunning)
+        {
+            RimSphereRuntime.Connect(RimSphereRuntime.GetHostLocalConnectAddress(), RimSphereMod.Settings.PlayerName, string.Empty, PlayMode.Independent);
+        }
+        else if (!RimSphereRuntime.IsConnecting && RimSphereMod.Settings.AutoReconnectOnLoad && !string.IsNullOrWhiteSpace(BoundServerAddress))
+        {
+            RimSphereRuntime.Connect(BoundServerAddress, RimSphereMod.Settings.PlayerName, string.Empty, PlayMode.Independent);
+        }
+    }
+
+    public override void ExposeData()
+    {
+        base.ExposeData();
+        Scribe_Values.Look(ref SaveGuid, "rimsphere_saveGuid", string.Empty);
+        Scribe_Values.Look(ref PublicColonyName, "rimsphere_colonyName", "");
+        Scribe_Values.Look(ref SettlementKey, "rimsphere_settlementKey", string.Empty);
+        Scribe_Values.Look(ref BoundServerAddress, "rimsphere_serverAddress", string.Empty);
+        Scribe_Values.Look(ref CoopOpen, "rimsphere_coopOpen", false);
+        Scribe_Collections.Look(ref AwayPawns, "rimsphere_awayPawns", LookMode.Deep);
+        Scribe_Collections.Look(ref HostedGuests, "rimsphere_hostedGuests", LookMode.Deep);
+        AwayPawns ??= new List<Transfer.AwayPawnRecord>();
+        HostedGuests ??= new List<Transfer.HostedGuestRecord>();
+        if (string.IsNullOrEmpty(SaveGuid))
+            SaveGuid = Guid.NewGuid().ToString("N")[..16];
+    }
+}

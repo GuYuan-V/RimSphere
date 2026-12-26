@@ -1,0 +1,32 @@
+<?xml version="1.0" encoding="utf-8"?>
+<LanguageData>
+  <RimSphere_ModName>RimSphere</RimSphere_ModName>
+  <RimSphere_MainMenuButton>RimSphere Multiplayer</RimSphere_MainMenuButton>
+  <RimSphere_Connect>Connect</RimSphere_Connect>
+  <RimSphere_Disconnect>Disconnect</RimSphere_Disconnect>
+  <RimSphere_Send>Send</RimSphere_Send>
+  <RimSphere_Online>Online</RimSphere_Online>
+  <RimSphere_Offline>Offline</RimSphere_Offline>
+  <RimSphere_Status_Disconnected>Disconnected</RimSphere_Status_Disconnected>
+  <RimSphere_Status_Connecting>Connecting to {0}...</RimSphere_Status_Connecting>
+  <RimSphere_Status_Connected>Connected: {0} ({1} ms · Up {2} / Down {3})</RimSphere_Status_Connected>
+  <RimSphere_JoinTitle>RimSphere — Connect to Server</RimSphere_JoinTitle>
+  <RimSphere_PlayerName>Player Name</RimSphere_PlayerName>
+  <RimSphere_ServerAddress>Server (domain or IP)</RimSphere_ServerAddress>
+  <RimSphere_Password>Password (optional)</RimSphere_Password>
+  <RimSphere_Mode_Independent>Found Own Colony (Shared Planet)</RimSphere_Mode_Independent>
+  <RimSphere_Mode_CoopJoin>Join Another Colony (Pure Co-op)</RimSphere_Mode_CoopJoin>
+  <RimSphere_WorldParamsLocked>RimSphere: Shared planet parameters are locked by the server</RimSphere_WorldParamsLocked>
+  <RimSphere_ModCheck_Title>Mod Compatibility Check</RimSphere_ModCheck_Title>
+  <RimSphere_ModCheck_Aligned>Core content mods match server (client-only UI/translation mods allowed)</RimSphere_ModCheck_Aligned>
+  <RimSphere_ModCheck_Mismatch>Core content mods differ from server</RimSphere_ModCheck_Mismatch>
+  <RimSphere_ModCheck_ApplyRestart>Backup, Align Core Mods and Restart</RimSphere_ModCheck_ApplyRestart>
+  <RimSphere_Tab_Overview>Overview &amp; Chat</RimSphere_Tab_Overview>
+  <RimSphere_Tab_ModCheck>Multi-Mod Status</RimSphere_Tab_ModCheck>
+  <RimSphere_Tab_Network>Network Telemetry</RimSphere_Tab_Network>
+  <RimSphere_LaunchLocalServer>Start Server</RimSphere_LaunchLocalServer>
+  <RimSphere_StopLocalServer>Stop Server</RimSphere_StopLocalServer>
+  <RimSphere_Inspect_Owner>Owner: {0}</RimSphere_Inspect_Owner>
+  <RimSphere_Inspect_Stats>Colonists {0} · Wealth {1} · Day {2}</RimSphere_Inspect_Stats>
+  <RimSphere_Inspect_CoopOpen>Open for Co-op Joining</RimSphere_Inspect_CoopOpen>
+</LanguageData>

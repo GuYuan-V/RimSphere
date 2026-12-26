@@ -1,0 +1,19 @@
+<?xml version="1.0" encoding="utf-8"?>
+<ModMetaData>
+  <name>星环共境 · 本机双开测试（无需手动启用）</name>
+  <author>RimSphere</author>
+  <packageId>rimsphere.localprobe</packageId>
+  <supportedVersions><li>1.7</li></supportedVersions>
+  <description>由本机测试脚本启动，无需在正常游戏中启用。使用独立的测试设置和新地图，自动进房、移动角色并记录联机状态，完成后退出测试进程。</description>
+  <modDependencies>
+    <li>
+      <packageId>brrainz.harmony</packageId><displayName>Harmony</displayName>
+      <steamWorkshopUrl>steam://url/CommunityFilePage/2009463077</steamWorkshopUrl>
+    </li>
+  </modDependencies>
+  <loadAfter>
+    <li>brrainz.harmony</li>
+    <li>ludeon.rimworld</li>
+    <li>rimsphere.multiplayer</li>
+  </loadAfter>
+</ModMetaData>

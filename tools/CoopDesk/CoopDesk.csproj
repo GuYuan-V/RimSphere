@@ -1,0 +1,21 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <TargetFramework>net10.0-windows</TargetFramework>
+    <OutputType>WinExe</OutputType>
+    <AssemblyName>RimSphere.CoopDesk</AssemblyName>
+    <RootNamespace>CoopDesk</RootNamespace>
+    <Product>星环共境 · 联机测试台</Product>
+    <UseWPF>true</UseWPF>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <Nullable>enable</Nullable>
+    <RuntimeIdentifier>win-x64</RuntimeIdentifier>
+    <SelfContained>false</SelfContained>
+    <PublishSingleFile>true</PublishSingleFile>
+    <IncludeNativeLibrariesForSelfExtract>true</IncludeNativeLibrariesForSelfExtract>
+    <DebugType Condition="'$(Configuration)'=='Release'">none</DebugType>
+  </PropertyGroup>
+  <ItemGroup>
+    <ProjectReference Include="../../mod/Source/RimSphere.Server/RimSphere.Server.csproj" />
+    <Compile Include="../LocalCoopLab/LoopbackLink.cs" Link="LoopbackLink.cs" />
+  </ItemGroup>
+</Project>

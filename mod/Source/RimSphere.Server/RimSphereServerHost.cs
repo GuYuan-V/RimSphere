@@ -1,0 +1,1909 @@
+using System.Collections.Concurrent;
+using System.Net;
+using System.Net.Sockets;
+using RimSphere.Protocol;
+using RimSphere.Transport;
+
+namespace RimSphere.Server;
+
+public sealed class ClientSession
+{
+    public required RimSphereConnection Connection { get; init; }
+    internal Task Handler = Task.CompletedTask;
+    public required TokenBucketRateLimiter RateLimiter { get; init; }
+    public string PlayerId { get; set; } = string.Empty;
+    public string DisplayName { get; set; } = string.Empty;
+    public PlayerRole Role { get; set; } = PlayerRole.Player;
+    public PlayMode Mode { get; set; } = PlayMode.Independent;
+    public string ActiveSettlementKey { get; set; } = string.Empty;
+    // ActiveSettlementKey can also identify a colony we are visiting. Only a
+    // successful registration on this connection establishes a hosted colony.
+    internal sealed record HostedColony(string Key, bool Open, bool UnderRaid);
+    internal volatile HostedColony? Hosting;
+    internal string PendingCoopKey = string.Empty;
+    public string ApprovedCoopKey { get; set; } = string.Empty;
+    // Permissions belong to this connection's current membership. They must
+    // never follow a player ID into another room or a replacement connection.
+    internal ColonyPermissionFlags CoopPermissions;
+    internal void LeaveCoop()
+    {
+        CoopPermissions = ColonyPermissionFlags.None;
+        if (IsManaging(ApprovedCoopKey)) ActiveSettlementKey = string.Empty;
+        ApprovedCoopKey = string.Empty;
+    }
+    public bool IsManaging(string key) => !string.IsNullOrEmpty(key) &&
+        StringComparer.OrdinalIgnoreCase.Equals(ApprovedCoopKey, key) &&
+        StringComparer.OrdinalIgnoreCase.Equals(ActiveSettlementKey, key);
+    public int Reputation { get; set; } = 100;
+    public int PingMs { get; set; }
+    public long LastPingBroadcastMs { get; set; }
+    internal readonly ReplicaMotionRelay Motion = new();
+    internal bool SupportsMotion;
+    internal bool SupportsWalkRoutes;
+    internal bool SupportsRoomInfo;
+    internal bool WorldPointerReady;
+    internal bool WorldPointerVisible;
+    internal readonly TokenBucketRateLimiter WorldPointerRate = new(12, 3);
+    internal bool SupportsCompactRoutes;
+    internal readonly TokenBucketRateLimiter ViewportRate = new(16, 5);
+    internal sealed record ViewSnapshot(string Key, string OwnerConnection, uint Id, ushort Total, int Next);
+    internal ViewSnapshot? Viewport;
+    internal void ClearViewport(string key)
+    {
+        if (StringComparer.OrdinalIgnoreCase.Equals(Viewport?.Key, key)) Viewport = null;
+    }
+    public bool Authenticated { get; set; }
+}
+
+/// <summary>
+/// Cross-platform headless dedicated server for RimSphere (10+ players, zero RimWorld simulation load).
+/// </summary>
+public sealed class RimSphereServerHost : IAsyncDisposable
+{
+    private readonly TcpListener _listener;
+    private readonly CancellationTokenSource _cts = new();
+    private readonly ConcurrentDictionary<string, ClientSession> _sessionsByPlayerId = new(StringComparer.OrdinalIgnoreCase);
+    private readonly ConcurrentDictionary<string, ClientSession> _allConnections = new();
+    private readonly ConcurrentDictionary<string, string> _settlementOwners = new(StringComparer.OrdinalIgnoreCase);
+    private readonly ConcurrentDictionary<string, ActiveWarBattle> _activeBattles = new(StringComparer.OrdinalIgnoreCase);
+    private readonly object _streamChanges = new();
+    private readonly bool _sessionOnlySettlements;
+    private readonly Action<string> _log;
+
+    private sealed class ActiveWarBattle
+    {
+        public required string BattleId { get; init; }
+        public required string AttackerPlayerId { get; init; }
+        public required string AttackerName { get; init; }
+        public required string DefenderPlayerId { get; init; }
+        public required string DefenderName { get; init; }
+        public required string SettlementKey { get; init; }
+        public required List<string> AttackingPawnUids { get; init; }
+        public WarBattlePhase Phase { get; set; } = WarBattlePhase.Active;
+        public CancellationTokenSource? GraceCts { get; set; }
+    }
+    private Task? _acceptTask;
+    private LanDiscoveryResponder? _lanResponder;
+    private ReplicaDatagramServer? _motion;
+
+    public ServerConfig Config { get; }
+    public ServerDatabase Database { get; }
+    public ReplicaFanoutRouter ReplicaRouter { get; } = new();
+    public AdminCommandProcessor Admin { get; }
+    public int BoundPort { get; private set; }
+
+    public RimSphereServerHost(ServerConfig config, Action<string>? log = null, bool sessionOnlySettlements = false)
+    {
+        Config = config;
+        _sessionOnlySettlements = sessionOnlySettlements;
+        _log = log ?? Console.WriteLine;
+        Database = new ServerDatabase(config.DatabasePath);
+        Admin = new AdminCommandProcessor(this);
+
+        IPAddress ip = IPAddress.TryParse(config.BindAddress, out var parsed) ? parsed : IPAddress.Any;
+        _listener = new TcpListener(ip, config.Port);
+    }
+
+    public void Start()
+    {
+        foreach (var stl in Database.GetAllSettlements())
+            _settlementOwners[stl.SettlementKey] = stl.OwnerPlayerId;
+
+        _listener.Start();
+        BoundPort = ((IPEndPoint)_listener.LocalEndpoint).Port;
+
+        if (Config.EnableLanDiscovery)
+        {
+            try
+            {
+                _lanResponder = new LanDiscoveryResponder(Config.LanDiscoveryPort, () => new LanServerBeacon
+                {
+                    ServerName = Config.ServerName,
+                    ServerDescription = PublicRoomListing.Text(Config.ServerDescription, PublicRoomListing.DescriptionLimit),
+                    TcpPort = BoundPort,
+                    OnlinePlayers = _sessionsByPlayerId.Count,
+                    MaxPlayers = Config.MaxPlayers,
+                    GameVersion = Config.RequiredGameVersionPrefix,
+                    RequiredCoreMods = Config.RequiredMods.Count,
+                    PasswordProtected = !string.IsNullOrEmpty(Config.Password)
+                });
+            }
+            catch (Exception ex)
+            {
+                _log($"[RimSphere.Server] LAN discovery disabled (port busy): {ex.Message}");
+            }
+        }
+
+        if (Config.EnableMotionPreview)
+        {
+            try { _motion = new ReplicaDatagramServer((IPEndPoint)_listener.LocalEndpoint); }
+            catch (Exception ex) { _log($"[RimSphere.Server] 移动快传不可用，沿用原连接 ({ex.GetType().Name})。"); }
+        }
+        _acceptTask = Task.Run(() => AcceptLoopAsync(_cts.Token));
+        _log($"[RimSphere.Server] Listening on {Config.BindAddress}:{BoundPort} (MaxPlayers={Config.MaxPlayers}, RequiredMods={Config.RequiredMods.Count})");
+    }
+
+    public List<PlayerInfoDto> GetOnlinePlayersSnapshot() =>
+        _sessionsByPlayerId.Values.Select(s => new PlayerInfoDto
+        {
+            PlayerId = s.PlayerId,
+            DisplayName = s.DisplayName,
+            Role = s.Role,
+            Mode = s.Mode,
+            Online = s.Connection.IsConnected,
+            ActiveColonyKey = s.ActiveSettlementKey,
+            PingMs = s.PingMs,
+            Reputation = s.Reputation
+        }).OrderBy(p => p.DisplayName, StringComparer.OrdinalIgnoreCase).ToList();
+
+    public string FormatStatusSummary()
+    {
+        int online = _sessionsByPlayerId.Count;
+        int settlements = Database.GetAllSettlements().Count;
+        long totalSent = _sessionsByPlayerId.Values.Sum(s => s.Connection.Telemetry.GetSnapshot().TotalWireSent);
+        long totalRecv = _sessionsByPlayerId.Values.Sum(s => s.Connection.Telemetry.GetSnapshot().TotalWireReceived);
+        return $"Server='{Config.ServerName}' Port={BoundPort} Online={online}/{Config.MaxPlayers} Settlements={settlements} WireSent={totalSent}B WireRecv={totalRecv}B";
+    }
+
+    public bool KickPlayer(string playerId, string reason)
+    {
+        ClientSession? session;
+        lock (_streamChanges)
+        {
+            if (!_sessionsByPlayerId.TryRemove(playerId, out session))
+                return false;
+            DropSessionViews(session);
+        }
+
+        session.Connection.TryEnqueue(new ServerNoticePacket { Code = "KICKED", Message = reason, IsWarning = true });
+        session.Connection.CloseAfterFlush();
+        BroadcastPlayerList();
+        return true;
+    }
+
+    public void BroadcastSystemNotice(string code, string message, bool isWarning)
+    {
+        EncodedFrame frame = FrameCodec.Encode(new ServerNoticePacket { Code = code, Message = message, IsWarning = isWarning });
+        foreach (var session in _sessionsByPlayerId.Values)
+            session.Connection.TryEnqueueEncoded(frame);
+    }
+
+    public void BroadcastPlayerList()
+    {
+        EncodedFrame frame = FrameCodec.Encode(new PlayerListPacket { Players = GetOnlinePlayersSnapshot() });
+        foreach (var session in _sessionsByPlayerId.Values)
+            session.Connection.TryEnqueueEncoded(frame);
+    }
+
+    public void BroadcastSettlementList()
+    {
+        lock (_streamChanges)
+        {
+            if (_cts.IsCancellationRequested) return;
+            var frame = FrameCodec.Encode(CurrentSettlementList());
+            foreach (var session in _sessionsByPlayerId.Values)
+                session.Connection.TryEnqueueEncoded(frame);
+        }
+    }
+
+    private bool TryGetLiveHost(string key, [System.Diagnostics.CodeAnalysis.NotNullWhen(true)] out ClientSession? host)
+    {
+        host = null;
+        return _settlementOwners.TryGetValue(key, out var id) &&
+               _sessionsByPlayerId.TryGetValue(id, out host) && host.Connection.IsConnected &&
+               host.Hosting is { } colony && StringComparer.OrdinalIgnoreCase.Equals(colony.Key, key);
+    }
+
+    // Database records are history. Do not expose yesterday's raid or open
+    // invitations before this connection has loaded and reported the colony.
+    private SettlementListPacket CurrentSettlementList()
+    {
+        var packet = new SettlementListPacket();
+        foreach (var row in Database.GetAllSettlements())
+        {
+            ClientSession.HostedColony? live = TryGetLiveHost(row.SettlementKey, out var owner) &&
+                owner.PlayerId == row.OwnerPlayerId && owner.Hosting?.Key == row.SettlementKey ? owner.Hosting : null;
+            if (live == null && _sessionOnlySettlements) continue;
+            row.CoopOpen = live?.Open == true;
+            row.UnderRaid = live?.UnderRaid == true;
+            packet.Settlements.Add(row);
+        }
+        return packet;
+    }
+
+    private async Task AcceptLoopAsync(CancellationToken ct)
+    {
+        try
+        {
+            while (!ct.IsCancellationRequested)
+            {
+                TcpClient tcp = await _listener.AcceptTcpClientAsync(ct).ConfigureAwait(false);
+                var session = new ClientSession
+                {
+                    Connection = new RimSphereConnection(tcp),
+                    RateLimiter = new TokenBucketRateLimiter(Config.MaxPacketsPerSecond, Config.MaxBurstPackets)
+                };
+                _allConnections[session.Connection.ConnectionId] = session;
+                _log($"[RimSphere.Server] Incoming TCP connection from {session.Connection.RemoteEndpoint}");
+                // Always enter the cleanup path even if shutdown races the accept.
+                session.Handler = Task.Run(async () =>
+                {
+                    try { await HandleClientAsync(session, ct).ConfigureAwait(false); }
+                    finally { _allConnections.TryRemove(session.Connection.ConnectionId, out _); }
+                });
+            }
+        }
+        catch (OperationCanceledException)
+        {
+        }
+        catch (ObjectDisposedException)
+        {
+        }
+        catch (Exception ex)
+        {
+            _log($"[RimSphere.Server] Accept loop error: {ex.Message}");
+        }
+    }
+
+    private async Task HandleClientAsync(ClientSession session, CancellationToken ct)
+    {
+        long nextReport = Environment.TickCount64 + 15000, dropped = 0, combined = 0;
+        int peakPing = 0;
+        void ReportRelay()
+        {
+            var stats = session.Connection.Telemetry.GetSnapshot();
+            var (queue, write, pending) = session.Connection.ReadSendPeaks();
+            if (queue >= 125 || write >= 125 || pending >= 125 || peakPing >= 250 ||
+                stats.DroppedStaleReplicaFrames != dropped || stats.CoalescedReplicaFrames != combined)
+                _log($"[RimSphere.Server] 转发 {session.Connection.ConnectionId} 本段往返最高 {peakPing} ms，地图排队最长 {queue} ms，写入最长 {write} ms，当前写入已等待 {pending} ms，合并 {stats.CoalescedReplicaFrames - combined}，跳过 {stats.DroppedStaleReplicaFrames - dropped}。");
+            dropped = stats.DroppedStaleReplicaFrames;
+            combined = stats.CoalescedReplicaFrames;
+            peakPing = 0;
+        }
+        try
+        {
+            while (!ct.IsCancellationRequested && session.Connection.IsConnected)
+            {
+                IPacket? packet = await session.Connection.ReadNextPacketAsync(ct).ConfigureAwait(false);
+                if (packet == null) break;
+
+                if (!session.RateLimiter.TryConsume())
+                {
+                    Database.WriteAudit("WARN", "RATE_LIMIT", session.PlayerId, $"Disconnected {session.Connection.RemoteEndpoint} for packet flooding.");
+                    session.Connection.TryEnqueue(new ServerNoticePacket { Code = "RATE_LIMIT", Message = "Packet rate limit exceeded.", IsWarning = true });
+                    break;
+                }
+
+                if (packet is PingPacket ping)
+                {
+                    int reported = Math.Clamp(ping.ReportedPingMs, 0, 9999);
+                    bool changed = Math.Abs(reported - session.PingMs) >= 3;
+                    session.PingMs = reported;
+                    session.Connection.TryEnqueue(new PongPacket { EchoTimestampMs = ping.TimestampMs });
+                    long nowMs = Environment.TickCount64;
+                    peakPing = Math.Max(peakPing, reported);
+                    if (session.Authenticated && nowMs >= nextReport)
+                    {
+                        ReportRelay();
+                        nextReport = nowMs + 15000;
+                    }
+                    if (session.Authenticated && (changed || nowMs - session.LastPingBroadcastMs >= 10000))
+                    {
+                        session.LastPingBroadcastMs = nowMs;
+                        BroadcastPlayerList();
+                    }
+                    continue;
+                }
+
+                if (!session.Authenticated)
+                {
+                    if (packet is not HelloPacket hello)
+                    {
+                        RejectAndClose(session, RejectReason.ProtocolMismatch, "Expected Hello packet first.");
+                        break;
+                    }
+
+                    if (!HandleHello(session, hello))
+                        break;
+                    continue;
+                }
+
+                DispatchAuthenticatedPacket(session, packet);
+            }
+        }
+        catch (OperationCanceledException)
+        {
+        }
+        catch (InvalidDataException ex)
+        {
+            Database.WriteAudit("WARN", "BAD_PACKET", session.PlayerId, $"Malformed packet from {session.Connection.RemoteEndpoint}: {ex.Message}");
+        }
+        catch (Exception ex)
+        {
+            _log($"[RimSphere.Server] Client error ({session.Connection.RemoteEndpoint}): {ex.Message}");
+        }
+        finally
+        {
+            if (session.SupportsMotion) _motion?.Unregister(session.Connection);
+            if (session.Authenticated) ReportRelay();
+            if (!string.IsNullOrEmpty(session.PlayerId))
+            {
+                // A duplicate-login kick may close the previous transport after the replacement
+                // has subscribed. Don't revoke that new session's view or start another timeout.
+                lock (_streamChanges)
+                {
+                    if (_sessionsByPlayerId.TryRemove(new KeyValuePair<string, ClientSession>(session.PlayerId, session)))
+                        DropSessionViews(session);
+                }
+                BroadcastPlayerList();
+                _log($"[RimSphere.Server] Player '{session.DisplayName}' ({session.PlayerId}) disconnected.");
+            }
+            await session.Connection.DisposeAsync().ConfigureAwait(false);
+        }
+    }
+
+    private bool HandleHello(ClientSession session, HelloPacket hello)
+    {
+        if (hello.ProtocolVersion != ProtocolConstants.ProtocolVersion)
+        {
+            RejectAndClose(session, RejectReason.ProtocolMismatch,
+                $"星环共境版本不一致。房间是 v{ProtocolConstants.ProtocolVersion}，你的是 v{hello.ProtocolVersion}。请更新到同一版并重启游戏。");
+            return false;
+        }
+
+        if (!string.IsNullOrEmpty(Config.RequiredGameVersionPrefix) &&
+            !hello.GameVersion.StartsWith(Config.RequiredGameVersionPrefix, StringComparison.OrdinalIgnoreCase))
+        {
+            RejectAndClose(session, RejectReason.GameVersionMismatch,
+                $"RimWorld version mismatch: server requires {Config.RequiredGameVersionPrefix}.x, got '{hello.GameVersion}'.");
+            return false;
+        }
+
+        if (!string.IsNullOrEmpty(Config.Password) &&
+            !string.Equals(Config.Password, hello.Password, StringComparison.Ordinal))
+        {
+            RejectAndClose(session, RejectReason.WrongPassword, "Incorrect server password.");
+            return false;
+        }
+
+        if (Config.BlockDevMode && hello.DevModeEnabled)
+        {
+            RejectAndClose(session, RejectReason.DevModeBlocked, "Developer mode is disabled on this server.");
+            return false;
+        }
+
+        if (_sessionsByPlayerId.Count >= Config.MaxPlayers)
+        {
+            RejectAndClose(session, RejectReason.ServerFull, $"Server is full ({Config.MaxPlayers} players).");
+            return false;
+        }
+
+        int allowedClientOptional = 0;
+        if (Config.EnforceModPolicy && Config.RequiredMods.Count > 0)
+        {
+            ModCompatibilityReport report = ModPolicyEvaluator.Evaluate(Config.RequiredMods, hello.ActiveMods, Config.ModPolicy);
+            if (!report.IsCompatible)
+            {
+                _log($"[RimSphere.Server] Rejected '{hello.DisplayName}' ({session.Connection.RemoteEndpoint}): ModMismatch - {report.Summary}");
+                session.Connection.TryEnqueue(new RejectPacket
+                {
+                    Reason = RejectReason.ModMismatch,
+                    Detail = report.Summary,
+                    ServerRequiredMods = Config.RequiredMods
+                });
+                session.Connection.CloseAfterFlush();
+                return false;
+            }
+            allowedClientOptional = report.AllowedClientOnlyMods.Count;
+        }
+
+        AuthResult auth = Database.AuthenticateOrCreatePlayer(
+            hello.PlayerId,
+            hello.AuthToken,
+            hello.DisplayName,
+            hello.SaveGuid,
+            hello.SaveTicksGame,
+            Config.AdminPlayerIds);
+
+        if (!auth.Ok)
+        {
+            RejectAndClose(session, auth.RejectReason, auth.Detail);
+            return false;
+        }
+
+        session.PlayerId = auth.PlayerId;
+        session.DisplayName = hello.DisplayName.Trim();
+        session.Role = auth.Role;
+        session.Mode = hello.RequestedMode;
+        session.Reputation = auth.Reputation;
+        // Login already broadcasts the player list. The first heartbeat is a probe
+        // with no measured RTT yet, not a reason for a second room-wide broadcast.
+        session.LastPingBroadcastMs = Environment.TickCount64;
+        session.Authenticated = true;
+        lock (_streamChanges)
+        {
+            // A replacement transport is a fresh session. Reconnect below will restore
+            // a live battle with its clipped snapshot, never an older full subscription.
+            if (_sessionsByPlayerId.TryRemove(auth.PlayerId, out var prev))
+            {
+                DropSessionViews(prev);
+                prev.Connection.TryEnqueue(new ServerNoticePacket { Code = "DUPLICATE_LOGIN", Message = "Signed in from another location.", IsWarning = true });
+                prev.Connection.Close();
+            }
+            _sessionsByPlayerId[session.PlayerId] = session;
+        }
+        _log($"[RimSphere.Server] Player '{session.DisplayName}' ({session.PlayerId}, mode={session.Mode}) connected from {session.Connection.RemoteEndpoint}");
+
+        byte[] ticket = [];
+        if (_motion != null && hello.SupportsMotionPreview)
+        {
+            try { ticket = _motion.Register(session.Connection); }
+            catch (Exception ex) { _log($"[RimSphere.Server] 移动快传注册失败，沿用原连接 ({ex.GetType().Name})。"); }
+        }
+        session.SupportsMotion = ticket.Length != 0;
+        session.SupportsRoomInfo = hello.SupportsRoomInfo;
+        session.SupportsWalkRoutes = hello.SupportsWalkRoutes;
+        session.Connection.TryEnqueue(new WelcomePacket
+        {
+            MotionTicket = ticket,
+            ServerName = Config.ServerName,
+            ServerDescription = hello.SupportsRoomInfo ? PublicRoomListing.Text(Config.ServerDescription, PublicRoomListing.DescriptionLimit) : "",
+            ServerCapacity = hello.SupportsRoomInfo ? Config.MaxPlayers : 0,
+            RequiresPassword = hello.SupportsRoomInfo && !string.IsNullOrEmpty(Config.Password),
+            SupportsWorldPointer = hello.SupportsRoomInfo,
+            AssignedPlayerId = auth.PlayerId,
+            IssuedAuthToken = auth.IssuedToken,
+            Role = auth.Role,
+            WorldParams = Config.WorldParams,
+            ServerRequiredMods = Config.RequiredMods,
+            AllowedClientOptionalModCount = allowedClientOptional,
+            ServerUnixTime = DateTimeOffset.UtcNow.ToUnixTimeSeconds()
+        });
+
+        lock (_streamChanges) session.Connection.TryEnqueue(CurrentSettlementList());
+        session.Connection.TryEnqueue(new DiplomacyStatePacket { Pairs = Database.GetAllDiplomacyPairs() });
+        session.Connection.TryEnqueue(new ExchangeListPacket { Offers = Database.GetOpenExchangeOffers() });
+        session.Connection.TryEnqueue(new RansomListPacket { Ransoms = Database.GetOpenRansomsForPlayer(session.PlayerId) });
+        HandleReconnectDuringWarBattle(session);
+        BroadcastPlayerList();
+
+        // Flush any pending revoked duplicate-pawn notices for this host.
+        var revocations = Database.ConsumePendingRevocations(session.PlayerId);
+        foreach (var group in revocations.GroupBy(r => r.SettlementKey, StringComparer.OrdinalIgnoreCase))
+        {
+            session.Connection.TryEnqueue(new PawnRevokedPacket
+            {
+                SettlementKey = group.Key,
+                PawnUids = group.Select(x => x.PawnUid).ToList(),
+                Reason = group.First().Reason
+            });
+        }
+
+        // Deliver any queued offline mailbox transfers.
+        foreach (var pending in Database.GetPendingDeliveriesFor(session.PlayerId))
+        {
+            session.Connection.TryEnqueue(new TransferDeliverPacket
+            {
+                TransferId = pending.TransferId,
+                Kind = pending.Kind,
+                FromPlayerId = pending.FromPlayerId,
+                FromPlayerName = pending.FromPlayerName,
+                Summary = pending.Summary,
+                PawnUids = pending.PawnUids,
+                PayloadBlob = pending.PayloadBlob
+            });
+        }
+
+        return true;
+    }
+
+    private void DispatchAuthenticatedPacket(ClientSession session, IPacket packet)
+    {
+        switch (packet)
+        {
+            case SettlementRegisterPacket reg:
+                RegisterColony(session, reg);
+                break;
+
+            case ColonyStatsHeartbeatPacket hb:
+                lock (_streamChanges)
+                {
+                    if (!TryGetLiveHost(hb.SettlementKey, out var reporting) || reporting != session ||
+                        !Database.UpdateSettlementHeartbeat(session.PlayerId, hb, out bool rollback)) break;
+                    session.Hosting = new(hb.SettlementKey, hb.CoopOpen, hb.UnderRaid);
+                    if (rollback)
+                    {
+                        session.Connection.TryEnqueue(new ServerNoticePacket
+                        {
+                            Code = "SL_AUDIT",
+                            Message = "Save rollback detected and logged by server integrity monitor.",
+                            IsWarning = true
+                        });
+                    }
+                    BroadcastSettlementList();
+                }
+                break;
+
+            case ChatSendPacket chat:
+                HandleChat(session, chat);
+                break;
+
+            case WorldPointerPacket pointer:
+                RelayWorldPointer(session, pointer);
+                break;
+
+            case DiplomacyActionPacket dip:
+                HandleDiplomacyAction(session, dip);
+                break;
+
+            case ExchangePostPacket exPost:
+                HandleExchangePost(session, exPost);
+                break;
+
+            case ExchangeBuyPacket exBuy:
+                HandleExchangeBuy(session, exBuy);
+                break;
+
+            case ExchangeCancelPacket exCancel:
+                HandleExchangeCancel(session, exCancel);
+                break;
+
+            case PawnReturnRequestPacket retReq:
+                HandlePawnReturnRequest(session, retReq);
+                break;
+
+            case ReplicaSubscribePacket sub:
+                HandleReplicaSubscribe(session, sub);
+                break;
+
+            case ReplicaUnsubscribePacket unsub:
+                HandleReplicaUnsubscribe(session, unsub);
+                break;
+
+            case ReplicaSnapshotChunkPacket chunk:
+                HandleReplicaSnapshotChunk(session, chunk);
+                break;
+
+            case CoopSelectionPacket selection:
+                RelaySelection(session, selection);
+                break;
+
+            case ReplicaViewportPacket viewport:
+                RelayViewport(session, viewport);
+                break;
+
+            case ReplicaDeltaBatchPacket delta:
+                if (!TryGetLiveHost(delta.SettlementKey, out var deltaOwner) || deltaOwner != session) break;
+                if (!string.IsNullOrEmpty(delta.TargetViewerId))
+                {
+                    // Fog-of-War clipped stream targeted exclusively to an attacking PvP player.
+                    if (delta.ColonyStatus == null && !delta.HasRightPanelSync && delta.WorkProgress == null &&
+                        delta.Suppression == null && delta.Turrets == null)
+                        ResolveViewer(delta.SettlementKey, delta.TargetViewerId, fogged: true)?.TryEnqueue(delta);
+                }
+                else
+                {
+                    // Normal friendly 1-to-N fan-out (exclude active hostile attackers so they NEVER get unclipped deltas!).
+                    ReplicaRouter.FanoutDelta(delta, session.PlayerId,
+                        id => ResolveViewer(delta.SettlementKey, id, fogged: false),
+                        (id, connection) => PreviewMotion(delta, id, connection));
+                }
+                break;
+
+            case RemoteLogisticsQueryPacket logQuery:
+                lock (_streamChanges) HandleRemoteLogisticsQuery(session, logQuery);
+                break;
+
+            case RemoteLogisticsSnapshotPacket logSnap:
+                lock (_streamChanges)
+                {
+                    if (TryGetLiveHost(logSnap.SettlementKey, out var logOwner) && logOwner == session &&
+                        _sessionsByPlayerId.TryGetValue(logSnap.TargetPlayerId, out var logTarget) &&
+                        CanManageLogistics(logTarget, logSnap.SettlementKey))
+                        logTarget.Connection.TryEnqueue(logSnap);
+                }
+                break;
+
+            case RemoteLogisticsMutatePacket logMut:
+                lock (_streamChanges) HandleRemoteLogisticsMutate(session, logMut);
+                break;
+
+            case WarAttackRequestPacket warAtk:
+                HandleWarAttackRequest(session, warAtk);
+                break;
+
+            case WarRetreatRequestPacket warRetreat:
+                HandleWarRetreatRequest(session, warRetreat);
+                break;
+
+            case WarSettlementReportPacket warReport:
+                HandleWarSettlementReport(session, warReport);
+                break;
+
+            case RansomActionPacket ransomAct:
+                HandleRansomAction(session, ransomAct);
+                break;
+
+            case CoopJoinRequestPacket coopReq:
+                HandleCoopJoinRequest(session, coopReq);
+                break;
+
+            case CoopJoinDecisionPacket coopDec:
+                HandleCoopJoinDecision(session, coopDec);
+                break;
+
+            case PermissionUpdatePacket permUpd:
+                HandlePermissionUpdate(session, permUpd);
+                break;
+
+            case RemoteCommandPacket remoteCmd:
+                HandleRemoteCommand(session, remoteCmd);
+                break;
+
+            case RemoteReplyPacket remoteReply:
+                lock (_streamChanges)
+                {
+                    if (TryGetLiveHost(remoteReply.SettlementKey, out var commandOwner) && commandOwner == session &&
+                        _sessionsByPlayerId.TryGetValue(remoteReply.TargetPlayerId, out var replyTarget) &&
+                        GetEffectivePermissions(remoteReply.SettlementKey, replyTarget.PlayerId).HasFlag(ColonyPermissionFlags.View))
+                        replyTarget.Connection.TryEnqueue(remoteReply);
+                }
+                break;
+
+            case TransferPreparePacket prep:
+                HandleTransferPrepare(session, prep);
+                break;
+
+            case TransferAckPacket ack:
+                Database.AckTransfer(ack.TransferId, session.PlayerId, ack.Accepted);
+                break;
+
+            case RaidHelpAlertPacket raid:
+                if (!TryGetLiveHost(raid.SettlementKey, out var raidHost) || raidHost != session) break;
+                raid.HostPlayerId = session.PlayerId;
+                raid.HostPlayerName = session.DisplayName;
+                EncodedFrame raidFrame = FrameCodec.Encode(raid);
+                foreach (var peer in _sessionsByPlayerId.Values)
+                {
+                    if (!string.Equals(peer.PlayerId, session.PlayerId, StringComparison.OrdinalIgnoreCase))
+                        peer.Connection.TryEnqueueEncoded(raidFrame);
+                }
+                break;
+
+            case AdminCommandPacket adminCmd:
+                var (ok, output) = Admin.Execute(session.Role, session.PlayerId, adminCmd.CommandLine);
+                session.Connection.TryEnqueue(new AdminResponsePacket
+                {
+                    RequestId = adminCmd.RequestId,
+                    Ok = ok,
+                    Output = output
+                });
+                break;
+        }
+    }
+
+    private bool PreviewMotion(ReplicaDeltaBatchPacket delta, string id, RimSphereConnection connection)
+    {
+        if (_motion == null || !_sessionsByPlayerId.TryGetValue(id, out var peer) ||
+            peer.Connection != connection || !peer.SupportsMotion) return false;
+        string key = delta.SettlementKey;
+        lock (_streamChanges)
+        {
+            if (!peer.IsManaging(key) || !peer.Motion.Matches(key) ||
+                !ReplicaRouter.HasViewer(key, id) || IsAttacker(key, id)) return false;
+            bool sent;
+            if (peer.SupportsWalkRoutes)
+            {
+                var parts = peer.SupportsCompactRoutes
+                    ? ReplicaMotionPreview.EncodeCompact(delta, peer.Motion.Snapshot)
+                    : ReplicaMotionPreview.EncodeWithRoutes(delta, peer.Motion.Snapshot);
+                sent = false;
+                if (parts != null)
+                {
+                    // A partial preview still needs the complete TCP checkpoint.
+                    foreach (byte[] part in parts)
+                    {
+                        sent = _motion.TrySend(connection, part);
+                        if (!sent) break;
+                    }
+                }
+            }
+            else
+            {
+                byte[]? payload = ReplicaMotionPreview.Encode(delta, peer.Motion.Snapshot);
+                sent = payload != null && _motion.TrySend(connection, payload);
+            }
+            return peer.Motion.CanSkipDuplicate(delta, sent);
+        }
+    }
+
+    private bool IsAttacker(string key, string viewer)
+    {
+        foreach (var (_, battle) in _activeBattles)
+            if (StringComparer.OrdinalIgnoreCase.Equals(battle.SettlementKey, key) &&
+                StringComparer.OrdinalIgnoreCase.Equals(battle.AttackerPlayerId, viewer)) return true;
+        return false;
+    }
+
+    private RimSphereConnection? ResolveViewer(string key, string viewer, bool fogged)
+    {
+        // Fanout takes a copy before compressing. Recheck membership and battle mode
+        // together: a retreat during compression must not turn an attacker into an ally.
+        lock (_streamChanges)
+            return ReplicaRouter.HasViewer(key, viewer) && fogged == IsAttacker(key, viewer) &&
+                _sessionsByPlayerId.TryGetValue(viewer, out var session) ? session.Connection : null;
+    }
+
+    private void RegisterColony(ClientSession session, SettlementRegisterPacket reg)
+    {
+        lock (_streamChanges)
+        {
+            if (!_sessionsByPlayerId.TryGetValue(session.PlayerId, out var current) || current != session) return;
+            var row = Database.UpsertSettlement(session.PlayerId, session.DisplayName, reg, Config.NewColonyProtectionHours);
+            // An existing key may belong to a different player. Upsert returns
+            // the original row in that case rather than transferring ownership.
+            if (row.OwnerPlayerId != session.PlayerId ||
+                (_settlementOwners.TryGetValue(row.SettlementKey, out var owner) && owner != session.PlayerId))
+            {
+                session.Connection.TryEnqueue(new ServerNoticePacket
+                {
+                    Code = "COLONY_OWNER", Message = "无法登记其他玩家的殖民地。", IsWarning = true
+                });
+                return;
+            }
+
+            bool changed = session.Hosting?.Key != row.SettlementKey;
+            if (changed)
+            {
+                RetireColony(session);
+                if (!string.IsNullOrEmpty(session.ApprovedCoopKey))
+                    StopViewing(session.ApprovedCoopKey, session.PlayerId);
+                session.PendingCoopKey = string.Empty;
+                session.LeaveCoop();
+            }
+            _settlementOwners[row.SettlementKey] = session.PlayerId;
+            session.Hosting = new(row.SettlementKey, row.CoopOpen, session.Hosting?.UnderRaid == true);
+            session.ActiveSettlementKey = row.SettlementKey;
+            if (changed)
+            {
+                BroadcastPlayerList();
+                // A defender can sign in before the save is ready to stream.
+                foreach (var battle in _activeBattles.Values)
+                    if (battle.Phase == WarBattlePhase.Active && battle.SettlementKey == row.SettlementKey &&
+                        _sessionsByPlayerId.ContainsKey(battle.AttackerPlayerId))
+                        StartViewing(row.SettlementKey, battle.AttackerPlayerId);
+            }
+            BroadcastSettlementList();
+        }
+    }
+
+    private void RetireColony(ClientSession host)
+    {
+        if (host.Hosting is not { } colony) return;
+        foreach (var peer in _sessionsByPlayerId.Values)
+        {
+            if (!StringComparer.OrdinalIgnoreCase.Equals(peer.PendingCoopKey, colony.Key)) continue;
+            peer.PendingCoopKey = string.Empty;
+            peer.Connection.TryEnqueue(new CoopJoinDecisionPacket
+            {
+                TargetSettlementKey = colony.Key, RequesterPlayerId = peer.PlayerId,
+                Approved = false, Reason = "房主已离线或切换殖民地。"
+            });
+        }
+        foreach (string id in ReplicaRouter.GetViewers(colony.Key))
+        {
+            StopViewing(colony.Key, id);
+        }
+        host.Hosting = null;
+        host.ActiveSettlementKey = string.Empty;
+    }
+
+    private void DropSessionViews(ClientSession session)
+    {
+        if (session.WorldPointerVisible) BroadcastWorldPointer(session, new WorldPointerPacket());
+        session.PendingCoopKey = string.Empty;
+        session.LeaveCoop();
+        if (session.Hosting != null)
+        {
+            RetireColony(session);
+            BroadcastSettlementList();
+        }
+        foreach (string key in _settlementOwners.Keys)
+            StopViewing(key, session.PlayerId);
+        HandleDisconnectDuringWarBattle(session.PlayerId);
+    }
+
+    private void StartViewing(string key, string viewer)
+    {
+        if (!TryGetLiveHost(key, out _)) return;
+        if (_sessionsByPlayerId.TryGetValue(viewer, out var peer) && peer.IsManaging(key))
+            peer.Viewport = null;
+        int count = ReplicaRouter.Subscribe(key, viewer, out _);
+        NotifyHostStreamState(key, count, shouldStream: true, requestSnapshot: true, targetViewerId: viewer,
+            isHostileFoggedViewer: IsAttacker(key, viewer));
+    }
+
+    private void StopViewing(string key, string viewer)
+    {
+        if (_sessionsByPlayerId.TryGetValue(viewer, out var old))
+        {
+            if (old.IsManaging(key)) old.LeaveCoop();
+            old.ClearViewport(key);
+            if (old.Motion.Matches(key)) old.Motion.Reset();
+        }
+        if (!ReplicaRouter.HasViewer(key, viewer)) return;
+        int count = ReplicaRouter.Unsubscribe(key, viewer, out _);
+        // A departure matters even with other viewers remaining: stop sampling this
+        // attacker's line of sight and restore the correct friendly-viewer count.
+        NotifyHostStreamState(key, count, shouldStream: count > 0, requestSnapshot: false, targetViewerId: viewer);
+    }
+
+    private void HandleReplicaSubscribe(ClientSession viewer, ReplicaSubscribePacket sub)
+    {
+        lock (_streamChanges)
+        {
+            if (!IsCurrentSession(viewer)) return;
+            if (!TryGetLiveHost(sub.TargetSettlementKey, out var host))
+            {
+                viewer.Connection.TryEnqueue(new ServerNoticePacket
+                {
+                    Code = "HOST_OFFLINE", Message = "此殖民地当前未载入。", IsWarning = true
+                });
+                return;
+            }
+            // A hostile may rejoin an existing battle, but never open an unfiltered
+            // spectator view before an assault or after retreat.
+            if (!IsAttacker(sub.TargetSettlementKey, viewer.PlayerId) &&
+                Database.GetRelationBetween(viewer.PlayerId, host.PlayerId) == DiplomacyRelation.Hostile)
+            {
+                viewer.Connection.TryEnqueue(new ServerNoticePacket
+                {
+                    Code = "PERM_DENIED", Message = "不能观察敌对殖民地。", IsWarning = true
+                });
+                return;
+            }
+            StartViewing(sub.TargetSettlementKey, viewer.PlayerId);
+        }
+    }
+
+    private void HandleReplicaUnsubscribe(ClientSession viewer, ReplicaUnsubscribePacket unsub)
+    {
+        lock (_streamChanges)
+        {
+            if (!IsCurrentSession(viewer)) return;
+            if (StringComparer.OrdinalIgnoreCase.Equals(viewer.PendingCoopKey, unsub.TargetSettlementKey))
+                viewer.PendingCoopKey = string.Empty;
+            if (viewer.IsManaging(unsub.TargetSettlementKey))
+            {
+                RelaySelection(viewer, new CoopSelectionPacket { SettlementKey = unsub.TargetSettlementKey });
+                viewer.LeaveCoop();
+                BroadcastPlayerList();
+            }
+            StopViewing(unsub.TargetSettlementKey, viewer.PlayerId);
+        }
+    }
+
+    private bool CanReportViewport(ClientSession viewer, string key) =>
+        viewer.Mode == PlayMode.PureCoop && (viewer.SupportsWalkRoutes || viewer.SupportsRoomInfo) && viewer.IsManaging(key) &&
+        viewer.CoopPermissions.HasFlag(ColonyPermissionFlags.View) &&
+        ReplicaRouter.HasViewer(key, viewer.PlayerId) && !IsAttacker(key, viewer.PlayerId);
+
+    private void RelayViewport(ClientSession viewer, ReplicaViewportPacket viewport)
+    {
+        string key = viewport.SettlementKey;
+        if (viewport.Active && (viewport.MinX > viewport.MaxX || viewport.MinZ > viewport.MaxZ)) return;
+        lock (_streamChanges)
+        {
+            if (viewer.Viewport is not { } snap || snap.Next != snap.Total || viewport.SnapshotId != snap.Id ||
+                !StringComparer.OrdinalIgnoreCase.Equals(snap.Key, key) ||
+                !_sessionsByPlayerId.TryGetValue(viewer.PlayerId, out var current) || current != viewer ||
+                !TryGetLiveHost(key, out var owner) || owner == viewer ||
+                owner.Connection.ConnectionId != snap.OwnerConnection || !CanReportViewport(viewer, key) ||
+                !viewer.ViewportRate.TryConsume()) return;
+            viewport.ViewerId = viewer.PlayerId;
+            owner.Connection.TryEnqueue(viewport);
+        }
+    }
+
+    private void HandleReplicaSnapshotChunk(ClientSession sender, ReplicaSnapshotChunkPacket chunk)
+    {
+        // Only the settlement owner is allowed to push snapshots for their settlement.
+        if (chunk.ChunkIndex >= chunk.TotalChunks ||
+            !TryGetLiveHost(chunk.SettlementKey, out var currentOwner) || currentOwner != sender)
+            return;
+
+        if (!string.IsNullOrEmpty(chunk.TargetViewerId))
+        {
+            string key = chunk.SettlementKey;
+            string target = chunk.TargetViewerId;
+            bool final = chunk.ChunkIndex + 1 == chunk.TotalChunks;
+            ClientSession? viewer;
+            ClientSession.ViewSnapshot? pending = null;
+            lock (_streamChanges)
+            {
+                if (!_sessionsByPlayerId.TryGetValue(target, out viewer) ||
+                    ResolveViewer(key, target, chunk.IsHostileFoggedViewer) != viewer.Connection) return;
+                if (chunk.ChunkIndex == 0) viewer.ClearViewport(key);
+                if (!chunk.IsHostileFoggedViewer && chunk.SnapshotId != 0 && CanReportViewport(viewer, key))
+                {
+                    if (chunk.ChunkIndex == 0)
+                        viewer.Viewport = new(key, sender.Connection.ConnectionId, chunk.SnapshotId, chunk.TotalChunks, 0);
+                    if (viewer.Viewport is { } snap && snap.Id == chunk.SnapshotId && snap.Total == chunk.TotalChunks &&
+                        snap.Next == chunk.ChunkIndex && snap.OwnerConnection == sender.Connection.ConnectionId &&
+                        StringComparer.OrdinalIgnoreCase.Equals(snap.Key, key))
+                        pending = snap;
+                }
+                chunk.SupportsViewport &= final && pending != null;
+            }
+            // Compress outside the shared lock. A resubscribe, disconnect, or battle
+            // during compression must never activate the previous snapshot.
+            EncodedFrame encoded = FrameCodec.Encode(chunk);
+            lock (_streamChanges)
+            {
+                if (!TryGetLiveHost(key, out var host) || host != sender ||
+                    ResolveViewer(key, target, chunk.IsHostileFoggedViewer) != viewer.Connection ||
+                    (pending != null && !ReferenceEquals(viewer.Viewport, pending)) ||
+                    !viewer.Connection.TryEnqueueEncoded(encoded)) return;
+                if (pending != null)
+                    viewer.Viewport = final && !chunk.SupportsViewport ? null : pending with { Next = pending.Next + 1 };
+                if (final && !chunk.IsHostileFoggedViewer && viewer.SupportsMotion && viewer.IsManaging(key))
+                    viewer.Motion.Reset(key, chunk.SnapshotId);
+            }
+            return;
+        }
+
+        if (chunk.IsHostileFoggedViewer) return;
+        chunk.SupportsViewport = false;
+        EncodedFrame pre = FrameCodec.Encode(chunk);
+        foreach (string viewerId in ReplicaRouter.GetViewers(chunk.SettlementKey))
+        {
+            lock (_streamChanges)
+            {
+                if (chunk.ChunkIndex == 0 && _sessionsByPlayerId.TryGetValue(viewerId, out var viewer))
+                    viewer.ClearViewport(chunk.SettlementKey);
+                ResolveViewer(chunk.SettlementKey, viewerId, fogged: false)?.TryEnqueueEncoded(pre);
+            }
+        }
+    }
+
+    private void HandleCoopJoinRequest(ClientSession requester, CoopJoinRequestPacket req)
+    {
+        lock (_streamChanges)
+        {
+            if (!IsCurrentSession(requester)) return;
+            if (!TryGetLiveHost(req.TargetSettlementKey, out var owner) || owner == requester ||
+                owner.Hosting?.Open != true)
+            {
+                requester.Connection.TryEnqueue(new CoopJoinDecisionPacket
+                {
+                    TargetSettlementKey = req.TargetSettlementKey,
+                    RequesterPlayerId = requester.PlayerId,
+                    Approved = false,
+                    Reason = "此殖民地当前未载入或未开放共管。"
+                });
+                return;
+            }
+            requester.PendingCoopKey = req.TargetSettlementKey;
+            requester.SupportsCompactRoutes = requester.SupportsWalkRoutes && req.SupportsCompactRoutes;
+            // This is a connection capability, not an instruction for the owner.
+            req.SupportsCompactRoutes = false;
+            req.RequesterPlayerId = requester.PlayerId;
+            req.RequesterName = requester.DisplayName;
+            owner.Connection.TryEnqueue(req);
+        }
+    }
+
+    private void HandleCoopJoinDecision(ClientSession host, CoopJoinDecisionPacket dec)
+    {
+        lock (_streamChanges)
+        {
+            if (!TryGetLiveHost(dec.TargetSettlementKey, out var current) || current != host ||
+                !_sessionsByPlayerId.TryGetValue(dec.RequesterPlayerId, out var requester) || requester == host ||
+                !requester.Connection.IsConnected ||
+                !StringComparer.OrdinalIgnoreCase.Equals(requester.PendingCoopKey, dec.TargetSettlementKey)) return;
+            requester.PendingCoopKey = string.Empty;
+            if (dec.Approved && current.Hosting?.Open != true)
+            {
+                dec.Approved = false;
+                dec.Reason = "此殖民地已切换或停止接受共管。";
+            }
+            if (dec.Approved && (IsAttacker(dec.TargetSettlementKey, requester.PlayerId) ||
+                Database.GetRelationBetween(requester.PlayerId, host.PlayerId) == DiplomacyRelation.Hostile))
+            {
+                dec.Approved = false;
+                dec.Reason = "敌对期间无法加入共管。";
+            }
+            dec.TargetSettlementKey = host.Hosting!.Key;
+            dec.RequesterPlayerId = requester.PlayerId;
+            // Legacy approvals omit a grant. Developer access always requires
+            // a second, targeted grant after membership is established.
+            dec.GrantedPermissions = !dec.Approved ? ColonyPermissionFlags.None :
+                dec.GrantedPermissions == ColonyPermissionFlags.None ? ColonyPermissionFlags.DefaultCoopMember :
+                NormalizeGrant(dec.GrantedPermissions, allowDeveloper: false);
+            requester.Connection.TryEnqueue(dec);
+            if (dec.Approved)
+            {
+                if (requester.Hosting != null)
+                {
+                    RetireColony(requester);
+                    BroadcastSettlementList();
+                }
+                if (!string.IsNullOrEmpty(requester.ApprovedCoopKey) && !requester.IsManaging(dec.TargetSettlementKey))
+                    StopViewing(requester.ApprovedCoopKey, requester.PlayerId);
+                requester.ActiveSettlementKey = dec.TargetSettlementKey;
+                requester.ApprovedCoopKey = dec.TargetSettlementKey;
+                requester.CoopPermissions = dec.GrantedPermissions;
+                StartViewing(dec.TargetSettlementKey, requester.PlayerId);
+                host.Connection.TryEnqueue(MemberGrant(requester));
+            }
+        }
+        if (dec.Approved) BroadcastPlayerList();
+    }
+
+    private void HandlePermissionUpdate(ClientSession host, PermissionUpdatePacket upd)
+    {
+        lock (_streamChanges)
+        {
+            if (!TryGetLiveHost(upd.SettlementKey, out var current) || current != host ||
+                string.IsNullOrWhiteSpace(upd.TargetPlayerId) || upd.TargetPlayerId == "*" ||
+                !_sessionsByPlayerId.TryGetValue(upd.TargetPlayerId, out var target) || target == host ||
+                !IsCurrentMember(target, upd.SettlementKey)) return;
+
+            target.CoopPermissions = NormalizeGrant(upd.Permissions, !Config.BlockDevMode);
+            var effective = MemberGrant(target);
+            target.Connection.TryEnqueue(effective);
+            host.Connection.TryEnqueue(effective);
+        }
+    }
+
+    private static ColonyPermissionFlags NormalizeGrant(ColonyPermissionFlags requested, bool allowDeveloper)
+    {
+        var allowed = ColonyPermissionFlags.DefaultCoopMember;
+        if (allowDeveloper) allowed |= ColonyPermissionFlags.DeveloperTools;
+        return (requested & allowed) | ColonyPermissionFlags.View;
+    }
+
+    private static PermissionUpdatePacket MemberGrant(ClientSession member) => new()
+    {
+        SettlementKey = member.ApprovedCoopKey,
+        TargetPlayerId = member.PlayerId,
+        Permissions = member.CoopPermissions
+    };
+
+    private bool IsCurrentSession(ClientSession peer) => peer.Connection.IsConnected &&
+        _sessionsByPlayerId.TryGetValue(peer.PlayerId, out var current) && current == peer;
+
+    private bool IsCurrentMember(ClientSession peer, string key) =>
+        IsCurrentSession(peer) && peer.IsManaging(key) && peer.CoopPermissions.HasFlag(ColonyPermissionFlags.View) &&
+        ReplicaRouter.HasViewer(key, peer.PlayerId) && !IsAttacker(key, peer.PlayerId);
+
+    private void HandleRemoteCommand(ClientSession sender, RemoteCommandPacket cmd)
+    {
+        lock (_streamChanges)
+        {
+            if (IsCurrentSession(sender)) RelayCommand(sender, cmd);
+        }
+    }
+
+    private void RelayCommand(ClientSession sender, RemoteCommandPacket cmd)
+    {
+        if (!TryGetLiveHost(cmd.SettlementKey, out var host))
+        {
+            sender.Connection.TryEnqueue(new RemoteReplyPacket
+            {
+                RequestId = cmd.RequestId,
+                SettlementKey = cmd.SettlementKey,
+                TargetPlayerId = sender.PlayerId,
+                Success = false,
+                Message = "Target colony host is offline."
+            });
+            return;
+        }
+
+        // Server authoritatively stamps caller identity (anti-spoofing) and checks baseline permissions.
+        cmd.SenderPlayerId = sender.PlayerId;
+        cmd.SenderName = sender.DisplayName;
+
+        ColonyPermissionFlags perms = GetEffectivePermissions(cmd.SettlementKey, sender.PlayerId);
+        bool member = IsCurrentMember(sender, cmd.SettlementKey);
+        cmd.MayControlHostPawns = member && perms.HasFlag(ColonyPermissionFlags.ControlHostPawns);
+        // Never trust a previous menu reply, an ID or flags attached by the
+        // client. Recheck both query and invocation against this live session.
+        bool pawnOrder = cmd.Kind is RemoteCommandKind.DraftToggle or RemoteCommandKind.FireAtWillToggle
+            or RemoteCommandKind.GotoCell or RemoteCommandKind.FloatMenuQuery or RemoteCommandKind.FloatMenuInvoke
+            or RemoteCommandKind.QueryGizmos or RemoteCommandKind.TriggerGizmo;
+        bool authorized = pawnOrder
+            ? cmd.PawnIds.Count > 0 && (cmd.MayControlHostPawns ||
+              (perms.HasFlag(ColonyPermissionFlags.ControlOwnGuests) &&
+               (!member || Database.HasActivePawnsAtSettlement(sender.PlayerId, cmd.SettlementKey))))
+            : member && HasPermissionForCommand(perms, cmd);
+        if (host == sender || !authorized ||
+            (cmd.Kind is RemoteCommandKind.QueryComponents or RemoteCommandKind.EditComponent &&
+                (cmd.ClickedThingIds.Count != 1 || cmd.ClickedThingIds[0] <= 0 || cmd.PawnIds.Count != 0 ||
+                 cmd.DefName.Length is 0 or > 256 || cmd.Label.Length > 512)) ||
+            (cmd.Kind == RemoteCommandKind.EditTurret && (cmd.ClickedThingIds.Count is < 1 or > 2 ||
+                cmd.ClickedThingIds[0] <= 0 || cmd.PawnIds.Count > 0)) ||
+            (cmd.Kind == RemoteCommandKind.EditPawn && (cmd.PawnEdit == null || cmd.PawnIds.Count != 1)) ||
+            (cmd.Kind == RemoteCommandKind.EditBill && cmd.BillEdit == null) ||
+            (cmd.Kind == RemoteCommandKind.ToggleForbid && cmd.ClickedThingIds.Count is < 1 or > 2048))
+        {
+            sender.Connection.TryEnqueue(new RemoteReplyPacket
+            {
+                RequestId = cmd.RequestId,
+                SettlementKey = cmd.SettlementKey,
+                TargetPlayerId = sender.PlayerId,
+                Success = false,
+                Message = $"Permission denied by colony owner ({cmd.Kind})."
+            });
+            return;
+        }
+
+        host.Connection.TryEnqueue(cmd);
+    }
+
+    public ColonyPermissionFlags GetEffectivePermissions(string settlementKey, string playerId)
+    {
+        lock (_streamChanges)
+        {
+            if (!TryGetLiveHost(settlementKey, out var host) ||
+                !_sessionsByPlayerId.TryGetValue(playerId, out var peer) || !peer.Connection.IsConnected)
+                return ColonyPermissionFlags.None;
+            if (host == peer) return ColonyPermissionFlags.DefaultCoopMember;
+            if (IsAttacker(settlementKey, playerId)) return ColonyPermissionFlags.DefaultAllyVisitor;
+            if (IsCurrentMember(peer, settlementKey))
+                return NormalizeGrant(peer.CoopPermissions, !Config.BlockDevMode);
+
+            // A visitor may order their own dispatched pawns only. A member's
+            // explicit read-only grant is never widened by this fallback.
+            return Database.HasActivePawnsAtSettlement(playerId, settlementKey)
+                ? ColonyPermissionFlags.DefaultAllyVisitor : ColonyPermissionFlags.None;
+        }
+    }
+
+    private void HandleDiplomacyAction(ClientSession session, DiplomacyActionPacket dip)
+    {
+        var outcome = Database.ApplyDiplomacyAction(
+            session.PlayerId,
+            dip.TargetPlayerId,
+            dip.Action,
+            Config.WarPrepMinutes,
+            Config.PostWarTruceHours);
+
+        session.Connection.TryEnqueue(new ServerNoticePacket
+        {
+            Code = outcome.Success ? "DIPLOMACY_OK" : "DIPLOMACY_ERR",
+            Message = outcome.Message,
+            IsWarning = !outcome.Success
+        });
+
+        if (outcome.Success)
+        {
+            if (Database.GetRelationBetween(session.PlayerId, dip.TargetPlayerId) == DiplomacyRelation.Hostile)
+            {
+                lock (_streamChanges)
+                {
+                    // A former spectator or co-manager cannot retain an unrestricted
+                    // subscription by declaring war while the colony is already open.
+                    bool membershipChanged = false;
+                    foreach (var (key, owner) in _settlementOwners)
+                    {
+                        string? visitor = StringComparer.OrdinalIgnoreCase.Equals(owner, session.PlayerId) ? dip.TargetPlayerId :
+                            StringComparer.OrdinalIgnoreCase.Equals(owner, dip.TargetPlayerId) ? session.PlayerId : null;
+                        if (visitor == null || IsAttacker(key, visitor)) continue;
+                        if (_sessionsByPlayerId.TryGetValue(visitor, out var peer) && peer.IsManaging(key))
+                            membershipChanged = true;
+                        StopViewing(key, visitor);
+                    }
+                    if (membershipChanged) BroadcastPlayerList();
+                }
+            }
+            EncodedFrame frame = FrameCodec.Encode(new DiplomacyStatePacket { Pairs = Database.GetAllDiplomacyPairs() });
+            foreach (var peer in _sessionsByPlayerId.Values)
+                peer.Connection.TryEnqueueEncoded(frame);
+        }
+    }
+
+    private void HandleExchangePost(ClientSession session, ExchangePostPacket post)
+    {
+        var (ok, offerId, msg) = Database.TryPostExchangeOffer(
+            session.PlayerId, session.DisplayName, post, Config.MaxOpenOffersPerPlayer, Config.MaxTransferMarketValue);
+
+        session.Connection.TryEnqueue(new ExchangeActionResultPacket
+        {
+            Success = ok,
+            OfferId = offerId,
+            Message = msg
+        });
+
+        if (ok) BroadcastExchangeList();
+    }
+
+    private void HandleExchangeBuy(ClientSession session, ExchangeBuyPacket buy)
+    {
+        ExchangeBuyOutcome outcome = Database.TryBuyExchangeOffer(session.PlayerId, session.DisplayName, buy.OfferId, buy.ClientNonce);
+
+        session.Connection.TryEnqueue(new ExchangeActionResultPacket
+        {
+            Success = outcome.Success,
+            OfferId = buy.OfferId,
+            Message = outcome.Message,
+            RefundSilver = outcome.RefundSilver
+        });
+
+        if (outcome.Success)
+        {
+            if (outcome.BuyerDelivery != null)
+                DeliverRecord(session.PlayerId, outcome.BuyerDelivery);
+            if (outcome.SellerSilverDelivery != null)
+                DeliverRecord(outcome.SellerPlayerId, outcome.SellerSilverDelivery);
+            BroadcastExchangeList();
+        }
+    }
+
+    private void HandleExchangeCancel(ClientSession session, ExchangeCancelPacket cancel)
+    {
+        var (ok, msg, retDelivery) = Database.TryCancelExchangeOffer(session.PlayerId, cancel.OfferId);
+        session.Connection.TryEnqueue(new ExchangeActionResultPacket
+        {
+            Success = ok,
+            OfferId = cancel.OfferId,
+            Message = msg
+        });
+
+        if (ok)
+        {
+            if (retDelivery != null) DeliverRecord(session.PlayerId, retDelivery);
+            BroadcastExchangeList();
+        }
+    }
+
+    private void HandlePawnReturnRequest(ClientSession caller, PawnReturnRequestPacket req)
+    {
+        if (!_settlementOwners.TryGetValue(req.SettlementKey, out string? hostPlayerId))
+        {
+            caller.Connection.TryEnqueue(new ServerNoticePacket { Code = "RECALL_ERR", Message = "Target settlement not found.", IsWarning = true });
+            return;
+        }
+
+        if (_sessionsByPlayerId.TryGetValue(hostPlayerId, out var hostSession))
+        {
+            // Host is online: forward live return request so host packs latest wounds/XP/gear/loot.
+            req.OwnerPlayerId = string.IsNullOrEmpty(req.OwnerPlayerId) ? caller.PlayerId : req.OwnerPlayerId;
+            hostSession.Connection.TryEnqueue(req);
+            return;
+        }
+
+        if (req.IsEmergencyOfflineRecall)
+        {
+            // Host is offline: unlock pawns back to Home and record revocation so host deletes old copies upon next login!
+            var recalled = Database.EmergencyRecallAndQueueRevocations(
+                caller.PlayerId, hostPlayerId, req.SettlementKey, req.PawnUids, "Owner triggered emergency offline recall.");
+
+            caller.Connection.TryEnqueue(new ServerNoticePacket
+            {
+                Code = "EMERGENCY_RECALL_OK",
+                Message = recalled.Count > 0
+                    ? $"Emergency recall succeeded for {recalled.Count} pawn(s); remote host copies marked for automatic revocation."
+                    : "No eligible away pawns found for recall.",
+                IsWarning = recalled.Count == 0
+            });
+            return;
+        }
+
+        caller.Connection.TryEnqueue(new ServerNoticePacket
+        {
+            Code = "HOST_OFFLINE_RECALL",
+            Message = "Host is currently offline. Wait for them to come online, or use Emergency Offline Recall.",
+            IsWarning = true
+        });
+    }
+
+    private void DeliverRecord(string targetPlayerId, PendingDeliveryRecord rec)
+    {
+        if (!_sessionsByPlayerId.TryGetValue(targetPlayerId, out var recipient))
+            return;
+
+        recipient.Connection.TryEnqueue(new TransferDeliverPacket
+        {
+            TransferId = rec.TransferId,
+            Kind = rec.Kind,
+            FromPlayerId = rec.FromPlayerId,
+            FromPlayerName = rec.FromPlayerName,
+            Summary = rec.Summary,
+            PawnUids = rec.PawnUids,
+            PayloadBlob = rec.PayloadBlob
+        });
+    }
+
+    private void BroadcastExchangeList()
+    {
+        EncodedFrame frame = FrameCodec.Encode(new ExchangeListPacket { Offers = Database.GetOpenExchangeOffers() });
+        foreach (var peer in _sessionsByPlayerId.Values)
+            peer.Connection.TryEnqueueEncoded(frame);
+    }
+
+    private static bool HasPermissionForCommand(ColonyPermissionFlags perms, RemoteCommandPacket cmd) => cmd.Kind switch
+    {
+        RemoteCommandKind.RefreshColonyPanels or RemoteCommandKind.QueryComponents => perms.HasFlag(ColonyPermissionFlags.View),
+        RemoteCommandKind.EditZone when cmd.ZoneEdit is { RequiresPawnControl: true } area
+            => perms.HasFlag(ColonyPermissionFlags.ControlHostPawns) && cmd.PawnIds.Count == 1 &&
+               area.PawnId > 0 && area.PawnId == cmd.PawnIds[0],
+        RemoteCommandKind.EditZone when cmd.ZoneEdit is { } zone
+            => cmd.PawnIds.Count == 0 && Enum.IsDefined(zone.Action) && perms.HasFlag(zone.RequiresPlanning
+                ? ColonyPermissionFlags.BuildAndPlan : ColonyPermissionFlags.ManageLogistics),
+        RemoteCommandKind.EditBed when cmd.Label is "Assign" or "Release"
+            => cmd.PawnIds.Count == 1 && perms.HasFlag(ColonyPermissionFlags.ManageLogistics | ColonyPermissionFlags.ControlHostPawns),
+        RemoteCommandKind.EditBed => cmd.PawnIds.Count == 0 && perms.HasFlag(ColonyPermissionFlags.ManageLogistics),
+        RemoteCommandKind.EditBill or RemoteCommandKind.EditGrower or RemoteCommandKind.ToggleForbid or RemoteCommandKind.SetWorkPriority
+            => perms.HasFlag(ColonyPermissionFlags.ManageLogistics),
+        RemoteCommandKind.EditPawn => perms.HasFlag(ColonyPermissionFlags.ControlHostPawns),
+        RemoteCommandKind.EditTurret when cmd.Label == "reload"
+            => perms.HasFlag(ColonyPermissionFlags.BuildAndPlan | ColonyPermissionFlags.ControlHostPawns),
+        RemoteCommandKind.DesignateBuild or RemoteCommandKind.DesignateOrder
+            or RemoteCommandKind.SetResearchProject or RemoteCommandKind.EditComponent or RemoteCommandKind.EditTurret
+            => perms.HasFlag(ColonyPermissionFlags.BuildAndPlan),
+        _ => false
+    };
+
+    private void NotifyHostStreamState(string settlementKey, int viewerCount, bool shouldStream, bool requestSnapshot, string targetViewerId, bool isHostileFoggedViewer = false)
+    {
+        if (TryGetLiveHost(settlementKey, out var host))
+        {
+            host.Connection.TryEnqueue(new ReplicaStreamStatePacket
+            {
+                SettlementKey = settlementKey,
+                ViewerCount = viewerCount,
+                ShouldStream = shouldStream,
+                RequestSnapshot = requestSnapshot,
+                TargetViewerId = targetViewerId,
+                IsHostileFoggedViewer = isHostileFoggedViewer,
+                PositionMode = shouldStream && viewerCount > 0
+                    ? PositionModeFor(host, settlementKey) : ReplicaPositionMode.Coordinates
+            });
+        }
+    }
+
+    private ReplicaPositionMode PositionModeFor(ClientSession host, string key)
+    {
+        // One shared stream. Keep sending actual positions for a viewer who
+        // opted out, but include path hints if another viewer still uses them.
+        bool routes = false, coordinates = false;
+        foreach (var id in ReplicaRouter.GetViewers(key))
+        {
+            if (!_sessionsByPlayerId.TryGetValue(id, out var viewer) ||
+                !viewer.IsManaging(key) || IsAttacker(key, id)) return ReplicaPositionMode.Coordinates;
+            if (viewer.SupportsWalkRoutes) routes = true;
+            else if (host.SupportsRoomInfo && viewer.SupportsRoomInfo && viewer.Mode == PlayMode.PureCoop)
+                coordinates = true;
+            else return ReplicaPositionMode.Coordinates;
+        }
+        if (!routes) return coordinates ? ReplicaPositionMode.ViewportCoordinates : ReplicaPositionMode.Coordinates;
+        return coordinates ? ReplicaPositionMode.FullRateWithRoutes : ReplicaPositionMode.AdaptiveRoutes;
+    }
+
+    // ==================== M3 ONLINE PVP WAR ARBITRATION & ANTI-COMBAT-LOG ====================
+
+    private void HandleWarAttackRequest(ClientSession attacker, WarAttackRequestPacket req)
+    {
+        // 1. Validate settlement exists & defender is ONLINE (hard offline anti-grief guard).
+        if (!_settlementOwners.TryGetValue(req.TargetSettlementKey, out string? defenderId) ||
+            string.Equals(defenderId, attacker.PlayerId, StringComparison.OrdinalIgnoreCase))
+        {
+            SendWarRejected(attacker, req.ClientNonce, "Invalid target settlement.");
+            return;
+        }
+
+        if (!TryGetLiveHost(req.TargetSettlementKey, out var defender))
+        {
+            SendWarRejected(attacker, req.ClientNonce, "Target defender is offline (offline anti-grief protection active).");
+            return;
+        }
+
+        // 2. Validate active war & war-prep countdown elapsed.
+        var dip = Database.GetDiplomacyPair(attacker.PlayerId, defenderId);
+        long now = DateTimeOffset.UtcNow.ToUnixTimeSeconds();
+        if (dip == null || dip.Relation != DiplomacyRelation.Hostile)
+        {
+            SendWarRejected(attacker, req.ClientNonce, "You must declare war before attacking.");
+            return;
+        }
+
+        if (dip.WarReadyAtUnix > now)
+        {
+            long minsLeft = Math.Max(1, (dip.WarReadyAtUnix - now + 59) / 60);
+            SendWarRejected(attacker, req.ClientNonce, $"War preparation countdown active ({minsLeft} min remaining).");
+            return;
+        }
+
+        // 3. Validate defender settlement is not under new-colony or post-battle protection.
+        if (Database.IsSettlementProtected(req.TargetSettlementKey, out _))
+        {
+            SendWarRejected(attacker, req.ClientNonce, "Target colony is under active protection.");
+            return;
+        }
+
+        if (_activeBattles.Values.Any(b => b.SettlementKey.Equals(req.TargetSettlementKey, StringComparison.OrdinalIgnoreCase)))
+        {
+            SendWarRejected(attacker, req.ClientNonce, "Target colony is already engaged in an active battle.");
+            return;
+        }
+
+        // 4. Lock attacking pawns in Escrow (anti-dupe).
+        var escrow = Database.TryPrepareTransfer(attacker.PlayerId, attacker.DisplayName, new TransferPreparePacket
+        {
+            ClientNonce = req.ClientNonce,
+            Kind = TransferKind.WarAttackPawns,
+            TargetPlayerId = defenderId,
+            TargetSettlementKey = req.TargetSettlementKey,
+            PawnUids = req.PawnUids,
+            DeclaredMarketValue = req.DeclaredMarketValue,
+            Summary = req.Summary,
+            PayloadBlob = req.PayloadBlob
+        }, Config.MaxTransferMarketValue);
+
+        attacker.Connection.TryEnqueue(new TransferResultPacket
+        {
+            ClientNonce = req.ClientNonce,
+            TransferId = escrow.TransferId,
+            State = escrow.State,
+            Reason = escrow.Reason
+        });
+
+        if (!escrow.Ok) return;
+
+        // 5. Launch authoritative WarBattleSession + Fog-of-War Clipped stream!
+        string battleId = "war_" + Guid.NewGuid().ToString("N")[..10];
+        var battle = new ActiveWarBattle
+        {
+            BattleId = battleId,
+            AttackerPlayerId = attacker.PlayerId,
+            AttackerName = attacker.DisplayName,
+            DefenderPlayerId = defenderId,
+            DefenderName = defender.DisplayName,
+            SettlementKey = req.TargetSettlementKey,
+            AttackingPawnUids = req.PawnUids.ToList()
+        };
+        var delivery = FrameCodec.Encode(new TransferDeliverPacket
+        {
+            TransferId = escrow.TransferId,
+            Kind = TransferKind.WarAttackPawns,
+            FromPlayerId = attacker.PlayerId,
+            FromPlayerName = attacker.DisplayName,
+            Summary = req.Summary,
+            PawnUids = req.PawnUids,
+            PayloadBlob = req.PayloadBlob
+        });
+
+        // Subscribe attacker to defender's settlement in HOSTILE FOGGED mode!
+        lock (_streamChanges)
+        {
+            _activeBattles[battleId] = battle;
+            defender.Connection.TryEnqueueEncoded(delivery);
+            if (attacker.IsManaging(req.TargetSettlementKey)) attacker.LeaveCoop();
+            StartViewing(req.TargetSettlementKey, attacker.PlayerId);
+        }
+
+        BroadcastBattleStatus(battle, $"战争打响：{attacker.DisplayName} 正在进攻 {defender.DisplayName}！");
+        Database.WriteAudit("INFO", "WAR_BATTLE_START", attacker.PlayerId, $"Battle {battleId} started against {defenderId} on {req.TargetSettlementKey}.");
+    }
+
+    private void SendWarRejected(ClientSession attacker, string nonce, string reason)
+    {
+        attacker.Connection.TryEnqueue(new TransferResultPacket
+        {
+            ClientNonce = nonce,
+            TransferId = string.Empty,
+            State = TransferState.Rejected,
+            Reason = reason
+        });
+        attacker.Connection.TryEnqueue(new ServerNoticePacket { Code = "WAR_DENIED", Message = reason, IsWarning = true });
+    }
+
+    private void HandleWarRetreatRequest(ClientSession caller, WarRetreatRequestPacket req)
+    {
+        if (!_activeBattles.TryGetValue(req.BattleId, out var battle)) return;
+        if (!string.Equals(battle.AttackerPlayerId, caller.PlayerId, StringComparison.OrdinalIgnoreCase)) return;
+
+        if (_sessionsByPlayerId.TryGetValue(battle.DefenderPlayerId, out var defender))
+            defender.Connection.TryEnqueue(req);
+    }
+
+    private void HandleWarSettlementReport(ClientSession caller, WarSettlementReportPacket report)
+    {
+        if (!_activeBattles.TryGetValue(report.BattleId, out var battle) ||
+            !string.Equals(battle.DefenderPlayerId, caller.PlayerId, StringComparison.OrdinalIgnoreCase)) return;
+        lock (_streamChanges)
+        {
+            if (!_activeBattles.ContainsKey(report.BattleId)) return;
+            StopViewing(battle.SettlementKey, battle.AttackerPlayerId);
+            _activeBattles.TryRemove(report.BattleId, out _);
+            battle.GraceCts?.Cancel();
+            battle.Phase = report.FinalPhase;
+        }
+
+        // Apply post-battle shield to prevent chain-raiding the defender.
+        Database.SetSettlementProtection(battle.SettlementKey, Config.PostBattleProtectionHours);
+
+        BroadcastBattleStatus(battle, report.Summary);
+        BroadcastSettlementList();
+    }
+
+    private void HandleDisconnectDuringWarBattle(string playerId)
+    {
+        if (_cts.IsCancellationRequested) return;
+        foreach (var battle in _activeBattles.Values.ToList())
+        {
+            bool isDefender = string.Equals(battle.DefenderPlayerId, playerId, StringComparison.OrdinalIgnoreCase);
+            bool isAttacker = string.Equals(battle.AttackerPlayerId, playerId, StringComparison.OrdinalIgnoreCase);
+            if (!isDefender && !isAttacker) continue;
+
+            battle.Phase = isDefender ? WarBattlePhase.DefenderDisconnectedGrace : WarBattlePhase.AttackerDisconnectedGrace;
+            battle.GraceCts?.Cancel();
+            battle.GraceCts = new CancellationTokenSource();
+            int graceSec = Math.Max(1, Config.CombatLogGraceSeconds);
+
+            BroadcastBattleStatus(battle,
+                isDefender
+                    ? $"防守方 {battle.DefenderName} 战斗中断线！等待重连宽限 {graceSec} 秒（超时判弃战）。"
+                    : $"进攻方 {battle.AttackerName} 战斗中断线！等待重连宽限 {graceSec} 秒。",
+                graceSec);
+
+            CancellationToken token = battle.GraceCts.Token;
+            _ = Task.Run(async () =>
+            {
+                try
+                {
+                    await Task.Delay(TimeSpan.FromSeconds(graceSec), token).ConfigureAwait(false);
+                    lock (_streamChanges)
+                    {
+                        if (!token.IsCancellationRequested && !_cts.IsCancellationRequested)
+                            ResolveCombatLogTimeout(battle, isDefender);
+                    }
+                }
+                catch (OperationCanceledException)
+                {
+                }
+            });
+        }
+    }
+
+    private void HandleReconnectDuringWarBattle(ClientSession reconnected)
+    {
+        foreach (var battle in _activeBattles.Values)
+        {
+            bool isDefender = string.Equals(battle.DefenderPlayerId, reconnected.PlayerId, StringComparison.OrdinalIgnoreCase);
+            bool isAttacker = string.Equals(battle.AttackerPlayerId, reconnected.PlayerId, StringComparison.OrdinalIgnoreCase);
+            if (!isDefender && !isAttacker) continue;
+
+            lock (_streamChanges)
+            {
+                if (!_activeBattles.ContainsKey(battle.BattleId) ||
+                    !((isDefender && battle.Phase == WarBattlePhase.DefenderDisconnectedGrace) ||
+                      (isAttacker && battle.Phase == WarBattlePhase.AttackerDisconnectedGrace))) continue;
+                battle.GraceCts?.Cancel();
+                battle.Phase = WarBattlePhase.Active;
+                if (isAttacker || ReplicaRouter.HasViewer(battle.SettlementKey, battle.AttackerPlayerId))
+                    StartViewing(battle.SettlementKey, battle.AttackerPlayerId);
+                BroadcastBattleStatus(battle, $"{reconnected.DisplayName} 已重连，战斗继续！");
+            }
+        }
+    }
+
+    private void ResolveCombatLogTimeout(ActiveWarBattle battle, bool defenderDisconnected)
+    {
+        lock (_streamChanges)
+        {
+            var expected = defenderDisconnected ? WarBattlePhase.DefenderDisconnectedGrace : WarBattlePhase.AttackerDisconnectedGrace;
+            if (battle.Phase != expected || !_activeBattles.ContainsKey(battle.BattleId)) return;
+            StopViewing(battle.SettlementKey, battle.AttackerPlayerId);
+            _activeBattles.TryRemove(battle.BattleId, out _);
+        }
+
+        if (defenderDisconnected)
+        {
+            battle.Phase = WarBattlePhase.EndedDefenderForfeitCombatLog;
+            int newRep = Database.AdjustPlayerReputation(battle.DefenderPlayerId, -Config.CombatLogReputationPenalty);
+            Database.WriteAudit("WARN", "COMBAT_LOG_FORFEIT", battle.DefenderPlayerId,
+                $"Defender combat-logged in battle {battle.BattleId}; reputation reduced to {newRep}.");
+
+            // Unlock attacker pawns cleanly back to Home & queue remote revocation for when defender returns!
+            Database.EmergencyRecallAndQueueRevocations(
+                battle.AttackerPlayerId,
+                battle.DefenderPlayerId,
+                battle.SettlementKey,
+                battle.AttackingPawnUids,
+                $"Defender combat-log forfeit in battle {battle.BattleId}.");
+
+            BroadcastBattleStatus(battle,
+                $"防守方 {battle.DefenderName} 战斗断线超时判负（信誉 -{Config.CombatLogReputationPenalty}），进攻方出征小人已安全释放！");
+        }
+        else
+        {
+            battle.Phase = WarBattlePhase.EndedAttackerDefeated;
+            Database.SetSettlementProtection(battle.SettlementKey, Config.PostBattleProtectionHours);
+            BroadcastBattleStatus(battle, $"进攻方 {battle.AttackerName} 断线超时，防守方获胜！");
+        }
+    }
+
+    private void BroadcastBattleStatus(ActiveWarBattle battle, string summary, int graceSec = 0)
+    {
+        var pkt = new WarBattleStatusPacket
+        {
+            BattleId = battle.BattleId,
+            Phase = battle.Phase,
+            AttackerPlayerId = battle.AttackerPlayerId,
+            AttackerName = battle.AttackerName,
+            DefenderPlayerId = battle.DefenderPlayerId,
+            DefenderName = battle.DefenderName,
+            TargetSettlementKey = battle.SettlementKey,
+            GraceSecondsRemaining = graceSec,
+            Summary = summary
+        };
+
+        if (_sessionsByPlayerId.TryGetValue(battle.AttackerPlayerId, out var a)) a.Connection.TryEnqueue(pkt);
+        if (_sessionsByPlayerId.TryGetValue(battle.DefenderPlayerId, out var d)) d.Connection.TryEnqueue(pkt);
+    }
+
+    // ==================== PRISONER RANSOMS ====================
+
+    private void HandleRansomAction(ClientSession caller, RansomActionPacket pkt)
+    {
+        switch (pkt.Action)
+        {
+            case RansomActionKind.Create:
+                var (ok, ransomId, msg) = Database.CreatePrisonerRansom(
+                    caller.PlayerId, caller.DisplayName, pkt.OwnerPlayerId, pkt.PawnUid, pkt.PawnName,
+                    pkt.RansomSilver, pkt.PawnPayloadBlob, Config.MaxRansomSilver, Config.RansomExpireHours);
+                caller.Connection.TryEnqueue(new ServerNoticePacket { Code = ok ? "RANSOM_CREATED" : "RANSOM_ERR", Message = msg, IsWarning = !ok });
+                if (ok) PushRansomLists(caller.PlayerId, pkt.OwnerPlayerId);
+                break;
+
+            case RansomActionKind.Pay:
+            case RansomActionKind.ReleaseFree:
+                var outcome = Database.TryResolveRansom(caller.PlayerId, caller.DisplayName, pkt.RansomId, pkt.Action == RansomActionKind.ReleaseFree);
+                caller.Connection.TryEnqueue(new ExchangeActionResultPacket
+                {
+                    Success = outcome.Success,
+                    OfferId = pkt.RansomId,
+                    Message = outcome.Message,
+                    RefundSilver = outcome.RefundSilver
+                });
+                if (outcome.Success)
+                {
+                    if (outcome.OwnerPawnDelivery != null) DeliverRecord(outcome.OwnerPlayerId, outcome.OwnerPawnDelivery);
+                    if (outcome.CaptorSilverDelivery != null) DeliverRecord(outcome.CaptorPlayerId, outcome.CaptorSilverDelivery);
+                    PushRansomLists(outcome.CaptorPlayerId, outcome.OwnerPlayerId);
+                }
+                break;
+        }
+    }
+
+    private void PushRansomLists(params string[] playerIds)
+    {
+        foreach (string pid in playerIds.Distinct(StringComparer.OrdinalIgnoreCase))
+        {
+            if (_sessionsByPlayerId.TryGetValue(pid, out var sess))
+                sess.Connection.TryEnqueue(new RansomListPacket { Ransoms = Database.GetOpenRansomsForPlayer(pid) });
+        }
+    }
+
+    // ==================== ADVANCED REMOTE CO-OP LOGISTICS ====================
+
+    private bool CanManageLogistics(ClientSession caller, string key) =>
+        IsCurrentMember(caller, key) && caller.CoopPermissions.HasFlag(ColonyPermissionFlags.ManageLogistics);
+
+    private void HandleRemoteLogisticsQuery(ClientSession caller, RemoteLogisticsQueryPacket req)
+    {
+        if (!TryGetLiveHost(req.SettlementKey, out var host))
+            return;
+
+        if (!Enum.IsDefined(req.Kind) || !CanManageLogistics(caller, req.SettlementKey))
+        {
+            caller.Connection.TryEnqueue(new ServerNoticePacket { Code = "PERM_DENIED", Message = "No logistics permission for this colony.", IsWarning = true });
+            return;
+        }
+
+        req.SenderPlayerId = caller.PlayerId;
+        host.Connection.TryEnqueue(req);
+    }
+
+    private void HandleRemoteLogisticsMutate(ClientSession caller, RemoteLogisticsMutatePacket mut)
+    {
+        if (!TryGetLiveHost(mut.SettlementKey, out var host))
+            return;
+
+        // The older bill-by-index actions can target a different bill after a
+        // reorder. Use the revision-checked EditBill command exclusively.
+        bool supported = mut.Kind switch
+        {
+            LogisticsKind.WorkPriorities => mut.Action is "SetWork" or ReplicaWorkSchedule.ChangeMode
+                or ReplicaWorkSchedule.ChangeHours or ReplicaWorkSchedule.ChangePriority,
+            LogisticsKind.StoragePriority => mut.Action == "SetStoragePriority",
+            _ => false
+        };
+        if (!supported || !CanManageLogistics(caller, mut.SettlementKey))
+        {
+            caller.Connection.TryEnqueue(new ServerNoticePacket { Code = "PERM_DENIED", Message = "No logistics permission for this colony.", IsWarning = true });
+            return;
+        }
+
+        mut.SenderPlayerId = caller.PlayerId;
+        host.Connection.TryEnqueue(mut);
+    }
+
+    private void RelayWorldPointer(ClientSession sender, WorldPointerPacket pointer)
+    {
+        // Only the game knows the exact grid and modded layers. Drop implausible
+        // values here; the renderer still checks against its loaded world.
+        if (!sender.SupportsRoomInfo || pointer.TileId is < -1 or > 0xFFFFFF ||
+            pointer.LayerId is < 0 or > ushort.MaxValue) return;
+        lock (_streamChanges)
+        {
+            if (!IsCurrentSession(sender)) return;
+            // Clients predating this feature also advertise room info. The first
+            // valid packet after Welcome proves that this peer can read cursors.
+            sender.WorldPointerReady = true;
+            if (pointer.TileId < 0)
+            {
+                // A clear should always get through, even after a burst of moves.
+                if (!sender.WorldPointerVisible) return;
+                pointer.LayerId = 0;
+            }
+            else if (!sender.WorldPointerRate.TryConsume()) return;
+            BroadcastWorldPointer(sender, pointer);
+        }
+    }
+
+    private void BroadcastWorldPointer(ClientSession sender, WorldPointerPacket pointer)
+    {
+        pointer.SenderId = sender.PlayerId;
+        sender.WorldPointerVisible = pointer.TileId >= 0;
+        var frame = FrameCodec.Encode(pointer);
+        foreach (var peer in _sessionsByPlayerId.Values)
+            if (peer != sender && peer.SupportsRoomInfo && peer.WorldPointerReady)
+                peer.Connection.TryEnqueueEncoded(frame);
+    }
+
+    private void RelaySelection(ClientSession sender, CoopSelectionPacket selection)
+    {
+        string key = selection.SettlementKey;
+        if (!TryGetLiveHost(key, out var owner)) return;
+        // A map subscription alone (visiting an ally, observing a raid) is insufficient.
+        bool CanParticipate(ClientSession peer) => peer == owner ||
+            (IsCurrentMember(peer, key) &&
+             !_activeBattles.Values.Any(b => StringComparer.OrdinalIgnoreCase.Equals(b.SettlementKey, key) &&
+                 StringComparer.OrdinalIgnoreCase.Equals(b.AttackerPlayerId, peer.PlayerId)));
+        if (!CanParticipate(sender)) return;
+        selection.SenderId = sender.PlayerId;
+        selection.SenderName = sender.DisplayName;
+        var encoded = FrameCodec.Encode(selection);
+        if (sender != owner) owner.Connection.TryEnqueueEncoded(encoded);
+        foreach (string id in ReplicaRouter.GetViewers(key))
+            if (_sessionsByPlayerId.TryGetValue(id, out var viewer) && viewer != owner && viewer != sender &&
+                CanParticipate(viewer)) viewer.Connection.TryEnqueueEncoded(encoded);
+    }
+
+    private void HandleChat(ClientSession session, ChatSendPacket chat)
+    {
+        if (chat.ChatChannel is not (ChatChannel.Global or ChatChannel.Private or ChatChannel.Alliance)) return;
+        if (Database.IsPlayerMuted(session.PlayerId))
+        {
+            session.Connection.TryEnqueue(new ServerNoticePacket { Code = "MUTED", Message = "You are currently muted.", IsWarning = true });
+            return;
+        }
+
+        string text = chat.Text.Trim();
+        if (text.Length == 0) return;
+        if (text.Length > 500) text = text[..500];
+
+        var msg = new ChatBroadcastPacket
+        {
+            ChatChannel = chat.ChatChannel,
+            SenderId = session.PlayerId,
+            SenderName = session.DisplayName,
+            TargetPlayerId = chat.TargetPlayerId,
+            Text = text,
+            UnixTime = DateTimeOffset.UtcNow.ToUnixTimeSeconds()
+        };
+
+        if (chat.ChatChannel == ChatChannel.Private)
+        {
+            if (string.IsNullOrWhiteSpace(chat.TargetPlayerId)) return;
+            session.Connection.TryEnqueue(msg);
+            if (_sessionsByPlayerId.TryGetValue(chat.TargetPlayerId, out var target) && target != session)
+                target.Connection.TryEnqueue(msg);
+            return;
+        }
+
+        EncodedFrame frame = FrameCodec.Encode(msg);
+        foreach (var peer in _sessionsByPlayerId.Values)
+        {
+            if (chat.ChatChannel == ChatChannel.Alliance && peer != session &&
+                Database.GetRelationBetween(session.PlayerId, peer.PlayerId) != DiplomacyRelation.Ally) continue;
+            peer.Connection.TryEnqueueEncoded(frame);
+        }
+    }
+
+    private void HandleTransferPrepare(ClientSession session, TransferPreparePacket prep)
+    {
+        EscrowPreparationResult res = Database.TryPrepareTransfer(
+            session.PlayerId,
+            session.DisplayName,
+            prep,
+            Config.MaxTransferMarketValue);
+
+        session.Connection.TryEnqueue(new TransferResultPacket
+        {
+            ClientNonce = prep.ClientNonce,
+            TransferId = res.TransferId,
+            State = res.State,
+            Reason = res.Reason
+        });
+
+        if (res.Ok && _sessionsByPlayerId.TryGetValue(prep.TargetPlayerId, out var recipient))
+        {
+            recipient.Connection.TryEnqueue(new TransferDeliverPacket
+            {
+                TransferId = res.TransferId,
+                Kind = prep.Kind,
+                FromPlayerId = session.PlayerId,
+                FromPlayerName = session.DisplayName,
+                Summary = prep.Summary,
+                PawnUids = prep.PawnUids,
+                PayloadBlob = prep.PayloadBlob
+            });
+        }
+    }
+
+    private void RejectAndClose(ClientSession session, RejectReason reason, string detail)
+    {
+        _log($"[RimSphere.Server] Rejected ({session.Connection.RemoteEndpoint}) [{reason}]: {detail}");
+        session.Connection.TryEnqueue(new RejectPacket { Reason = reason, Detail = detail });
+        session.Connection.CloseAfterFlush();
+    }
+
+    public async ValueTask DisposeAsync()
+    {
+        _cts.Cancel();
+        try { _listener.Stop(); } catch { }
+
+        if (_acceptTask != null)
+        {
+            try { await _acceptTask.ConfigureAwait(false); } catch { }
+        }
+
+        // No new connections can be accepted now. A disconnect still unwinds
+        // memberships and may finish a database operation initiated before stop.
+        var clients = _allConnections.Values.ToArray();
+        foreach (var client in clients) client.Connection.Close();
+        await Task.WhenAll(clients.Select(client => client.Handler)).ConfigureAwait(false);
+        lock (_streamChanges)
+        {
+            foreach (var battle in _activeBattles.Values) battle.GraceCts?.Cancel();
+        }
+        if (_lanResponder != null) await _lanResponder.DisposeAsync().ConfigureAwait(false);
+        if (_motion != null) await _motion.DisposeAsync().ConfigureAwait(false);
+        Database.Dispose();
+        _cts.Dispose();
+    }
+}

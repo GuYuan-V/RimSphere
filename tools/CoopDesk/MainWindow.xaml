@@ -1,0 +1,127 @@
+<Window x:Class="CoopDesk.MainWindow" xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+ xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml" xmlns:local="clr-namespace:CoopDesk"
+ Title="星环共境 · 联机测试台" Width="670" Height="737" MinWidth="480" MinHeight="504"
+ Background="#F1F5F9" Foreground="#1C314C" FontFamily="Microsoft YaHei UI" FontSize="13"
+ WindowStartupLocation="CenterScreen" UseLayoutRounding="True" TextOptions.TextFormattingMode="Display"
+ Loaded="Ready" Closing="CloseDesk">
+  <Window.Icon>
+    <DrawingImage>
+      <DrawingImage.Drawing>
+        <DrawingGroup>
+          <GeometryDrawing Brush="#15314E" Geometry="M 0,0 H 32 V 32 H 0 Z"/>
+          <GeometryDrawing Brush="#56E1BA" Geometry="M 4,14 H 9 L 13,4 L 19,20 L 22,14 H 28 V 18 H 24 L 19,28 L 13,12 L 11,18 H 4 Z"/>
+        </DrawingGroup>
+      </DrawingImage.Drawing>
+    </DrawingImage>
+  </Window.Icon>
+  <Viewbox Stretch="Uniform" StretchDirection="DownOnly" VerticalAlignment="Top">
+    <StackPanel Width="650">
+      <Border Background="#162F4B" Padding="19,12" Margin="10,10,10,0" CornerRadius="11">
+        <Grid>
+          <StackPanel Orientation="Horizontal">
+            <Path Stroke="#59E2BE" StrokeThickness="2.6" StrokeLineJoin="Round" VerticalAlignment="Center"
+              Data="M 0,13 H 7 L 11,3 L 18,24 L 23,13 H 32"/>
+            <TextBlock Text="联机测试台" Foreground="White" FontSize="20" FontWeight="Bold" Margin="12,0"/>
+            <TextBlock Text="星环共境" Foreground="#ACC2DB" FontSize="13"/>
+          </StackPanel>
+          <StackPanel Orientation="Horizontal" HorizontalAlignment="Right">
+            <Ellipse x:Name="Lamp" Width="8" Height="8" Fill="#FFD18A" Margin="0,0,8,0"/>
+            <TextBlock x:Name="Online" Foreground="White" Text="正在启动" Margin="0,0,18,0"/>
+            <CheckBox Foreground="White" VerticalAlignment="Center" VerticalContentAlignment="Center"
+                      IsChecked="{Binding Topmost, RelativeSource={RelativeSource AncestorType=Window}, Mode=TwoWay}" Content="置顶"/>
+          </StackPanel>
+        </Grid>
+      </Border>
+      <Border Style="{StaticResource Card}" Margin="10,10,10,0">
+        <StackPanel>
+          <Grid>
+            <StackPanel Orientation="Horizontal">
+              <TextBlock Text="本机双开" FontWeight="Bold" FontSize="16" Margin="0,0,18,0"/>
+              <CheckBox x:Name="Full" IsChecked="True" VerticalAlignment="Center" VerticalContentAlignment="Center" Content="日常模组"
+                ToolTip="取消勾选后只启用本体、Harmony 和星环共境。每一轮的测试存档都单独保存。"/>
+            </StackPanel>
+            <StackPanel Orientation="Horizontal" HorizontalAlignment="Right">
+              <Button Content="选择游戏" Style="{StaticResource Link}" Margin="0,0,10,0" x:Name="Browse" Click="PickGame"/>
+              <Button Content="启动双开" x:Name="Launch" Background="#10796B" Foreground="White" FontWeight="SemiBold"
+                MinWidth="106" IsEnabled="False" Click="OpenGames"/>
+            </StackPanel>
+          </Grid>
+          <Border Background="#E8EDF3" Height="1" Margin="0,12,0,6"/>
+          <Grid Height="40">
+            <TextBlock Text="房主" FontWeight="SemiBold" Foreground="#245F9F"/>
+            <Button x:Name="OwnerAddress" Margin="43,0,0,0" HorizontalAlignment="Left" FontFamily="Consolas" FontSize="14" Style="{StaticResource Link}"
+              Content="127.0.0.1:35770" Click="Copy" ToolTip="单击复制房主地址"/>
+            <TextBlock Text="进图点「连接测试台」，开放共管" Margin="178,0,0,0"/>
+            <TextBlock x:Name="OwnerState" Margin="0,0,88,0" HorizontalAlignment="Right" Foreground="{StaticResource Dim}"/>
+            <Button x:Name="StartOwner" Content="启动" HorizontalAlignment="Right" Width="70" Height="28" Click="OpenGames"/>
+          </Grid>
+          <Grid Height="40">
+            <TextBlock Text="队友" FontWeight="SemiBold" Foreground="{StaticResource Teal}"/>
+            <Button x:Name="FriendAddress" Margin="43,0,0,0" HorizontalAlignment="Left" FontFamily="Consolas" FontSize="14" Style="{StaticResource Link}"
+              Content="127.0.0.1:35771" Click="Copy" ToolTip="单击复制队友地址"/>
+            <TextBlock Text="主菜单点「连接测试台」，申请加入" Margin="178,0,0,0"/>
+            <TextBlock x:Name="FriendState" Margin="0,0,88,0" HorizontalAlignment="Right" Foreground="{StaticResource Dim}"/>
+            <Button x:Name="StartFriend" Content="启动" HorizontalAlignment="Right" Width="70" Height="28" Click="OpenGames"/>
+          </Grid>
+          <Border x:Name="NoticeBar" Margin="0,5,0,0" Background="#FFF4DF" Padding="10,6" CornerRadius="6">
+            <TextBlock x:Name="Notice" Foreground="#87490C" FontSize="12" TextWrapping="Wrap"
+              Text="测试服已内置，请勿在游戏中开服。点击上方地址即可复制。"/>
+          </Border>
+        </StackPanel>
+      </Border>
+      <Border Style="{StaticResource Card}" Margin="10,10,10,0">
+        <StackPanel>
+          <Grid>
+            <StackPanel Orientation="Horizontal">
+              <TextBlock Text="队友网络" FontWeight="Bold" FontSize="16"/>
+              <TextBlock x:Name="Profile" Foreground="{StaticResource Teal}" Margin="12,0,0,0" FontSize="12"/>
+            </StackPanel>
+            <Border HorizontalAlignment="Right" Background="#F0F4F8" CornerRadius="7" Padding="3">
+              <StackPanel Orientation="Horizontal">
+                <RadioButton x:Name="Clean" Style="{StaticResource Mode}" Content="原速" Tag="0" Click="UsePreset"/>
+                <RadioButton x:Name="Normal" Style="{StaticResource Mode}" Content="普通" Tag="1" Click="UsePreset"/>
+                <RadioButton x:Name="Weak" Style="{StaticResource Mode}" Content="弱网" Tag="2" Click="UsePreset"/>
+                <RadioButton x:Name="Bad" Style="{StaticResource Mode}" Content="很差" Tag="3" Click="UsePreset"/>
+              </StackPanel>
+            </Border>
+          </Grid>
+          <TextBlock Foreground="{StaticResource Dim}" FontSize="12" Margin="0,7,0,4"
+            Text="队友接入后可实时调整，手输后按回车。带宽填 0 不限速，丢包仅影响快传。"/>
+          <local:ParameterRow x:Name="Up"/>
+          <local:ParameterRow x:Name="Down"/>
+          <local:ParameterRow x:Name="Delay"/>
+          <local:ParameterRow x:Name="Jitter"/>
+          <local:ParameterRow x:Name="Loss"/>
+          <Border Background="#F2F7FA" CornerRadius="7" Margin="0,8,0,0" Padding="14,10">
+            <Grid>
+              <Grid.ColumnDefinitions>
+                <ColumnDefinition Width="*"/><ColumnDefinition Width="*"/><ColumnDefinition Width="*"/><ColumnDefinition Width="Auto"/>
+              </Grid.ColumnDefinitions>
+              <StackPanel>
+                <TextBlock Foreground="{StaticResource Dim}" FontSize="12" Text="↑  实时上传"/>
+                <TextBlock x:Name="UpNow" Text="0.00 MB/s" FontSize="16" FontWeight="SemiBold" Margin="0,3,0,0"/>
+              </StackPanel>
+              <StackPanel Grid.Column="1">
+                <TextBlock Foreground="{StaticResource Dim}" FontSize="12" Text="↓  实时下载"/>
+                <TextBlock x:Name="DownNow" Text="0.00 MB/s" FontSize="16" FontWeight="SemiBold" Margin="0,3,0,0"/>
+              </StackPanel>
+              <StackPanel Grid.Column="2">
+                <TextBlock Foreground="{StaticResource Dim}" FontSize="12" Text="快传丢包 / 总数"/>
+                <TextBlock x:Name="Lost" Text="0 / 0" FontSize="16" FontWeight="SemiBold" Margin="0,3,0,0"/>
+              </StackPanel>
+              <Button x:Name="Gap" Grid.Column="3" Content="断流 2 秒" Background="#FCE8DA" Foreground="#9B411E"
+                MinWidth="108" IsEnabled="False" Click="Interrupt" ToolTip="暂停队友下载两秒，自动恢复。期间丢弃过期的快传数据。"/>
+            </Grid>
+          </Border>
+        </StackPanel>
+      </Border>
+      <Grid Margin="16,5,16,7">
+        <TextBlock x:Name="Hint" FontSize="12" Foreground="{StaticResource Dim}" MaxWidth="395" HorizontalAlignment="Left" TextTrimming="CharacterEllipsis"/>
+        <StackPanel Orientation="Horizontal" HorizontalAlignment="Right">
+          <Button Content="测试目录" Style="{StaticResource Link}" Click="Folder"/>
+          <Button x:Name="ExitGames" Content="关闭测试游戏" Style="{StaticResource Link}" Margin="10,0,0,0" Click="StopGames"/>
+        </StackPanel>
+      </Grid>
+    </StackPanel>
+  </Viewbox>
+</Window>

@@ -1,0 +1,36 @@
+# 星环共境 · RimSphere
+
+RimWorld 1.7 联机模组。你可以和朋友一起经营一个殖民地，也可以在同一颗星球上各自建家。共管时，拥有存档的玩家负责运行殖民地，其他人通过游戏里的面板一起操作。
+
+## 和朋友一起玩
+
+1. 双方启用 Harmony 和同版星环共境。请先对齐影响玩法和世界生成的模组及加载顺序。
+2. 房主载入存档，打开「星环共境」，选择「开启服务端」，填写房间名称、介绍和端口。按需打开局域网发现或本次 Steam 公开展示，然后开放共管。
+3. 队友在主菜单选「加入他人殖民地」。可以点列表中的「连接」，也可以手动输入域名或 IP，例如 `play.example.com:25670`。
+4. 房主在批准时选择权限，加入后可在「总览与聊天」的玩家名字旁调整。本次共管默认不开放开发者工具，工具只影响本地，远程操作仍受权限限制。
+
+在模组设置中可调整视野缓存、人物路线、快传、进度条、聊天提醒和世界地图指针。网络监控显示本机上传下载和共管视野上报情况。世界地图指针会向同服新版本玩家共享鼠标所在的世界格，可在设置中关闭。
+
+Steam 列表只帮助查找房间。公网直连需让游戏端口可达，域名可以解析到地址。关闭展示后，已知地址的人仍可直连。独立服务器的部署、密码和管理员设置见[搭建说明](mod/Server/README.md)。
+
+## 从源码构建
+
+在 Windows 上使用 .NET 10 SDK、PowerShell 7.3 或更新版本，以及本机 RimWorld 1.7 和 Harmony 的程序集。若默认路径不匹配，设置环境变量 `RIMWORLD_DIR` 指向含 Assembly-CSharp.dll 的目录，`HARMONY_DLL` 指向 0Harmony.dll。
+
+```powershell
+dotnet build mod/RimSphere.sln -c Release
+dotnet test mod/RimSphere.sln -c Release --no-build
+dotnet publish mod/Source/RimSphere.Server/RimSphere.Server.csproj -c Release -o mod/Server
+pwsh -File mod/Package-Release.ps1 -Version local
+pwsh -File mod/Package-Servers.ps1 -Version local
+```
+
+模组包和两种独立服务端包位于 `dist`。只构建独立服务端可直接执行最后一条命令。已有同名包时请换用其他版本名或输出目录。仓库仅包含源码、构建脚本和模组自身所需的资源。
+
+## 测试
+
+- `mod/Source/RimSphere.Tests` 包含本机网络、权限和数据同步测试。
+- `tools/CoopDesk` 和 [LocalCoopLab](tools/LocalCoopLab/使用说明.md) 用于本机双开和弱网模拟。
+- `tools/RealCoopProbe` 只用于临时测试环境，正常游戏无需启用。
+
+在实际游戏中还需核对所用模组的自定义菜单、特殊物品和地图生成效果。两端使用同一套世界参数不保证已有存档中的所有任务地点和道路变化都能还原。

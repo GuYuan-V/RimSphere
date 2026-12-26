@@ -1,0 +1,32 @@
+<?xml version="1.0" encoding="utf-8"?>
+<LanguageData>
+  <RimSphere_ModName>星环共境 (RimSphere)</RimSphere_ModName>
+  <RimSphere_MainMenuButton>星环共境联机</RimSphere_MainMenuButton>
+  <RimSphere_Connect>连接服务器</RimSphere_Connect>
+  <RimSphere_Disconnect>断开连接</RimSphere_Disconnect>
+  <RimSphere_Send>发送</RimSphere_Send>
+  <RimSphere_Online>在线</RimSphere_Online>
+  <RimSphere_Offline>离线</RimSphere_Offline>
+  <RimSphere_Status_Disconnected>未连接服务器</RimSphere_Status_Disconnected>
+  <RimSphere_Status_Connecting>正在连接 {0}...</RimSphere_Status_Connecting>
+  <RimSphere_Status_Connected>已连接：{0}（延迟 {1} ms · 上行 {2} / 下行 {3}）</RimSphere_Status_Connected>
+  <RimSphere_JoinTitle>星环共境 — 连接服务器</RimSphere_JoinTitle>
+  <RimSphere_PlayerName>玩家昵称</RimSphere_PlayerName>
+  <RimSphere_ServerAddress>服务器地址（域名或 IP）</RimSphere_ServerAddress>
+  <RimSphere_Password>房间密码（可选）</RimSphere_Password>
+  <RimSphere_Mode_Independent>单独开设殖民地（共享星球）</RimSphere_Mode_Independent>
+  <RimSphere_Mode_CoopJoin>加入他人殖民地（纯共管模式）</RimSphere_Mode_CoopJoin>
+  <RimSphere_WorldParamsLocked>星环共境：共享星球参数已由服务器锁定，确保全服星球一致</RimSphere_WorldParamsLocked>
+  <RimSphere_ModCheck_Title>模组一致性检查</RimSphere_ModCheck_Title>
+  <RimSphere_ModCheck_Aligned>核心内容模组已与服务器完全一致（允许客户端 UI/汉化模组差异）</RimSphere_ModCheck_Aligned>
+  <RimSphere_ModCheck_Mismatch>核心内容模组与服务器不一致</RimSphere_ModCheck_Mismatch>
+  <RimSphere_ModCheck_ApplyRestart>备份并一键对齐核心模组后重启</RimSphere_ModCheck_ApplyRestart>
+  <RimSphere_Tab_Overview>总览与聊天</RimSphere_Tab_Overview>
+  <RimSphere_Tab_ModCheck>多 Mod 兼容状态</RimSphere_Tab_ModCheck>
+  <RimSphere_Tab_Network>网络占用监控</RimSphere_Tab_Network>
+  <RimSphere_LaunchLocalServer>开启服务端</RimSphere_LaunchLocalServer>
+  <RimSphere_StopLocalServer>关闭服务端</RimSphere_StopLocalServer>
+  <RimSphere_Inspect_Owner>殖民地领主：{0}</RimSphere_Inspect_Owner>
+  <RimSphere_Inspect_Stats>殖民者 {0} · 财富 {1} · 第 {2} 天</RimSphere_Inspect_Stats>
+  <RimSphere_Inspect_CoopOpen>开放共管加入</RimSphere_Inspect_CoopOpen>
+</LanguageData>

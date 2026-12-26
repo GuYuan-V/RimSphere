@@ -1,0 +1,1170 @@
+using RimSphere.Protocol;
+using RimSphere.Transport;
+using RimWorld;
+using UnityEngine;
+using Verse;
+
+namespace RimSphere.Client.UI;
+
+public sealed class Dialog_RimSphereLogs : Window
+{
+    private Vector2 _scroll;
+
+    public override Vector2 InitialSize => new(740f, 520f);
+
+    public Dialog_RimSphereLogs()
+    {
+        doCloseX = true;
+        absorbInputAroundWindow = true;
+    }
+
+    public override void DoWindowContents(Rect inRect)
+    {
+        Text.Font = GameFont.Medium;
+        Widgets.Label(new Rect(inRect.x, inRect.y, inRect.width, 30f), "星环共境 — 运行日志");
+        Text.Font = GameFont.Small;
+
+        Rect body = new Rect(inRect.x, inRect.y + 34f, inRect.width, inRect.height - 34f);
+        RimSphereMainTabWindow.DrawLogsContent(body, ref _scroll);
+    }
+}
+
+public sealed class Dialog_HostServerOptions : Window
+{
+    private readonly Window _parentDialog;
+    private readonly Action<string> _onAddressUpdated;
+
+    public override Vector2 InitialSize => new(500f, 340f);
+
+    public Dialog_HostServerOptions(Window parentDialog, Action<string> onAddressUpdated)
+    {
+        _parentDialog = parentDialog;
+        _onAddressUpdated = onAddressUpdated;
+        doCloseX = true;
+        forcePause = true;
+        absorbInputAroundWindow = true;
+    }
+
+    public override void DoWindowContents(Rect inRect)
+    {
+        var list = new Listing_Standard();
+        list.Begin(inRect);
+
+        Text.Font = GameFont.Medium;
+        list.Label("开启服务端 — 选择联机方式");
+        Text.Font = GameFont.Small;
+        list.GapLine();
+
+        list.Label("当前处于游戏主菜单，尚未加载任何存档。\n请选择你的联机开服方式：");
+        list.Gap(14f);
+
+        GUI.color = new Color(0.68f, 1f, 0.76f);
+        if (Widgets.ButtonText(list.GetRect(40f), "用已有存档开服（去读取存档）  [推荐]"))
+        {
+            GUI.color = Color.white;
+            Close();
+            _parentDialog.Close();
+            Find.WindowStack.Add(new Dialog_SaveFileList_Load());
+            Messages.Message("请先读取你想联机的存档，进档后点击底部星环图标 →「开启服务端」即可联机", MessageTypeDefOf.NeutralEvent, false);
+            return;
+        }
+        GUI.color = Color.white;
+
+        list.Gap(10f);
+        if (Widgets.ButtonText(list.GetRect(36f), "新开一个联机世界并开服"))
+        {
+            RoomOptionsDialog.Host(addr =>
+            {
+                _onAddressUpdated(addr);
+                Close();
+                _parentDialog.Close();
+            }, newWorld: true);
+        }
+
+        list.Gap(10f);
+        if (Widgets.ButtonText(list.GetRect(36f), "仅后台开启独立服务端（不进存档）"))
+        {
+            RoomOptionsDialog.Host(addr =>
+            {
+                _onAddressUpdated(addr);
+                Close();
+            }, autoConnect: false);
+        }
+
+        list.Gap(14f);
+        GUI.color = new Color(0.8f, 0.85f, 0.9f);
+        list.Label("说明：进档后点击「开启服务端」会自动把该存档的星球参数与核心 Mod 同步给服务端，并自动连入本机。");
+        GUI.color = Color.white;
+
+        list.End();
+    }
+}
+
+public sealed class Dialog_JoinRimSphere : Window
+{
+    private string _playerName;
+    private string _address;
+    private string _password = string.Empty;
+    private PlayMode _mode = PlayMode.Independent;
+    private List<LanServerBeacon> _lanBeacons = new();
+    private List<LanServerBeacon> _steamRooms = new();
+    private string _steamScanStatus = "";
+    private Task<List<LanServerBeacon>>? _search;
+    private string _lanScanStatus = string.Empty;
+    private Vector2 _resultsScroll;
+    private LocalTestRoom? _desk;
+    private bool _useDesk;
+
+    public override Vector2 InitialSize => new(620f, 600f);
+
+    public Dialog_JoinRimSphere()
+    {
+        doCloseX = true;
+        forcePause = true;
+        absorbInputAroundWindow = true;
+        _playerName = RimSphereMod.Settings.PlayerName;
+        _address = RimSphereMod.Settings.LastServerAddress;
+        _mode = RimSphereRuntime.ActiveMode;
+        _desk = LocalTestRoom.Find(GenFilePaths.SaveDataFolderPath);
+        if (_desk != null && !RimSphereRuntime.LocalServerRunning)
+            SelectTestRoom();
+    }
+
+    private void SelectTestRoom()
+    {
+        if (_desk == null) return;
+        _useDesk = true;
+        _address = _desk.Address;
+        _mode = _desk.Guest ? PlayMode.PureCoop : PlayMode.Independent;
+        _password = string.Empty;
+    }
+
+    private void RefreshRooms()
+    {
+        if (_search != null) return;
+        _desk = LocalTestRoom.Find(GenFilePaths.SaveDataFolderPath);
+        if (_desk == null) _useDesk = false;
+        _resultsScroll = Vector2.zero;
+        _lanBeacons.Clear();
+        _lanScanStatus = "正在搜索局域网房间…";
+        // Only this window, on the game thread, consumes the completed result.
+        _search = Task.Run(() => LanDiscoveryClient.ProbeAsync());
+        _steamRooms.Clear();
+        _steamScanStatus = "";
+        if (_desk == null && RimSphereMod.Settings.SearchSteamRooms)
+        {
+            _steamScanStatus = "正在搜索 Steam 公开房间…";
+            SteamRoomDirectory.Search((rooms, status) => { _steamRooms = rooms; _steamScanStatus = status; });
+        }
+    }
+
+    private void ReadRooms()
+    {
+        if (_search is not { IsCompleted: true } search) return;
+        _search = null;
+        try
+        {
+            _lanBeacons = search.GetAwaiter().GetResult();
+            _lanScanStatus = _lanBeacons.Count == 0
+                ? "未发现局域网房间，可直接填写地址。"
+                : $"找到 {_lanBeacons.Count} 个局域网房间";
+        }
+        catch (Exception ex)
+        {
+            _lanScanStatus = $"搜索失败，可重试。{ex.Message}";
+        }
+    }
+
+    public override void DoWindowContents(Rect inRect)
+    {
+        ReadRooms();
+        var list = new Listing_Standard();
+        list.Begin(inRect);
+        Text.Font = GameFont.Medium;
+        list.Label("RimSphere_JoinTitle".Translate());
+        Text.Font = GameFont.Small;
+        list.GapLine();
+
+        bool connected = RimSphereRuntime.IsConnected;
+        bool busy = connected || RimSphereRuntime.IsConnecting;
+        if (busy)
+        {
+            list.Label($"当前地址  {RimSphereRuntime.Transport.Endpoint}");
+            list.Label($"玩家  {RimSphereMod.Settings.PlayerName}    ·    " +
+                (RimSphereRuntime.ActiveMode == PlayMode.PureCoop ? "加入他人殖民地" : "单独开设殖民地"));
+        }
+        else if (_useDesk && _desk != null)
+        {
+            list.Label($"本机测试台    ·    {_desk.Label}    ·    {_desk.Address}");
+            list.Label(_desk.Guest ? "已选中加入他人殖民地，连接后申请共管。" : "已有地图请先进图，再点底栏星环图标连接。");
+            _playerName = list.TextEntryLabeled("RimSphere_PlayerName".Translate() + " ", _playerName);
+        }
+        else
+        {
+            _playerName = list.TextEntryLabeled("RimSphere_PlayerName".Translate() + " ", _playerName);
+            _address = list.TextEntryLabeled("RimSphere_ServerAddress".Translate() + " ", _address);
+            _password = list.TextEntryLabeled("RimSphere_Password".Translate() + " ", _password);
+            list.Gap(6f);
+            if (list.RadioButton("RimSphere_Mode_Independent".Translate(), _mode == PlayMode.Independent))
+                _mode = PlayMode.Independent;
+            if (list.RadioButton("RimSphere_Mode_CoopJoin".Translate(), _mode == PlayMode.PureCoop))
+                _mode = PlayMode.PureCoop;
+        }
+
+        list.Gap(8f);
+        Rect btnRow = list.GetRect(34f);
+        float third = (btnRow.width - 12f) / 3f;
+        Rect leftBtn = new(btnRow.x, btnRow.y, third, btnRow.height);
+        Rect middleBtn = new(leftBtn.xMax + 6f, btnRow.y, third, btnRow.height);
+        Rect rightBtn = new(middleBtn.xMax + 6f, btnRow.y, third, btnRow.height);
+        if (busy)
+        {
+            if (Widgets.ButtonText(leftBtn, connected ? "断开连接" : "取消连接"))
+            {
+                RimSphereRuntime.Disconnect();
+                _resultsScroll = Vector2.zero;
+            }
+        }
+        else if (Widgets.ButtonText(leftBtn, _useDesk ? "连接测试台" : "RimSphere_Connect".Translate().ToString()))
+        {
+            RimSphereRuntime.PendingWorldCreationFlow = _mode == PlayMode.Independent;
+            RimSphereRuntime.Connect(_address, _playerName, _password, _mode);
+            _resultsScroll = Vector2.zero;
+        }
+        if (Widgets.ButtonText(middleBtn, _search != null ? "正在搜索…" : "刷新服务器列表"))
+            RefreshRooms();
+
+        if (_useDesk && !RimSphereRuntime.LocalServerRunning)
+        {
+            if (!busy && Widgets.ButtonText(rightBtn, "普通联机")) _useDesk = false;
+        }
+        else
+        {
+            string serverBtn = RimSphereRuntime.LocalServerRunning
+                ? "RimSphere_StopLocalServer".Translate()
+                : "RimSphere_LaunchLocalServer".Translate();
+            if ((RimSphereRuntime.LocalServerRunning || !busy) && Widgets.ButtonText(rightBtn, serverBtn))
+            {
+                if (RimSphereRuntime.LocalServerRunning)
+                    RimSphereRuntime.StopLocalDedicatedServer();
+                else if (Current.ProgramState == ProgramState.Entry)
+                    Find.WindowStack.Add(new Dialog_HostServerOptions(this, addr => _address = addr));
+                else
+                {
+                    RoomOptionsDialog.Host(addr => _address = addr);
+                }
+            }
+        }
+
+        if (RimSphereRuntime.LocalServerRunning)
+        {
+            list.Gap(8f);
+            Rect listenRow = list.GetRect(30f);
+            string listenAddr = RimSphereRuntime.LocalServerListenAddress;
+            Widgets.DrawBoxSolidWithOutline(listenRow, new Color(0.08f, 0.24f, 0.14f, 0.85f), new Color(0.4f, 0.9f, 0.55f), 1);
+            Text.Anchor = TextAnchor.MiddleLeft;
+            GUI.color = new Color(0.75f, 1f, 0.8f);
+            Widgets.Label(new Rect(listenRow.x + 8f, listenRow.y, listenRow.width - 108f, listenRow.height),
+                $"本机服务端运行中　{listenAddr} · {(RimSphereRuntime.LanVisible ? "局域网可见" : "局域网隐藏")}");
+            GUI.color = Color.white;
+            Text.Anchor = TextAnchor.UpperLeft;
+            if (Widgets.ButtonText(new Rect(listenRow.xMax - 96f, listenRow.y + 4f, 92f, 22f), "复制监听地址"))
+            {
+                GUIUtility.systemCopyBuffer = listenAddr;
+                Messages.Message($"已复制监听地址：{listenAddr}", MessageTypeDefOf.NeutralEvent, false);
+            }
+        }
+        list.Gap(6f);
+        string statusText = "状态：" + (string.IsNullOrEmpty(RimSphereRuntime.LastStatusMessage)
+            ? "RimSphere_Status_Disconnected".Translate().ToString()
+            : RimSphereRuntime.LastStatusMessage);
+        GUI.color = new Color(0.75f, 0.9f, 1f);
+        int errCount = RimSphereLog.ErrorCount;
+        Rect status = list.GetRect(28f);
+        var message = status.LeftPart(0.74f);
+        Widgets.Label(message, statusText.Truncate(message.width));
+        TooltipHandler.TipRegion(message, statusText);
+        GUI.color = errCount > 0 ? new Color(1f, 0.68f, 0.65f) : Color.white;
+        if (Widgets.ButtonText(status.RightPart(0.25f), errCount > 0 ? $"运行日志 ({errCount})" : "运行日志"))
+            Find.WindowStack.Add(new Dialog_RimSphereLogs());
+        GUI.color = Color.white;
+
+        Rect body = list.GetRect(Math.Max(42f, inRect.height - list.CurHeight - 4f));
+        list.End();
+        DrawRooms(body, RimSphereRuntime.IsConnected, RimSphereRuntime.IsConnecting);
+    }
+
+    private void DrawRooms(Rect body, bool connected, bool connecting)
+    {
+        var open = connected && RimSphereRuntime.ActiveMode == PlayMode.PureCoop
+            ? RimSphereRuntime.Settlements.Where(s => s.CoopOpen).ToList() : null;
+        bool canList = RimSphereRuntime.CanAdvertiseRoom && _desk == null;
+        int rows = (connected ? 1 : 0) + (canList ? 1 : 0) + (open == null ? 0 : 1 + open.Count) +
+            (_desk == null ? 0 : 1) + (_lanScanStatus.Length == 0 ? 0 : 1) + (_steamScanStatus.Length == 0 ? 0 : 1) +
+            2 * (_lanBeacons.Count + _steamRooms.Count);
+        Rect view = new(0f, 0f, body.width - 18f, Math.Max(body.height, rows * 32f));
+        Widgets.BeginScrollView(body, ref _resultsScroll, view);
+        float y = 0;
+        void Row(string label, string? action = null, Action? click = null)
+        {
+            Rect line = new(0f, y, view.width, 29f);
+            var text = action == null ? line : line.LeftPart(0.72f);
+            Widgets.Label(text, label.Truncate(text.width));
+            TooltipHandler.TipRegion(text, label);
+            if (action != null && Widgets.ButtonText(line.RightPart(0.27f), action)) click?.Invoke();
+            y += 32f;
+        }
+        if (connected)
+            Row($"已连入「{RimSphereRuntime.ServerName}」 · 在线 {RimSphereRuntime.Players.Count} 人　{RimSphereRuntime.ServerDescription}");
+        if (canList)
+            Row(SteamRoomDirectory.HostStatus.Length > 0 ? SteamRoomDirectory.HostStatus : "未在 Steam 公开",
+                SteamRoomDirectory.IsAdvertising ? "撤下公开" : "在 Steam 公开", RoomOptionsDialog.ToggleListing);
+        if (open != null)
+        {
+            Row(open.Count == 0 ? "还没有可加入的殖民地，请让房主开放共管。" : "可以申请加入的殖民地");
+            foreach (var stl in open)
+                Row($"• {stl.SettlementName} ({stl.OwnerName}) · {stl.ColonistCount} 人", "申请加入共管",
+                    () => RimSphereRuntime.RequestCoopJoin(stl.SettlementKey));
+        }
+        bool busy = connecting || connected;
+        if (_desk != null)
+            Row($"本机测试台 · {_desk.Label}    {_desk.Address}", busy || _useDesk ? null : "选择测试台", SelectTestRoom);
+        if (_lanScanStatus.Length != 0) Row(_lanScanStatus);
+        void Room(LanServerBeacon b, bool steam)
+        {
+            string address = ServerAccounts.Address(b.HostAddress, b.TcpPort);
+            string count = b.OnlinePlayers < 0 ? "" : b.MaxPlayers > 0 ? $" · {b.OnlinePlayers}/{b.MaxPlayers} 人" : $" · {b.OnlinePlayers} 人";
+            void Join(string password)
+            {
+                if (RimSphereRuntime.IsConnected || RimSphereRuntime.IsConnecting) return;
+                _useDesk = false;
+                _address = address;
+                _password = string.Empty;
+                RimSphereRuntime.PendingWorldCreationFlow = _mode == PlayMode.Independent;
+                RimSphereRuntime.ConnectListed(address, _playerName, password, _mode, steam);
+                _resultsScroll = Vector2.zero;
+            }
+            Row($"{b.ServerName}{count}{(b.PasswordProtected ? " · 需密码" : "")}", busy ? null : "连接", () =>
+            {
+                if (b.PasswordProtected) Find.WindowStack.Add(new RoomPasswordDialog(b.ServerName, Join));
+                else Join("");
+            });
+            Row(address + (b.ServerDescription.Length == 0 ? "" : "　" + b.ServerDescription));
+        }
+        foreach (var b in _lanBeacons) Room(b, false);
+        if (_steamScanStatus.Length > 0) Row(_steamScanStatus);
+        foreach (var b in _steamRooms) Room(b, true);
+        Widgets.EndScrollView();
+    }
+}
+
+public sealed class Dialog_ModMismatch : Window
+{
+    private readonly string _detail;
+    private readonly List<ModDescriptor> _serverMods;
+    private readonly ModCompatibilityReport _report;
+    private Vector2 _scroll;
+
+    public override Vector2 InitialSize => new(660f, 520f);
+
+    public Dialog_ModMismatch(string detail, List<ModDescriptor> serverMods)
+    {
+        doCloseX = true;
+        forcePause = true;
+        absorbInputAroundWindow = true;
+        _detail = detail;
+        _serverMods = serverMods;
+        var policy = MultiModScanner.BuildEffectivePolicy();
+        _report = ModPolicyEvaluator.Evaluate(serverMods, MultiModScanner.CaptureActiveMods(policy), policy);
+    }
+
+    public override void DoWindowContents(Rect inRect)
+    {
+        Text.Font = GameFont.Medium;
+        Widgets.Label(new Rect(inRect.x, inRect.y, inRect.width, 32f), "RimSphere_ModCheck_Title".Translate());
+        Text.Font = GameFont.Small;
+
+        Widgets.Label(new Rect(inRect.x, inRect.y + 34f, inRect.width, 40f),
+            $"{_detail}\n" + (_report.DifferentMods.Count > 0 ? "请先将下列模组更新为与房主相同的版本，调整顺序无法替换文件。" :
+                "只影响显示的模组和纯翻译包可以保留。"));
+
+        Rect listRect = new Rect(inRect.x, inRect.y + 82f, inRect.width, inRect.height - 140f);
+        float contentHeight = Math.Max(listRect.height, (_report.MissingCoreMods.Count + _report.ExtraCoreMods.Count + _report.DifferentMods.Count + 7) * 24f);
+        Rect viewRect = new Rect(0f, 0f, listRect.width - 18f, contentHeight);
+
+        Widgets.BeginScrollView(listRect, ref _scroll, viewRect);
+        float y = 0f;
+
+        if (_report.MissingCoreMods.Count > 0)
+        {
+            GUI.color = new Color(1f, 0.55f, 0.55f);
+            Widgets.Label(new Rect(0f, y, viewRect.width, 24f), $"缺失核心模组（{_report.MissingCoreMods.Count}）：");
+            y += 24f;
+            GUI.color = Color.white;
+            foreach (var m in _report.MissingCoreMods)
+            {
+                Widgets.Label(new Rect(14f, y, viewRect.width - 14f, 22f), $"- {m.Name} ({m.PackageId})");
+                y += 22f;
+            }
+            y += 8f;
+        }
+
+        if (_report.ExtraCoreMods.Count > 0)
+        {
+            GUI.color = new Color(1f, 0.85f, 0.45f);
+            Widgets.Label(new Rect(0f, y, viewRect.width, 24f), $"多出的核心模组（{_report.ExtraCoreMods.Count}，对齐时将关闭）：");
+            y += 24f;
+            GUI.color = Color.white;
+            foreach (var m in _report.ExtraCoreMods)
+            {
+                Widgets.Label(new Rect(14f, y, viewRect.width - 14f, 22f), $"- {m.Name} ({m.PackageId})");
+                y += 22f;
+            }
+            y += 8f;
+        }
+
+        foreach (var (host, local) in _report.DifferentMods)
+        {
+            string cause = !string.IsNullOrEmpty(host.Version) && !string.IsNullOrEmpty(local.Version) && host.Version != local.Version
+                ? $"房主 {host.Version}，本机 {local.Version}" : "玩法文件不同，请核对创意工坊更新或本地修改";
+            Widgets.Label(new Rect(0f, y, viewRect.width, 24f), $"{host.Name}  ·  {cause}");
+            y += 24f;
+        }
+        if (_report.CoreOrderMismatch)
+        {
+            GUI.color = new Color(0.6f, 0.9f, 1f);
+            Widgets.Label(new Rect(0f, y, viewRect.width, 24f), "• 核心模组加载顺序与服务器不一致。");
+            GUI.color = Color.white;
+        }
+
+        Widgets.EndScrollView();
+
+        Rect footer = new Rect(inRect.x, inRect.yMax - 42f, inRect.width, 36f);
+        if (Widgets.ButtonText(footer.LeftPart(0.68f).ContractedBy(2f, 0f), "RimSphere_ModCheck_ApplyRestart".Translate()))
+        {
+            if (_report.DifferentMods.Count > 0)
+                Messages.Message("请先更新版本或内容不同的模组。", MessageTypeDefOf.RejectInput, false);
+            else if (MultiModScanner.TryBackupAndAlignCoreMods(_serverMods, out var missing, out string err))
+            {
+                GenCommandLine.Restart();
+            }
+            else
+            {
+                string tip = missing.Count > 0
+                    ? $"本机未安装 {missing.Count} 个核心模组，请先在创意工坊订阅：{string.Join(", ", missing.Take(5).Select(m => m.Name))}"
+                    : err;
+                Messages.Message(tip, MessageTypeDefOf.RejectInput, false);
+            }
+        }
+
+        if (Widgets.ButtonText(footer.RightPart(0.30f).ContractedBy(2f, 0f), "Close".Translate()))
+        {
+            Close();
+        }
+    }
+}
+
+public sealed class RimSphereMainTabWindow : MainTabWindow
+{
+    private enum SubTab { Overview, Support, Exchange, MultiMod, Network, Logs }
+
+    private SubTab _tab = SubTab.Overview;
+    private string _chatInput = string.Empty;
+    private const string ChatField = "RimSphere.Chat";
+    private bool _chatFocused, _refocusChat;
+    private Vector2 _overviewScroll;
+    private float _overviewHeight;
+    private string _quickAddress = string.Empty;
+    private LocalTestRoom? _desk;
+    private Vector2 _chatScroll;
+    private ChatLogEntry? _lastDisplayedChat;
+    private int _chatVersion = -1;
+    private Vector2 _modScroll;
+    private Vector2 _supportScroll;
+    private Vector2 _exchangeScroll;
+    private Vector2 _logScroll;
+
+    public override Vector2 RequestedTabSize => new(940f, 580f);
+
+    internal static bool IsChatVisible => Current.ProgramState == ProgramState.Playing &&
+        Find.WindowStack?.WindowOfType<RimSphereMainTabWindow>()?._tab == SubTab.Overview;
+
+    internal static void OpenChat()
+    {
+        var button = RimSphereDefOf.RimSphere_MainButton;
+        if (button.Worker.Disabled || button.TabWindow is not RimSphereMainTabWindow window) return;
+        window._tab = SubTab.Overview;
+        window._lastDisplayedChat = null;
+        if (!Find.WindowStack.IsOpen(window)) button.Worker.InterfaceTryActivate();
+    }
+
+    public override void PreOpen()
+    {
+        base.PreOpen();
+        _chatFocused = _refocusChat = false;
+        if (ChatAlerts.Unread > 0) _tab = SubTab.Overview;
+        _lastDisplayedChat = null;
+        _desk = LocalTestRoom.Find(GenFilePaths.SaveDataFolderPath);
+        if (_desk != null && !RimSphereRuntime.LocalServerRunning)
+            _quickAddress = _desk.Address;
+        else if (string.IsNullOrEmpty(_quickAddress))
+            _quickAddress = RimSphereMod.Settings.LastServerAddress;
+    }
+
+    // WindowStack handles the Accept binding before this window draws its text field.
+    public override void OnAcceptKeyPressed()
+    {
+        if (_tab != SubTab.Overview || !_chatFocused)
+        {
+            base.OnAcceptKeyPressed();
+            return;
+        }
+        AcceptChat();
+    }
+
+    private void AcceptChat()
+    {
+        if (!string.IsNullOrEmpty(Input.compositionString)) return;
+        Event.current?.Use();
+        SubmitChat();
+    }
+
+    private void SubmitChat()
+    {
+        if (string.IsNullOrWhiteSpace(_chatInput) || !string.IsNullOrEmpty(Input.compositionString)) return;
+        if (!ChatInbox.Submit(ref _chatInput, Input.compositionString, static text => RimSphereRuntime.SendChat(text)))
+        {
+            Messages.Message("消息未发出，请检查连接后重试。", MessageTypeDefOf.RejectInput, false);
+            return;
+        }
+        _refocusChat = true;
+    }
+
+    public override void DoWindowContents(Rect inRect)
+    {
+        // Top status & quick connect bar
+        Rect header = new Rect(inRect.x, inRect.y, inRect.width, 34f);
+        DrawHeader(header);
+
+        // Sub-tab selector (6 tabs)
+        Rect tabRow = new Rect(inRect.x, header.yMax + 8f, inRect.width, 30f);
+        float w = tabRow.width / 6f;
+        int errCount = RimSphereLog.ErrorCount;
+        string logTabLabel = errCount > 0 ? $"运行日志 ({errCount})" : "运行日志";
+        string overview = "RimSphere_Tab_Overview".Translate();
+        if (ChatAlerts.Unread > 0) overview += $" ({ChatAlerts.Badge})";
+        if (Widgets.ButtonText(new Rect(tabRow.x, tabRow.y, w - 4f, 28f), overview)) _tab = SubTab.Overview;
+        if (Widgets.ButtonText(new Rect(tabRow.x + w, tabRow.y, w - 4f, 28f), "支援与外交")) _tab = SubTab.Support;
+        if (Widgets.ButtonText(new Rect(tabRow.x + w * 2, tabRow.y, w - 4f, 28f), $"全服交易所 ({RimSphereRuntime.ExchangeOffers.Count})")) _tab = SubTab.Exchange;
+        if (Widgets.ButtonText(new Rect(tabRow.x + w * 3, tabRow.y, w - 4f, 28f), "RimSphere_Tab_ModCheck".Translate())) _tab = SubTab.MultiMod;
+        if (Widgets.ButtonText(new Rect(tabRow.x + w * 4, tabRow.y, w - 4f, 28f), "RimSphere_Tab_Network".Translate())) _tab = SubTab.Network;
+        GUI.color = errCount > 0 ? new Color(1f, 0.72f, 0.68f) : Color.white;
+        if (Widgets.ButtonText(new Rect(tabRow.x + w * 5, tabRow.y, w - 4f, 28f), logTabLabel)) _tab = SubTab.Logs;
+        GUI.color = Color.white;
+
+        Rect body = new Rect(inRect.x, tabRow.yMax + 8f, inRect.width, inRect.yMax - (tabRow.yMax + 8f));
+        switch (_tab)
+        {
+            case SubTab.Overview: DrawOverviewTab(body); break;
+            case SubTab.Support: DrawSupportAndDiplomacyTab(body); break;
+            case SubTab.Exchange: DrawExchangeTab(body); break;
+            case SubTab.MultiMod: DrawMultiModTab(body); break;
+            case SubTab.Network: DrawNetworkTab(body); break;
+            case SubTab.Logs: DrawLogsTab(body); break;
+        }
+    }
+
+    private void DrawHeader(Rect rect)
+    {
+        const float gap = 6f;
+        const float hudBtnW = 94f;
+        const float srvBtnW = 96f;
+        const float connBtnW = 96f;
+
+        float xMax = rect.xMax;
+
+        // Always right-most: on-screen HUD toggle
+        Rect hudBtnRect = new Rect(xMax - hudBtnW, rect.y, hudBtnW, rect.height);
+        xMax = hudBtnRect.x - gap;
+        string hudLabel = RimSphereMod.Settings.ShowOnlineHud ? "画面HUD:开" : "画面HUD:关";
+        if (Widgets.ButtonText(hudBtnRect, hudLabel))
+        {
+            RimSphereMod.Settings.ShowOnlineHud = !RimSphereMod.Settings.ShowOnlineHud;
+            RimSphereMod.Settings.Write();
+            Messages.Message(
+                RimSphereMod.Settings.ShowOnlineHud ? "已开启画面右上角在线玩家 HUD。" : "已隐藏在线玩家 HUD（可随时在面板或模组设置重新开启）。",
+                MessageTypeDefOf.NeutralEvent, false);
+        }
+
+        // In a test profile the server is already running in the desktop tool.
+        Rect srvBtnRect = new Rect(xMax - srvBtnW, rect.y, srvBtnW, rect.height);
+        xMax = srvBtnRect.x - gap;
+        bool running = RimSphereRuntime.LocalServerRunning;
+        GUI.color = running ? new Color(1f, 0.68f, 0.68f) : Color.white;
+        bool testing = _desk != null && !running;
+        if (testing)
+        {
+            Widgets.Label(srvBtnRect, "测试台已开服");
+        }
+        else if (Widgets.ButtonText(srvBtnRect, running ? "RimSphere_StopLocalServer".Translate() : "RimSphere_LaunchLocalServer".Translate()))
+        {
+            GUI.color = Color.white;
+            if (running)
+            {
+                RimSphereRuntime.StopLocalDedicatedServer();
+            }
+            else
+            {
+                RoomOptionsDialog.Host(addr => _quickAddress = addr);
+            }
+        }
+        GUI.color = Color.white;
+
+        if (RimSphereRuntime.IsConnected)
+        {
+            const float discBtnW = 88f;
+            Rect discRect = new Rect(xMax - discBtnW, rect.y, discBtnW, rect.height);
+            xMax = discRect.x - gap;
+
+            var stats = RimSphereRuntime.Transport.Telemetry;
+            string line = "RimSphere_Status_Connected".Translate(
+                RimSphereRuntime.ServerName,
+                RimSphereRuntime.Transport.PingMs,
+                BandwidthTracker.FormatRate(stats.SentBytesPerSec),
+                BandwidthTracker.FormatRate(stats.RecvBytesPerSec));
+
+            Text.Anchor = TextAnchor.MiddleLeft;
+            try
+            {
+                Widgets.Label(new Rect(rect.x, rect.y, Math.Max(40f, xMax - rect.x), rect.height), line);
+            }
+            finally
+            {
+                Text.Anchor = TextAnchor.UpperLeft;
+            }
+
+            if (Widgets.ButtonText(discRect, "RimSphere_Disconnect".Translate()))
+                RimSphereRuntime.Disconnect();
+        }
+        else
+        {
+            Rect connRect = new Rect(xMax - connBtnW, rect.y, connBtnW, rect.height);
+            xMax = connRect.x - gap;
+
+            Rect address = new(rect.x, rect.y, Math.Max(60f, xMax - rect.x), rect.height);
+            if (testing) Widgets.Label(address, $"本机测试台  ·  {_desk!.Label}    {_quickAddress}");
+            else _quickAddress = Widgets.TextField(address, _quickAddress);
+            string connLabel = RimSphereRuntime.IsConnecting ? "取消连接" : testing ? "连接测试台" : "RimSphere_Connect".Translate().ToString();
+            if (Widgets.ButtonText(connRect, connLabel))
+            {
+                if (RimSphereRuntime.IsConnecting) RimSphereRuntime.Disconnect();
+                else RimSphereRuntime.Connect(_quickAddress, RimSphereMod.Settings.PlayerName, string.Empty,
+                    testing && _desk!.Guest ? PlayMode.PureCoop : PlayMode.Independent);
+            }
+        }
+    }
+
+    private void DrawOverviewTab(Rect rect)
+    {
+        Rect left = rect.LeftPart(0.38f).ContractedBy(0f, 2f);
+        Rect right = rect.RightPart(0.60f).ContractedBy(0f, 2f);
+
+        // Left: Online players, settlements & M1 co-op controls
+        Widgets.DrawMenuSection(left);
+        Rect leftInner = left.ContractedBy(8f);
+        var list = new Listing_Standard();
+        var overview = new Rect(0f, 0f, leftInner.width - 18f, Math.Max(leftInner.height, _overviewHeight));
+        Widgets.BeginScrollView(leftInner, ref _overviewScroll, overview);
+        list.Begin(overview);
+
+        if (RimSphereRuntime.LocalServerRunning)
+        {
+            Rect srvCard = list.GetRect(46f);
+            Widgets.DrawBoxSolidWithOutline(srvCard, new Color(0.08f, 0.24f, 0.14f, 0.85f), new Color(0.4f, 0.9f, 0.55f), 1);
+            string listenAddr = RimSphereRuntime.LocalServerListenAddress;
+            Text.Font = GameFont.Tiny;
+            try
+            {
+                GUI.color = new Color(0.75f, 1f, 0.8f);
+                Widgets.Label(new Rect(srvCard.x + 6f, srvCard.y + 5f, srvCard.width - 70f, 18f),
+                    RimSphereRuntime.LanVisible ? "本机服务端 · 局域网可见" : "本机服务端 · 局域网隐藏");
+                GUI.color = Color.white;
+                Widgets.Label(new Rect(srvCard.x + 6f, srvCard.y + 23f, srvCard.width - 70f, 18f),
+                    $"监听地址：{listenAddr}");
+            }
+            finally
+            {
+                Text.Font = GameFont.Small;
+                GUI.color = Color.white;
+            }
+            if (Widgets.ButtonText(new Rect(srvCard.xMax - 60f, srvCard.y + 11f, 54f, 24f), "复制"))
+            {
+                GUIUtility.systemCopyBuffer = listenAddr;
+                Messages.Message($"已复制监听地址：{listenAddr}", MessageTypeDefOf.NeutralEvent, false);
+            }
+            list.Gap(6f);
+        }
+        else if (!RimSphereRuntime.IsConnected)
+        {
+            Rect guideCard = list.GetRect(86f);
+            Widgets.DrawBoxSolidWithOutline(guideCard, new Color(0.10f, 0.14f, 0.20f, 0.85f), new Color(0.45f, 0.72f, 0.95f), 1);
+            Text.Font = GameFont.Tiny;
+            try
+            {
+                GUI.color = new Color(0.78f, 0.92f, 1f);
+                Widgets.Label(guideCard.ContractedBy(6f), _desk != null
+                    ? (_desk.Guest ? "队友测试窗口\n请从主菜单连接测试台，再申请加入房主的殖民地。"
+                        : "房主测试窗口\n点上方「连接测试台」后开放共管。\n让队友在主菜单申请加入，房主同意即可。")
+                    :
+                    "快速开始：\n" +
+                    "① 用当前存档开服：直接点上方「开启服务端」，自动同步本存档星球并连入本机。\n" +
+                    "② 邀请好友：点击「复制IP」发给好友（跨外网需 Radmin/ZeroTier/端口映射 25670）。\n" +
+                    "③ 加入别人：在上方输入对方 IP:25670 后点「连接服务器」。");
+            }
+            finally
+            {
+                Text.Font = GameFont.Small;
+                GUI.color = Color.white;
+            }
+            list.Gap(6f);
+        }
+
+        if (_desk == null && RimSphereRuntime.CanAdvertiseRoom)
+        {
+            var visibility = list.GetRect(28f);
+            var label = visibility.LeftPart(0.64f);
+            string state = SteamRoomDirectory.HostStatus.Length > 0 ? SteamRoomDirectory.HostStatus : "未在 Steam 公开";
+            Widgets.Label(label, state.Truncate(label.width));
+            TooltipHandler.TipRegion(label, state);
+            if (Widgets.ButtonText(visibility.RightPart(0.35f), SteamRoomDirectory.IsAdvertising ? "撤下公开" : "Steam 公开"))
+                RoomOptionsDialog.ToggleListing();
+        }
+        if (!string.IsNullOrWhiteSpace(RimSphereRuntime.RoomDescription))
+        {
+            var line = list.GetRect(26f);
+            Widgets.Label(line, RimSphereRuntime.RoomDescription.Truncate(line.width));
+            TooltipHandler.TipRegion(line, RimSphereRuntime.RoomDescription);
+        }
+        list.Label($"在线玩家（{RimSphereRuntime.Players.Count}）｜ 正在观看本基地：{Replica.ReplicaHostSampler.TotalActiveViewers} 人");
+        list.GapLine();
+        foreach (var p in RimSphereRuntime.Players)
+            CoopAccess.DrawPlayer(list.GetRect(27f), p);
+
+        list.Gap(6f);
+        if (RimSphereRuntime.IsConnected)
+        {
+            var comp = Current.Game?.GetComponent<RimSphereGameComponent>();
+            bool coopOpen = comp?.CoopOpen ?? false;
+            Rect actionRow = list.GetRect(26f);
+            Rect coopBtnRect = actionRow.LeftHalf().ContractedBy(2f, 0f);
+            if (Widgets.ButtonText(coopBtnRect, coopOpen ? "共管：已开放" : "共管：已关闭"))
+                RimSphereRuntime.ToggleLocalCoopOpen();
+            TooltipHandler.TipRegion(coopBtnRect, "若好友选择「加入他人殖民地（纯共管模式）」，请先点击此处切换为「共管：已开放」。");
+            if (Widgets.ButtonText(actionRow.RightHalf().ContractedBy(2f, 0f), "遇袭一键呼救"))
+                RimSphereRuntime.BroadcastRaidHelp();
+
+            if (Replica.ReplicaClientManager.HasActiveReplica)
+            {
+                list.Gap(4f);
+                Rect repRow = list.GetRect(26f);
+                float rw = (repRow.width - 8f) / 3f;
+                if (Widgets.ButtonText(new Rect(repRow.x, repRow.y, rw, 26f), "退出镜像"))
+                    Replica.ReplicaClientManager.CloseReplica(notifyServer: true);
+                if (Widgets.ButtonText(new Rect(repRow.x + rw + 4f, repRow.y, rw, 26f), "远程工作表"))
+                    Find.WindowStack.Add(new Dialog_RemoteWorkMatrix(Replica.ReplicaClientManager.ActiveSettlementKey));
+                if (Widgets.ButtonText(new Rect(repRow.x + (rw + 4f) * 2f, repRow.y, rw, 26f), RimSphereMod.Settings.ShowReplicaBanner ? "横条:开" : "横条:关"))
+                {
+                    RimSphereMod.Settings.ShowReplicaBanner = !RimSphereMod.Settings.ShowReplicaBanner;
+                    RimSphereMod.Settings.Write();
+                }
+            }
+
+            if (Combat.WarClientManager.ActiveBattle != null)
+            {
+                list.Gap(4f);
+                if (Widgets.ButtonText(list.GetRect(26f), "【交战中】边缘撤离部队并结算"))
+                    Combat.WarClientManager.RequestRetreatFromActiveBattle();
+            }
+        }
+
+        list.Gap(8f);
+        list.Label($"星球殖民地（{RimSphereRuntime.Settlements.Count}）");
+        list.GapLine();
+        foreach (var s in RimSphereRuntime.Settlements.Take(6))
+        {
+            bool isMine = string.Equals(s.OwnerPlayerId, RimSphereRuntime.LocalPlayerId, StringComparison.OrdinalIgnoreCase);
+            Rect row = list.GetRect(24f);
+            Widgets.Label(row.LeftPart(0.66f), $"• {s.SettlementName} ({s.OwnerName}) {s.ColonistCount}人{(s.UnderRaid ? " [遇袭]" : "")}");
+            if (isMine && Current.Game?.GetComponent<RimSphereGameComponent>()?.SettlementKey == s.SettlementKey)
+            {
+                if (Widgets.ButtonText(row.RightPart(0.32f), "改名")) ColonyName.OpenEditor();
+            }
+            else if (!isMine && RimSphereRuntime.IsConnected && RimSphereRuntime.Players.Any(p =>
+                p.Online && p.PlayerId == s.OwnerPlayerId && p.ActiveColonyKey == s.SettlementKey))
+            {
+                string btnLabel = s.CoopOpen ? "加入共管" : "申请观察";
+                if (Widgets.ButtonText(row.RightPart(0.32f), btnLabel))
+                {
+                    if (s.CoopOpen) RimSphereRuntime.RequestCoopJoin(s.SettlementKey);
+                    else Replica.ReplicaClientManager.SubscribeToColony(s.SettlementKey, requestControl: false);
+                }
+            }
+        }
+        _overviewHeight = list.CurHeight + 8f;
+        list.End();
+        Widgets.EndScrollView();
+
+        // Right: Chat & /admin console (dynamic line wrapping so long system messages never clip)
+        if (_chatVersion != ChatAlerts.HistoryVersion)
+        {
+            _chatVersion = ChatAlerts.HistoryVersion;
+            _chatInput = string.Empty;
+            _lastDisplayedChat = null;
+            _chatScroll = Vector2.zero;
+        }
+        Widgets.DrawMenuSection(right);
+        Rect rightInner = right.ContractedBy(8f);
+        Rect chatArea = new Rect(rightInner.x, rightInner.y, rightInner.width, rightInner.height - 38f);
+        float chatTextWidth = Math.Max(80f, chatArea.width - 18f);
+        var chatLines = new List<(string Text, float Height)>(RimSphereRuntime.ChatHistory.Count);
+        float totalChatH = 6f;
+        foreach (var entry in RimSphereRuntime.ChatHistory)
+        {
+            string body = entry.Channel == ChatChannel.System ? entry.Text.Replace('<', '＜').Replace('>', '＞') : entry.Text;
+            string line = $"[{entry.Channel}] {entry.SenderName}: {body}";
+            float h = Math.Max(22f, Text.CalcHeight(line, chatTextWidth) + 2f);
+            chatLines.Add((line, h));
+            totalChatH += h;
+        }
+        Rect chatView = new Rect(0f, 0f, chatTextWidth, Math.Max(chatArea.height, totalChatH));
+        // Compare the tail, not the count: the history stays at 200 entries once full.
+        var latest = RimSphereRuntime.ChatHistory.LastOrDefault();
+        if (!ReferenceEquals(_lastDisplayedChat, latest) || ChatAlerts.Unread != 0)
+        {
+            _chatScroll.y = chatView.height - chatArea.height;
+            _lastDisplayedChat = latest;
+        }
+        Widgets.BeginScrollView(chatArea, ref _chatScroll, chatView);
+        float cy = 0f;
+        foreach (var item in chatLines)
+        {
+            Widgets.Label(new Rect(0f, cy, chatView.width, item.Height), item.Text);
+            cy += item.Height;
+        }
+        Widgets.EndScrollView();
+        ChatAlerts.MarkRead();
+
+        Rect inputRow = new Rect(rightInner.x, rightInner.yMax - 32f, rightInner.width, 30f);
+        if (GUI.GetNameOfFocusedControl() == ChatField && Event.current.type == EventType.KeyDown &&
+            Event.current.keyCode is KeyCode.Return or KeyCode.KeypadEnter)
+            AcceptChat();
+        GUI.SetNextControlName(ChatField);
+        _chatInput = Widgets.TextField(inputRow.LeftPart(0.80f), _chatInput);
+        if (_refocusChat)
+        {
+            GUI.FocusControl(ChatField);
+            _refocusChat = false;
+        }
+        _chatFocused = GUI.GetNameOfFocusedControl() == ChatField;
+        if (Widgets.ButtonText(inputRow.RightPart(0.18f), "RimSphere_Send".Translate())) SubmitChat();
+    }
+
+    private void DrawSupportAndDiplomacyTab(Rect rect)
+    {
+        Widgets.DrawMenuSection(rect);
+        Rect inner = rect.ContractedBy(10f);
+        var away = Transfer.PawnTransferService.GetAwayPawns();
+        var guests = Transfer.PawnTransferService.GetHostedGuests();
+
+        Rect view = new Rect(0f, 0f, inner.width - 16f, Math.Max(inner.height, (RimSphereRuntime.Settlements.Count + away.Count + guests.Count + 8) * 32f));
+        Widgets.BeginScrollView(inner, ref _supportScroll, view);
+        float y = 0f;
+
+        Widgets.Label(new Rect(0f, y, view.width - 140f, 24f), "【跨殖民地外交、支援派兵、在线实时攻防与俘虏赎回】");
+        if (Widgets.ButtonText(new Rect(view.width - 135f, y, 130f, 24f), $"俘虏赎回 ({Combat.WarClientManager.OpenRansoms.Count})"))
+            Find.WindowStack.Add(new Dialog_PrisonerRansoms());
+        y += 28f;
+
+        foreach (var s in RimSphereRuntime.Settlements)
+        {
+            if (string.Equals(s.OwnerPlayerId, RimSphereRuntime.LocalPlayerId, StringComparison.OrdinalIgnoreCase)) continue;
+            var pair = RimSphereRuntime.GetDiplomacyPairWith(s.OwnerPlayerId);
+            DiplomacyRelation rel = pair?.Relation ?? DiplomacyRelation.Neutral;
+            string relTag = rel switch { DiplomacyRelation.Ally => "[盟友]", DiplomacyRelation.Hostile => "[交战]", _ => "[中立]" };
+
+            Rect row = new Rect(0f, y, view.width, 28f);
+            Widgets.Label(row.LeftPart(0.38f), $"{relTag} {s.SettlementName} ({s.OwnerName}) · {s.ColonistCount}人");
+
+            float bx = row.x + row.width * 0.40f;
+            if (Widgets.ButtonText(new Rect(bx, y, 92f, 26f), "派人支援"))
+                Find.WindowStack.Add(new Dialog_SendSupportPawns(s));
+            bx += 98f;
+
+            if (rel == DiplomacyRelation.Neutral)
+            {
+                bool incomingAlly = pair?.PendingAction == DiplomacyActionKind.ProposeAlliance && !string.Equals(pair.PendingProposerId, RimSphereRuntime.LocalPlayerId, StringComparison.OrdinalIgnoreCase);
+                if (Widgets.ButtonText(new Rect(bx, y, 88f, 26f), incomingAlly ? "接受结盟" : "提议结盟"))
+                    RimSphereRuntime.SendDiplomacyAction(s.OwnerPlayerId, incomingAlly ? DiplomacyActionKind.AcceptAlliance : DiplomacyActionKind.ProposeAlliance);
+                bx += 94f;
+                if (Widgets.ButtonText(new Rect(bx, y, 70f, 26f), "宣战"))
+                    RimSphereRuntime.SendDiplomacyAction(s.OwnerPlayerId, DiplomacyActionKind.DeclareWar);
+            }
+            else if (rel == DiplomacyRelation.Ally)
+            {
+                if (Widgets.ButtonText(new Rect(bx, y, 88f, 26f), "解除同盟"))
+                    RimSphereRuntime.SendDiplomacyAction(s.OwnerPlayerId, DiplomacyActionKind.BreakAlliance);
+            }
+            else if (rel == DiplomacyRelation.Hostile)
+            {
+                if (Widgets.ButtonText(new Rect(bx, y, 86f, 26f), "发起进攻"))
+                    Find.WindowStack.Add(new Dialog_WarAttack(s));
+                bx += 92f;
+                bool incomingPeace = pair?.PendingAction == DiplomacyActionKind.ProposePeace && !string.Equals(pair.PendingProposerId, RimSphereRuntime.LocalPlayerId, StringComparison.OrdinalIgnoreCase);
+                if (Widgets.ButtonText(new Rect(bx, y, 88f, 26f), incomingPeace ? "接受议和" : "提议议和"))
+                    RimSphereRuntime.SendDiplomacyAction(s.OwnerPlayerId, incomingPeace ? DiplomacyActionKind.AcceptPeace : DiplomacyActionKind.ProposePeace);
+            }
+
+            y += 32f;
+        }
+
+        y += 10f;
+        Widgets.Label(new Rect(0f, y, view.width, 24f), $"【我派出去的小人（{away.Count} 人）】");
+        y += 28f;
+        foreach (var group in away.GroupBy(a => a.TargetSettlementKey, StringComparer.OrdinalIgnoreCase))
+        {
+            string names = string.Join("、", group.Select(a => a.DisplayName));
+            string stlName = group.First().TargetColonyName;
+            Rect row = new Rect(0f, y, view.width, 28f);
+            Widgets.Label(row.LeftPart(0.48f), $"• 在「{stlName}」：{names}");
+            if (Widgets.ButtonText(new Rect(row.x + row.width * 0.50f, y, 96f, 26f), "进入实时画面"))
+                Replica.ReplicaClientManager.SubscribeToColony(group.Key, requestControl: true);
+            if (Widgets.ButtonText(new Rect(row.x + row.width * 0.66f, y, 88f, 26f), "正常召回"))
+                Transfer.PawnTransferService.RequestRecallAwayPawns(group.Key, emergencyOffline: false);
+            if (Widgets.ButtonText(new Rect(row.x + row.width * 0.81f, y, 108f, 26f), "离线紧急召回"))
+                Transfer.PawnTransferService.RequestRecallAwayPawns(group.Key, emergencyOffline: true);
+            y += 32f;
+        }
+
+        y += 10f;
+        Widgets.Label(new Rect(0f, y, view.width, 24f), $"【正在我家做客/增援的盟友小人（{guests.Count} 人）】");
+        y += 28f;
+        foreach (var group in guests.GroupBy(g => g.OwnerPlayerId, StringComparer.OrdinalIgnoreCase))
+        {
+            string ownerName = group.First().OwnerName;
+            Rect row = new Rect(0f, y, view.width, 28f);
+            Widgets.Label(row.LeftPart(0.70f), $"• 来自 {ownerName} 的 {group.Count()} 名小人");
+            if (Widgets.ButtonText(row.RightPart(0.26f), "全部打包送回"))
+                Transfer.PawnTransferService.SendGuestsBackToOwner(group.Key);
+            y += 32f;
+        }
+
+        Widgets.EndScrollView();
+    }
+
+    private void DrawExchangeTab(Rect rect)
+    {
+        Widgets.DrawMenuSection(rect);
+        Rect inner = rect.ContractedBy(10f);
+
+        Rect topBar = new Rect(inner.x, inner.y, inner.width, 32f);
+        Widgets.Label(topBar.LeftPart(0.68f), "全服异步交易所：买卖双方无需同时在线，使用通电轨道交易信标白银结算，货物与货款自动空投送达。");
+        if (Widgets.ButtonText(topBar.RightPart(0.28f), "挂单出售（信标范围）..."))
+            Find.WindowStack.Add(new Dialog_PostExchangeOffer());
+
+        Rect listRect = new Rect(inner.x, topBar.yMax + 8f, inner.width, inner.height - 42f);
+        var offers = RimSphereRuntime.ExchangeOffers;
+        if (offers.Count == 0)
+        {
+            Widgets.Label(listRect, "交易所当前暂无挂单。");
+            return;
+        }
+
+        Rect view = new Rect(0f, 0f, listRect.width - 16f, Math.Max(listRect.height, offers.Count * 32f));
+        Widgets.BeginScrollView(listRect, ref _exchangeScroll, view);
+        float y = 0f;
+        foreach (var offer in offers)
+        {
+            bool isMine = string.Equals(offer.SellerPlayerId, RimSphereRuntime.LocalPlayerId, StringComparison.OrdinalIgnoreCase);
+            Rect row = new Rect(0f, y, view.width, 28f);
+            Widgets.Label(row.LeftPart(0.72f), $"• [{offer.SellerName}] {offer.Summary} ｜ 售价：{offer.PriceSilver} 白银（市值约 {offer.MarketValue}）");
+            if (isMine)
+            {
+                if (Widgets.ButtonText(row.RightPart(0.24f), "撤回挂单"))
+                    RimSphereRuntime.Transport.Send(new ExchangeCancelPacket { OfferId = offer.OfferId });
+            }
+            else
+            {
+                if (Widgets.ButtonText(row.RightPart(0.24f), $"购买 ({offer.PriceSilver} 银)"))
+                    Transfer.PawnTransferService.BuyExchangeOffer(offer);
+            }
+            y += 32f;
+        }
+        Widgets.EndScrollView();
+    }
+
+    private void DrawMultiModTab(Rect rect)
+    {
+        Widgets.DrawMenuSection(rect);
+        Rect inner = rect.ContractedBy(10f);
+        var mods = MultiModScanner.CaptureActiveMods();
+        int coreCount = mods.Count(m => m.Category != ModCategory.ClientOptional);
+        int optCount = mods.Count(m => m.Category == ModCategory.ClientOptional);
+
+        Widgets.Label(new Rect(inner.x, inner.y, inner.width, 48f),
+            $"已启用 {mods.Count} 个模组，其中 {coreCount} 个需要和房主一致，另外 {optCount} 个可以各自选择。\n" +
+            "加入失败时，先和房主核对下方标为「核心内容」的模组及其加载顺序。");
+
+        Rect listRect = new Rect(inner.x, inner.y + 54f, inner.width, inner.height - 54f);
+        Rect view = new Rect(0f, 0f, listRect.width - 16f, Math.Max(listRect.height, mods.Count * 22f));
+        Widgets.BeginScrollView(listRect, ref _modScroll, view);
+        float y = 0f;
+        foreach (var m in mods)
+        {
+            string tag = m.Category switch
+            {
+                ModCategory.OfficialDlc => "[DLC]",
+                ModCategory.ClientOptional => "[可选]",
+                _ => "[核心内容]"
+            };
+            Widgets.Label(new Rect(0f, y, view.width, 22f), $"{m.LoadOrderIndex + 1:000}. {tag} {m.Name} ({m.PackageId})");
+            y += 22f;
+        }
+        Widgets.EndScrollView();
+    }
+
+    private void DrawNetworkTab(Rect rect)
+    {
+        Widgets.DrawMenuSection(rect);
+        Rect inner = rect.ContractedBy(14f);
+        var t = RimSphereRuntime.Transport.Telemetry;
+
+        var list = new Listing_Standard();
+        list.Begin(inner);
+        Text.Font = GameFont.Medium;
+        list.Label("星环共境 — 网络状况");
+        Text.Font = GameFont.Small;
+        list.GapLine();
+
+        list.Label($"本机服务端状态：{(RimSphereRuntime.LocalServerRunning ? $"运行中（监听 {RimSphereRuntime.LocalServerListenAddress}）" : "未运行")}");
+        if (RimSphereRuntime.LocalServerRunning && !RimSphereRuntime.IsConnected)
+        {
+            list.Label("连接状态：本机服务端已启动，正在自动连接本机...");
+            if (Widgets.ButtonText(list.GetRect(28f), "立即连接本机"))
+                RimSphereRuntime.Connect(RimSphereRuntime.GetHostLocalConnectAddress(), RimSphereMod.Settings.PlayerName, string.Empty, PlayMode.Independent);
+        }
+        else
+        {
+            list.Label($"连接状态：{(RimSphereRuntime.IsConnected ? "在线 (" + RimSphereRuntime.Transport.Endpoint + ")" : "未连接")}");
+        }
+
+        if (RimSphereRuntime.IsConnected && RimSphereRuntime.Players.Count <= 1)
+        {
+            GUI.color = new Color(0.8f, 0.92f, 1f);
+            list.Label("目前只有你在线。好友加入后，这里会显示联机产生的流量。");
+            GUI.color = Color.white;
+        }
+
+        list.Label($"往返延迟 {RimSphereRuntime.Transport.PingMs} ms　本次最高 {RimSphereRuntime.Transport.PeakPingMs} ms");
+        list.Label($"上传 {BandwidthTracker.FormatRate(t.SentBytesPerSec)}　累计发送 {BandwidthTracker.FormatMegabytes(t.TotalWireSent)}");
+        list.Label($"下载 {BandwidthTracker.FormatRate(t.RecvBytesPerSec)}　累计接收 {BandwidthTracker.FormatMegabytes(t.TotalWireReceived)}");
+        list.Label($"本机发送时合并 {BandwidthTracker.FormatCount(t.CoalescedReplicaFrames)} 次移动，跳过 {BandwidthTracker.FormatCount(t.DroppedStaleReplicaFrames)} 次过时更新");
+        if (Replica.ReplicaHostSampler.IsSamplingAny)
+        {
+            string mode = !RimSphereMod.Settings.EnableViewportCache ? "关闭" :
+                Replica.ReplicaHostSampler.HasCameraCoverage ? "开启" : "全图更新";
+            list.Label($"视野缓存　{mode}　已省去 {BandwidthTracker.FormatCount(Replica.ReplicaHostSampler.ReducedPositions)} 次远处位置更新");
+        }
+        if (Replica.ReplicaClientManager.HasActiveReplica)
+        {
+            var clock = Replica.ReplicaClientManager.Playback;
+            list.Label("本机视野缓存　" + Replica.ReplicaClientManager.ViewportStatus);
+            var inbox = Replica.ReplicaClientManager.Inbox;
+            string link = Replica.ReplicaClientManager.UsingPreview ? "快传中" :
+                RimSphereRuntime.Transport.MotionAvailable ? "快传就绪" : "使用主连接";
+            list.Label($"人物移动　{link}　最近更新间隔　房主 {clock.HostIntervalMs:0} ms　本机 {clock.LastIntervalMs:0} ms");
+            list.Label($"人物移动方式　沿路线 {BandwidthTracker.FormatCount(Replica.ReplicaClientManager.RouteCount)}　按坐标 {BandwidthTracker.FormatCount(Replica.ReplicaClientManager.CoordinateCount)}");
+            list.Label($"主连接处理前等待 {inbox.QueueMs} ms　快传最近间隔 {Replica.ReplicaClientManager.LastPreviewGap} ms");
+            list.Label($"快传收到 {BandwidthTracker.FormatCount(Replica.ReplicaClientManager.PreviewCount)} 次　本机合并 {BandwidthTracker.FormatCount(inbox.Coalesced)} 次移动　跳过 {BandwidthTracker.FormatCount(inbox.Retired)} 次过时画面");
+        }
+        list.Gap(12f);
+        list.Label("快传只用于人物位置，不可用时会自动使用主连接。流量只统计本次联机。");
+        list.End();
+    }
+
+    private void DrawLogsTab(Rect rect)
+    {
+        Widgets.DrawMenuSection(rect);
+        DrawLogsContent(rect.ContractedBy(10f), ref _logScroll);
+    }
+
+    public static void DrawLogsContent(Rect inner, ref Vector2 scroll)
+    {
+        var snapshot = RimSphereLog.GetSnapshot();
+        int errCount = snapshot.Count(e => e.Level == "ERR");
+
+        Rect topBar = new Rect(inner.x, inner.y, inner.width, 30f);
+        Text.Anchor = TextAnchor.MiddleLeft;
+        Widgets.Label(new Rect(topBar.x, topBar.y, topBar.width - 246f, topBar.height),
+            $"共 {snapshot.Count} 条记录（错误 {errCount} 条）｜ 包含客户端与内嵌服务端日志");
+        Text.Anchor = TextAnchor.UpperLeft;
+
+        if (Widgets.ButtonText(new Rect(topBar.xMax - 238f, topBar.y + 1f, 134f, 26f), "复制全部日志"))
+        {
+            GUIUtility.systemCopyBuffer = RimSphereLog.FormatAllForCopy();
+            Messages.Message("已复制全部运行日志到剪贴板，可直接粘贴发送！", MessageTypeDefOf.PositiveEvent, false);
+        }
+
+        if (Widgets.ButtonText(new Rect(topBar.xMax - 96f, topBar.y + 1f, 92f, 26f), "清空日志"))
+        {
+            RimSphereLog.Clear();
+            return;
+        }
+
+        Rect listRect = new Rect(inner.x, topBar.yMax + 8f, inner.width, Math.Max(40f, inner.height - 38f));
+        Widgets.DrawBoxSolid(listRect, new Color(0.05f, 0.06f, 0.08f, 0.90f));
+        Rect padRect = listRect.ContractedBy(4f);
+        float textWidth = Math.Max(100f, padRect.width - 18f);
+
+        GameFont prevFont = Text.Font;
+        Color prevColor = GUI.color;
+        try
+        {
+            Text.Font = GameFont.Tiny;
+            if (snapshot.Count == 0)
+            {
+                Widgets.Label(padRect, "暂无日志记录。");
+                return;
+            }
+
+            var lines = new List<(string Text, float Height, Color Color)>(snapshot.Count);
+            float totalH = 6f;
+            foreach (var e in snapshot)
+            {
+                string line = $"[{e.Timestamp}] [{e.Level}] [{e.Source}] {e.Message}";
+                float h = Math.Max(18f, Text.CalcHeight(line, textWidth) + 2f);
+                Color color = e.Level == "ERR" ? new Color(1f, 0.55f, 0.52f)
+                            : e.Level == "WARN" ? new Color(1f, 0.85f, 0.45f)
+                            : e.Source == "SERVER" ? new Color(0.68f, 0.95f, 0.74f)
+                            : new Color(0.90f, 0.94f, 0.98f);
+                lines.Add((line, h, color));
+                totalH += h;
+            }
+
+            Rect view = new Rect(0f, 0f, textWidth, Math.Max(padRect.height, totalH));
+            Widgets.BeginScrollView(padRect, ref scroll, view);
+            float y = 0f;
+            foreach (var item in lines)
+            {
+                GUI.color = item.Color;
+                Widgets.Label(new Rect(0f, y, view.width, item.Height), item.Text);
+                y += item.Height;
+            }
+            Widgets.EndScrollView();
+        }
+        finally
+        {
+            Text.Font = prevFont;
+            GUI.color = prevColor;
+        }
+    }
+}

@@ -1,0 +1,499 @@
+namespace RimSphere.Protocol;
+
+[Flags]
+public enum ColonyPermissionFlags : byte
+{
+    None = 0,
+    View = 1 << 0,
+    ControlOwnGuests = 1 << 1,
+    ControlHostPawns = 1 << 2,
+    BuildAndPlan = 1 << 3,
+    ManageLogistics = 1 << 4,
+    SpeedHint = 1 << 5,
+    DeveloperTools = 1 << 6,
+
+    DefaultCoopMember = View | ControlOwnGuests | ControlHostPawns | BuildAndPlan | ManageLogistics | SpeedHint,
+    DefaultAllyVisitor = View | ControlOwnGuests
+}
+
+public enum RemoteCommandKind : byte
+{
+    DraftToggle = 1,
+    FireAtWillToggle = 2,
+    GotoCell = 3,
+    FloatMenuQuery = 4,
+    FloatMenuInvoke = 5,
+    DesignateBuild = 6,
+    DesignateOrder = 7,
+    ToggleForbid = 8,
+    SetWorkPriority = 9,
+    QueryGizmos = 10,
+    TriggerGizmo = 11,
+    SetResearchProject = 12,
+    RefreshColonyPanels = 13,
+    EditZone = 14,
+    EditBill = 15,
+    EditPawn = 16,
+    EditBed = 17,
+    EditGrower = 18,
+    EditTurret = 19,
+    QueryComponents = 20,
+    EditComponent = 21
+}
+
+public sealed class RemoteMenuOptionDto
+{
+    public string Label { get; set; } = string.Empty;
+    public bool Disabled { get; set; }
+    public int TargetId { get; set; }
+    // Display metadata lives in the optional reply tail, never in the base option.
+    public int IconThingId { get; set; }
+    public string IconDef { get; set; } = string.Empty;
+    public string IconPath { get; set; } = string.Empty;
+    public int IconColor { get; set; } = -1;
+    public int Priority { get; set; }
+    public int Order { get; set; }
+    public bool IsGoto { get; set; }
+
+    public void Write(BinaryPackWriter w)
+    {
+        w.WriteString(Label);
+        w.WriteBool(Disabled);
+        w.WriteVarInt32(TargetId);
+    }
+
+    public static RemoteMenuOptionDto Read(ref BinaryPackReader r) => new()
+    {
+        Label = r.ReadString(),
+        Disabled = r.ReadBool(),
+        TargetId = r.ReadVarInt32()
+    };
+}
+
+// The original optional boolean remains 0/1. Only RoomInfo-capable hosts
+// receive the additional modes for mixed and coordinates-only viewers.
+public enum ReplicaPositionMode : byte
+{
+    Coordinates = 0,
+    AdaptiveRoutes = 1,
+    FullRateWithRoutes = 2,
+    ViewportCoordinates = 3
+}
+
+public sealed class ReplicaStreamStatePacket : IPacket
+{
+    public PacketType Type => PacketType.ReplicaStreamState;
+    public PacketChannel Channel => PacketChannel.Replica;
+
+    public string SettlementKey { get; set; } = string.Empty;
+    public int ViewerCount { get; set; }
+    public bool ShouldStream { get; set; }
+    public bool RequestSnapshot { get; set; }
+    public string TargetViewerId { get; set; } = string.Empty;
+    public bool IsHostileFoggedViewer { get; set; }
+    public ReplicaPositionMode PositionMode { get; set; }
+    public bool AllowRouteCadence
+    {
+        get => PositionMode == ReplicaPositionMode.AdaptiveRoutes;
+        set => PositionMode = value ? ReplicaPositionMode.AdaptiveRoutes : ReplicaPositionMode.Coordinates;
+    }
+
+    public void Write(BinaryPackWriter w)
+    {
+        w.WriteString(SettlementKey);
+        w.WriteVarInt32(ViewerCount);
+        w.WriteBool(ShouldStream);
+        w.WriteBool(RequestSnapshot);
+        w.WriteString(TargetViewerId);
+        w.WriteBool(IsHostileFoggedViewer);
+        if (PositionMode != ReplicaPositionMode.Coordinates) w.WriteByte((byte)PositionMode);
+    }
+
+    public static ReplicaStreamStatePacket Read(ref BinaryPackReader r) => new()
+    {
+        SettlementKey = r.ReadString(),
+        ViewerCount = r.ReadVarInt32(),
+        ShouldStream = r.ReadBool(),
+        RequestSnapshot = r.ReadBool(),
+        TargetViewerId = r.ReadString(),
+        IsHostileFoggedViewer = r.ReadBool(),
+        PositionMode = r.Remaining == 1 ? r.ReadByte() switch
+        {
+            1 => ReplicaPositionMode.AdaptiveRoutes,
+            2 => ReplicaPositionMode.FullRateWithRoutes,
+            3 => ReplicaPositionMode.ViewportCoordinates,
+            _ => ReplicaPositionMode.Coordinates
+        } : ReplicaPositionMode.Coordinates
+    };
+}
+
+public sealed class ReplicaSnapshotChunkPacket : IPacket
+{
+    public PacketType Type => PacketType.ReplicaSnapshotChunk;
+    public PacketChannel Channel => PacketChannel.Replica;
+
+    public string SettlementKey { get; set; } = string.Empty;
+    public string TargetViewerId { get; set; } = string.Empty;
+    public uint SnapshotId { get; set; }
+    public ushort ChunkIndex { get; set; }
+    public ushort TotalChunks { get; set; }
+    public byte[] ChunkBytes { get; set; } = Array.Empty<byte>();
+    public bool IsHostileFoggedViewer { get; set; }
+    // Older relays re-encode the chunk and strip this optional capability.
+    public bool SupportsViewport { get; set; }
+
+    public void Write(BinaryPackWriter w)
+    {
+        w.WriteString(SettlementKey);
+        w.WriteString(TargetViewerId);
+        w.WriteVarUInt32(SnapshotId);
+        w.WriteUInt16(ChunkIndex);
+        w.WriteUInt16(TotalChunks);
+        w.WriteBytes(ChunkBytes);
+        w.WriteBool(IsHostileFoggedViewer);
+        if (SupportsViewport) w.WriteByte(1);
+    }
+
+    public static ReplicaSnapshotChunkPacket Read(ref BinaryPackReader r) => new()
+    {
+        SettlementKey = r.ReadString(),
+        TargetViewerId = r.ReadString(),
+        SnapshotId = r.ReadVarUInt32(),
+        ChunkIndex = r.ReadUInt16(),
+        TotalChunks = r.ReadUInt16(),
+        ChunkBytes = r.ReadBytes(),
+        IsHostileFoggedViewer = r.ReadBool(),
+        SupportsViewport = r.Remaining == 1 && r.ReadByte() == 1
+    };
+}
+
+/// <summary>Inclusive map cells. An inactive view requests normal map-wide cadence.</summary>
+public sealed class ReplicaViewportPacket : IPacket
+{
+    public PacketType Type => PacketType.ReplicaViewport;
+    public PacketChannel Channel => PacketChannel.Replica;
+    public string SettlementKey { get; set; } = string.Empty;
+    public string ViewerId { get; set; } = string.Empty;
+    public uint SnapshotId { get; set; }
+    public bool Active { get; set; }
+    public ushort MinX { get; set; }
+    public ushort MinZ { get; set; }
+    public ushort MaxX { get; set; }
+    public ushort MaxZ { get; set; }
+
+    public void Write(BinaryPackWriter w)
+    {
+        w.WriteString(SettlementKey);
+        w.WriteString(ViewerId);
+        w.WriteVarUInt32(SnapshotId);
+        w.WriteBool(Active);
+        if (!Active) return;
+        w.WriteUInt16(MinX);
+        w.WriteUInt16(MinZ);
+        w.WriteUInt16(MaxX);
+        w.WriteUInt16(MaxZ);
+    }
+
+    public static ReplicaViewportPacket Read(ref BinaryPackReader r)
+    {
+        var view = new ReplicaViewportPacket
+        {
+            SettlementKey = r.ReadString(), ViewerId = r.ReadString(),
+            SnapshotId = r.ReadVarUInt32(), Active = r.ReadBool()
+        };
+        if (view.Active)
+        {
+            view.MinX = r.ReadUInt16();
+            view.MinZ = r.ReadUInt16();
+            view.MaxX = r.ReadUInt16();
+            view.MaxZ = r.ReadUInt16();
+        }
+        if (r.Remaining != 0) throw new InvalidDataException("Invalid viewport payload.");
+        return view;
+    }
+}
+
+public sealed class CoopJoinRequestPacket : IPacket
+{
+    public PacketType Type => PacketType.CoopJoinRequest;
+    public PacketChannel Channel => PacketChannel.Control;
+
+    public string TargetSettlementKey { get; set; } = string.Empty;
+    public string RequesterPlayerId { get; set; } = string.Empty;
+    public string RequesterName { get; set; } = string.Empty;
+    public string Message { get; set; } = string.Empty;
+    // v6.3 requires an exact one-byte Hello extension. Negotiate the optional
+    // mixed layout here, where earlier servers ignore trailing fields.
+    public bool SupportsCompactRoutes { get; set; }
+
+    public void Write(BinaryPackWriter w)
+    {
+        w.WriteString(TargetSettlementKey);
+        w.WriteString(RequesterPlayerId);
+        w.WriteString(RequesterName);
+        w.WriteString(Message);
+        if (SupportsCompactRoutes) w.WriteByte(1);
+    }
+
+    public static CoopJoinRequestPacket Read(ref BinaryPackReader r) => new()
+    {
+        TargetSettlementKey = r.ReadString(),
+        RequesterPlayerId = r.ReadString(),
+        RequesterName = r.ReadString(),
+        Message = r.ReadString(),
+        SupportsCompactRoutes = r.Remaining == 1 && r.ReadByte() == 1
+    };
+}
+
+public sealed class CoopJoinDecisionPacket : IPacket
+{
+    public PacketType Type => PacketType.CoopJoinDecision;
+    public PacketChannel Channel => PacketChannel.Control;
+
+    public string TargetSettlementKey { get; set; } = string.Empty;
+    public string RequesterPlayerId { get; set; } = string.Empty;
+    public bool Approved { get; set; }
+    public ColonyPermissionFlags GrantedPermissions { get; set; }
+    public string Reason { get; set; } = string.Empty;
+    // A dedicated server's defaults can differ from the save the owner actually loaded.
+    public WorldParamsDto? HostWorld { get; set; }
+
+    public void Write(BinaryPackWriter w)
+    {
+        w.WriteString(TargetSettlementKey);
+        w.WriteString(RequesterPlayerId);
+        w.WriteBool(Approved);
+        w.WriteByte((byte)GrantedPermissions);
+        w.WriteString(Reason);
+        if (Approved) HostWorld?.Write(w);
+    }
+
+    public static CoopJoinDecisionPacket Read(ref BinaryPackReader r) => new()
+    {
+        TargetSettlementKey = r.ReadString(),
+        RequesterPlayerId = r.ReadString(),
+        Approved = r.ReadBool(),
+        GrantedPermissions = (ColonyPermissionFlags)r.ReadByte(),
+        Reason = r.ReadString(),
+        HostWorld = r.Remaining > 0 ? WorldParamsDto.Read(ref r) : null
+    };
+}
+
+public sealed class PermissionUpdatePacket : IPacket
+{
+    public PacketType Type => PacketType.PermissionUpdate;
+    public PacketChannel Channel => PacketChannel.Control;
+
+    public string SettlementKey { get; set; } = string.Empty;
+    public string TargetPlayerId { get; set; } = string.Empty; // A specific, currently approved member.
+    public ColonyPermissionFlags Permissions { get; set; }
+    public List<int> LockedHostPawnIds { get; set; } = new();
+
+    public void Write(BinaryPackWriter w)
+    {
+        w.WriteString(SettlementKey);
+        w.WriteString(TargetPlayerId);
+        w.WriteByte((byte)Permissions);
+        w.WriteList(LockedHostPawnIds, static (bw, id) => bw.WriteVarInt32(id));
+    }
+
+    public static PermissionUpdatePacket Read(ref BinaryPackReader r)
+    {
+        var p = new PermissionUpdatePacket
+        {
+            SettlementKey = r.ReadString(),
+            TargetPlayerId = r.ReadString(),
+            Permissions = (ColonyPermissionFlags)r.ReadByte()
+        };
+        int count = r.ReadListCount();
+        p.LockedHostPawnIds = new List<int>(count);
+        for (int i = 0; i < count; i++) p.LockedHostPawnIds.Add(r.ReadVarInt32());
+        return p;
+    }
+}
+
+public sealed class RemoteCommandPacket : IPacket
+{
+    public PacketType Type => PacketType.RemoteCommand;
+    public PacketChannel Channel => PacketChannel.Control;
+
+    public string RequestId { get; set; } = string.Empty;
+    public string SettlementKey { get; set; } = string.Empty;
+    public string SenderPlayerId { get; set; } = string.Empty;
+    public string SenderName { get; set; } = string.Empty;
+    public RemoteCommandKind Kind { get; set; }
+    // Always replaced at the relay. Guest ownership alone cannot unlock host pawns.
+    public bool MayControlHostPawns { get; set; }
+    public List<int> PawnIds { get; set; } = new();
+    public float ClickX { get; set; }
+    public float ClickZ { get; set; }
+    public List<int> ClickedThingIds { get; set; } = new();
+    public bool BoolFlag { get; set; }
+    public string DefName { get; set; } = string.Empty;
+    public string StuffDefName { get; set; } = string.Empty;
+    public byte Rotation { get; set; }
+    public List<int> PackedCells { get; set; } = new();
+    public string Label { get; set; } = string.Empty;
+    public int IntValue { get; set; }
+    public ReplicaZoneEdit? ZoneEdit { get; set; }
+    public ReplicaBillEdit? BillEdit { get; set; }
+    public ReplicaPawnEdit? PawnEdit { get; set; }
+
+    public static int PackCell(int x, int z) => (x & 0xFFFF) | ((z & 0xFFFF) << 16);
+    public static void UnpackCell(int packed, out int x, out int z)
+    {
+        x = packed & 0xFFFF;
+        z = (packed >> 16) & 0xFFFF;
+    }
+
+    public void Write(BinaryPackWriter w)
+    {
+        w.WriteString(RequestId);
+        w.WriteString(SettlementKey);
+        w.WriteString(SenderPlayerId);
+        w.WriteString(SenderName);
+        w.WriteByte((byte)Kind);
+        w.WriteBool(MayControlHostPawns);
+        w.WriteList(PawnIds, static (bw, id) => bw.WriteVarInt32(id));
+        w.WriteCoord16(ClickX);
+        w.WriteCoord16(ClickZ);
+        w.WriteList(ClickedThingIds, static (bw, id) => bw.WriteVarInt32(id));
+        w.WriteBool(BoolFlag);
+        w.WriteString(DefName);
+        w.WriteString(StuffDefName);
+        w.WriteByte(Rotation);
+        w.WriteList(PackedCells, static (bw, c) => bw.WriteInt32(c));
+        w.WriteString(Label);
+        w.WriteVarInt32(IntValue);
+        if (Kind == RemoteCommandKind.EditZone) ReplicaZoneEdit.Write(w, ZoneEdit);
+        if (Kind == RemoteCommandKind.EditBill) ReplicaBillEdit.Write(w, BillEdit);
+        if (Kind == RemoteCommandKind.EditPawn) ReplicaPawnEdit.Write(w, PawnEdit);
+    }
+
+    public static RemoteCommandPacket Read(ref BinaryPackReader r)
+    {
+        var p = new RemoteCommandPacket
+        {
+            RequestId = r.ReadString(),
+            SettlementKey = r.ReadString(),
+            SenderPlayerId = r.ReadString(),
+            SenderName = r.ReadString(),
+            Kind = (RemoteCommandKind)r.ReadByte(),
+            MayControlHostPawns = r.ReadBool()
+        };
+
+        int pCount = r.ReadListCount();
+        p.PawnIds = new List<int>(pCount);
+        for (int i = 0; i < pCount; i++) p.PawnIds.Add(r.ReadVarInt32());
+
+        p.ClickX = r.ReadCoord16();
+        p.ClickZ = r.ReadCoord16();
+
+        int cCount = r.ReadListCount();
+        p.ClickedThingIds = new List<int>(cCount);
+        for (int i = 0; i < cCount; i++) p.ClickedThingIds.Add(r.ReadVarInt32());
+
+        p.BoolFlag = r.ReadBool();
+        p.DefName = r.ReadString();
+        p.StuffDefName = r.ReadString();
+        p.Rotation = r.ReadByte();
+
+        int cellCount = r.ReadListCount();
+        p.PackedCells = new List<int>(cellCount);
+        for (int i = 0; i < cellCount; i++) p.PackedCells.Add(r.ReadInt32());
+
+        p.Label = r.ReadString();
+        p.IntValue = r.ReadVarInt32();
+        if (p.Kind == RemoteCommandKind.EditZone) p.ZoneEdit = ReplicaZoneEdit.Read(ref r);
+        if (p.Kind == RemoteCommandKind.EditBill) p.BillEdit = ReplicaBillEdit.Read(ref r);
+        if (p.Kind == RemoteCommandKind.EditPawn) p.PawnEdit = ReplicaPawnEdit.Read(ref r);
+        return p;
+    }
+}
+
+public sealed class RemoteReplyPacket : IPacket
+{
+    public PacketType Type => PacketType.RemoteReply;
+    public PacketChannel Channel => PacketChannel.Control;
+
+    public string RequestId { get; set; } = string.Empty;
+    public string SettlementKey { get; set; } = string.Empty;
+    public string TargetPlayerId { get; set; } = string.Empty;
+    public bool Success { get; set; }
+    public string Message { get; set; } = string.Empty;
+    public string FloatMenuTitle { get; set; } = string.Empty;
+    public string ComponentText { get; set; } = string.Empty;
+    public List<RemoteMenuOptionDto> MenuOptions { get; set; } = new();
+    public List<RemoteGizmoDescriptor> Gizmos { get; set; } = new();
+    public List<int> PackedGotoCells { get; set; } = new();
+    private const byte Details = 0x75;
+
+    public void Write(BinaryPackWriter w)
+    {
+        w.WriteString(RequestId);
+        w.WriteString(SettlementKey);
+        w.WriteString(TargetPlayerId);
+        w.WriteBool(Success);
+        w.WriteString(Message);
+        w.WriteString(FloatMenuTitle);
+        w.WriteString(ComponentText);
+        w.WriteList(MenuOptions, static (bw, o) => o.Write(bw));
+        w.WriteList(Gizmos, static (bw, g) => g.Write(bw));
+        if (PackedGotoCells.Count == 0 && MenuOptions.Count == 0) return;
+        if (PackedGotoCells.Count > 200) throw new InvalidDataException("Too many movement destinations.");
+        w.WriteByte(Details);
+        w.WriteList(PackedGotoCells, static (bw, cell) => bw.WriteInt32(cell));
+        foreach (var opt in MenuOptions)
+        {
+            w.WriteVarInt32(opt.IconThingId);
+            w.WriteString(opt.IconDef);
+            w.WriteString(opt.IconPath);
+            w.WriteInt32(opt.IconColor);
+            w.WriteVarInt32(opt.Priority);
+            w.WriteVarInt32(opt.Order);
+            w.WriteBool(opt.IsGoto);
+        }
+    }
+
+    public static RemoteReplyPacket Read(ref BinaryPackReader r)
+    {
+        var p = new RemoteReplyPacket
+        {
+            RequestId = r.ReadString(),
+            SettlementKey = r.ReadString(),
+            TargetPlayerId = r.ReadString(),
+            Success = r.ReadBool(),
+            Message = r.ReadString(),
+            FloatMenuTitle = r.ReadString(),
+            ComponentText = r.ReadString()
+        };
+
+        int mCount = r.ReadListCount();
+        p.MenuOptions = new List<RemoteMenuOptionDto>(mCount);
+        for (int i = 0; i < mCount; i++) p.MenuOptions.Add(RemoteMenuOptionDto.Read(ref r));
+
+        int gCount = r.ReadListCount();
+        p.Gizmos = new List<RemoteGizmoDescriptor>(gCount);
+        for (int i = 0; i < gCount; i++) p.Gizmos.Add(RemoteGizmoDescriptor.Read(ref r));
+        if (r.Remaining != 0 && r.ReadByte() == Details)
+        {
+            int cells = r.ReadListCount();
+            if (cells > 200) throw new InvalidDataException("Too many movement destinations.");
+            for (int i = 0; i < cells; i++) p.PackedGotoCells.Add(r.ReadInt32());
+            foreach (var opt in p.MenuOptions)
+            {
+                opt.IconThingId = r.ReadVarInt32();
+                opt.IconDef = r.ReadString();
+                opt.IconPath = r.ReadString();
+                if (opt.IconDef.Length > 512 || opt.IconPath.Length > 512)
+                    throw new InvalidDataException("Invalid menu icon identifier.");
+                opt.IconColor = r.ReadInt32();
+                opt.Priority = r.ReadVarInt32();
+                opt.Order = r.ReadVarInt32();
+                opt.IsGoto = r.ReadBool();
+            }
+        }
+
+        return p;
+    }
+}

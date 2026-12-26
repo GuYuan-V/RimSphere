@@ -1,0 +1,21 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <TargetFramework>net10.0</TargetFramework>
+    <IsPackable>false</IsPackable>
+    <IsTestProject>true</IsTestProject>
+  </PropertyGroup>
+  <ItemGroup>
+    <Compile Include="..\RimSphere.Client.Core\UI\ChatInbox.cs" Link="UI\ChatInbox.cs" />
+    <Compile Include="..\RimSphere.Client.Core\UI\LocalTestRoom.cs" Link="UI\LocalTestRoom.cs" />
+    <Compile Include="..\RimSphere.Client.Core\Control\RemoteGotoInput.cs" Link="Control\RemoteGotoInput.cs" />
+    <ProjectReference Include="..\RimSphere.Protocol\RimSphere.Protocol.csproj" />
+    <ProjectReference Include="..\RimSphere.Transport\RimSphere.Transport.csproj" />
+    <ProjectReference Include="..\RimSphere.Server\RimSphere.Server.csproj" />
+    <ProjectReference Include="..\RimSphere.Compat.Api\RimSphere.Compat.Api.csproj" />
+  </ItemGroup>
+  <ItemGroup>
+    <PackageReference Include="Microsoft.NET.Test.Sdk" Version="17.13.0" />
+    <PackageReference Include="xunit" Version="2.9.3" />
+    <PackageReference Include="xunit.runner.visualstudio" Version="3.0.2" />
+  </ItemGroup>
+</Project>

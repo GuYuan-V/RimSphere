@@ -1,0 +1,42 @@
+using HarmonyLib;
+using RimSphere.Protocol;
+using Verse;
+
+namespace RimSphere.Client.Replica;
+
+internal static class ReplicaFogSync
+{
+    // Unfog() also visits every multi-cell object, invokes gameplay callbacks
+    // and can reveal adjacent cells. Only update the host-specified cell.
+    private static readonly Action<FogGrid, IntVec3> Reveal = AccessTools.MethodDelegate<Action<FogGrid, IntVec3>>(
+        AccessTools.Method(typeof(FogGrid), "UnfogWorker"));
+
+    public static byte[] Capture(Map map)
+    {
+        int count = map.cellIndices.NumGridCells;
+        if (count <= 0 || count > ReplicaColonyStatus.MaxFogBytes * 8) return Array.Empty<byte>();
+        var mask = new byte[(count + 7) / 8];
+        for (int i = 0; i < count; i++)
+            if (map.fogGrid.IsFogged(i)) mask[i >> 3] |= (byte)(1 << (i & 7));
+        return mask;
+    }
+
+    public static void Apply(Map map, byte[] mask)
+    {
+        if (map.Disposed || !ReplicaClientManager.IsReplicaMap(map) || map != ReplicaClientManager.ActiveMap) return;
+        int count = map.cellIndices.NumGridCells;
+        if (mask.Length != (count + 7) / 8) return;
+        try
+        {
+            for (int i = 0; i < count; i++)
+            {
+                bool fogged = (mask[i >> 3] & (1 << (i & 7))) != 0;
+                if (map.fogGrid.IsFogged(i) == fogged) continue;
+                var cell = map.cellIndices.IndexToCell(i);
+                if (fogged) map.fogGrid.Refog(CellRect.SingleCell(cell));
+                else Reveal(map.fogGrid, cell);
+            }
+        }
+        catch (Exception ex) { Log.WarningOnce($"[RimSphere] 探索范围同步失败：{ex}", 507728); }
+    }
+}

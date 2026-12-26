@@ -1,0 +1,17 @@
+{
+  "ServerName": "星环共境",
+  "ServerDescription": "",
+  "BindAddress": "127.0.0.1",
+  "Port": 25670,
+  "MaxPlayers": 16,
+  "Password": "",
+  "EnableLanDiscovery": false,
+  "LanDiscoveryPort": 25671,
+  "EnableMotionPreview": true,
+  "BlockDevMode": false,
+  "RequiredGameVersionPrefix": "1.7",
+  "DatabasePath": "server_data/rimsphere.db",
+  "AdminPlayerIds": [],
+  "EnforceModPolicy": true,
+  "RequiredMods": []
+}

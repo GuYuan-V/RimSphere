@@ -1,0 +1,10 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <TargetFramework>net10.0</TargetFramework>
+    <AssemblyName>RimSphere.Transport</AssemblyName>
+    <RootNamespace>RimSphere.Transport</RootNamespace>
+  </PropertyGroup>
+  <ItemGroup>
+    <ProjectReference Include="..\RimSphere.Protocol\RimSphere.Protocol.csproj" />
+  </ItemGroup>
+</Project>

@@ -1,0 +1,7 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <TargetFramework>net10.0</TargetFramework>
+    <AssemblyName>RimSphere.Protocol</AssemblyName>
+    <RootNamespace>RimSphere.Protocol</RootNamespace>
+  </PropertyGroup>
+</Project>

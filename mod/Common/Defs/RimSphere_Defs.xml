@@ -1,0 +1,118 @@
+<?xml version="1.0" encoding="utf-8"?>
+<Defs>
+
+  <!-- 底部主菜单页签：星环共境（紧凑方形图标按钮） -->
+  <MainButtonDef>
+    <defName>RimSphere_MainButton</defName>
+    <label>星环共境</label>
+    <description>星环共境 (RimSphere)：开启/关闭服务端、查看在线玩家、共享星球殖民地、共管与支援外交。</description>
+    <tabWindowClass>RimSphere.Client.UI.RimSphereMainTabWindow</tabWindowClass>
+    <order>96</order>
+    <iconPath>UI/Buttons/RimSphereIcon</iconPath>
+    <minimized>true</minimized>
+    <validWithoutMap>true</validWithoutMap>
+    <canBeTutorDenied>false</canBeTutorDenied>
+  </MainButtonDef>
+
+  <!-- 世界地图上的其他玩家殖民地 -->
+  <WorldObjectDef ParentName="StaticWorldObjectBase">
+    <defName>RimSphere_RemoteSettlement</defName>
+    <label>玩家殖民地</label>
+    <description>共享星球上另一位玩家的殖民地。殖民地仿真独立运行在其本机，支持跨殖民地运营、支援与在线攻防。</description>
+    <worldObjectClass>RimSphere.Client.World.RemoteSettlement</worldObjectClass>
+    <texture>World/WorldObjects/DefaultSettlement</texture>
+    <expandingIcon>true</expandingIcon>
+    <expandingIconPriority>12</expandingIconPriority>
+    <fullyExpandedInSpace>true</fullyExpandedInSpace>
+    <canHaveMap>false</canHaveMap>
+  </WorldObjectDef>
+
+  <!-- 实时冻结镜像地图的不可存档父节点 -->
+  <WorldObjectDef ParentName="StaticWorldObjectBase">
+    <defName>RimSphere_LiveReplicaParent</defName>
+    <label>实时镜像地图</label>
+    <description>用于实时观看与共管其他玩家殖民地的冻结镜像地图（不写入本地存档）。</description>
+    <worldObjectClass>RimSphere.Client.Replica.LiveReplicaMapParent</worldObjectClass>
+    <texture>World/WorldObjects/DefaultSettlement</texture>
+    <saved>false</saved>
+    <selectable>true</selectable>
+    <expandingIcon>true</expandingIcon>
+    <expandingIconPriority>13</expandingIconPriority>
+    <fullyExpandedInSpace>true</fullyExpandedInSpace>
+    <canHaveMap>true</canHaveMap>
+  </WorldObjectDef>
+
+  <GenStepDef>
+    <defName>RimSphere_ReplicaGenStep</defName>
+    <order>100000</order>
+    <genStep Class="RimSphere.Client.Replica.GenStep_ReplicaBlank" />
+  </GenStepDef>
+
+  <MapGeneratorDef>
+    <defName>RimSphere_LiveReplicaMap</defName>
+    <genSteps>
+      <li>RimSphere_ReplicaGenStep</li>
+    </genSteps>
+  </MapGeneratorDef>
+
+  <!-- Optional types are names only. Their assemblies need not be installed. -->
+  <RimSphere.Client.Compat.ComponentSyncDef>
+    <defName>RimSphere_RimWorld_CompPowerBattery</defName>
+    <component>RimWorld.CompPowerBattery</component>
+    <fields><li>storedEnergy</li></fields>
+  </RimSphere.Client.Compat.ComponentSyncDef>
+  <RimSphere.Client.Compat.ComponentSyncDef>
+    <defName>RimSphere_RimWorld_CompRefuelable</defName>
+    <component>RimWorld.CompRefuelable</component>
+    <fields><li>fuel</li><li>configuredTargetFuelLevel</li><li>allowAutoRefuel</li></fields>
+  </RimSphere.Client.Compat.ComponentSyncDef>
+  <RimSphere.Client.Compat.ComponentSyncDef>
+    <defName>RimSphere_RimWorld_CompBreakdownable</defName>
+    <component>RimWorld.CompBreakdownable</component>
+    <fields><li>brokenDownInt</li></fields>
+  </RimSphere.Client.Compat.ComponentSyncDef>
+  <RimSphere.Client.Compat.ComponentSyncDef>
+    <defName>RimSphere_RimWorld_CompRottable</defName>
+    <component>RimWorld.CompRottable</component>
+    <fields><li>rotProgressInt</li></fields>
+  </RimSphere.Client.Compat.ComponentSyncDef>
+  <RimSphere.Client.Compat.ComponentSyncDef>
+    <defName>RimSphere_RimWorld_CompHatcher</defName>
+    <component>RimWorld.CompHatcher</component>
+    <fields><li>gestateProgress</li></fields>
+  </RimSphere.Client.Compat.ComponentSyncDef>
+  <RimSphere.Client.Compat.ComponentSyncDef>
+    <defName>RimSphere_PipeSystem_CompResourceStorage</defName>
+    <component>PipeSystem.CompResourceStorage</component>
+    <fields><li>amountStored</li><li>markedForExtract</li><li>markedForTransfer</li><li>markedForRefill</li><li>extractResourceAmount</li><li>ticksWithoutPower</li></fields>
+    <switches>
+      <li><button>extractGizmo</button><state>markedForExtract</state></li>
+      <li><button>transferGizmo</button><state>markedForTransfer</state></li>
+    </switches>
+  </RimSphere.Client.Compat.ComponentSyncDef>
+  <RimSphere.Client.Compat.ComponentSyncDef>
+    <defName>RimSphere_PipeSystem_CompResourceProcessor</defName>
+    <component>PipeSystem.CompResourceProcessor</component>
+    <fields><li>storage</li><li>nextProcessTick</li><li>enoughResource</li><li>cantProcess</li><li>toDistributePercent</li><li>isDistributing</li></fields>
+  </RimSphere.Client.Compat.ComponentSyncDef>
+  <RimSphere.Client.Compat.ComponentSyncDef>
+    <defName>RimSphere_VEF_Weapons_CompLaserCapacitor</defName>
+    <component>VEF.Weapons.CompLaserCapacitor</component>
+    <fields><li>shotstack</li><li>hotshot</li></fields>
+  </RimSphere.Client.Compat.ComponentSyncDef>
+  <RimSphere.Client.Compat.ComponentSyncDef>
+    <defName>RimSphere_VEF_Cooking_CompMaturingAlcohol</defName>
+    <component>VEF.Cooking.CompMaturingAlcohol</component>
+    <fields><li>rotProgressInt</li></fields>
+  </RimSphere.Client.Compat.ComponentSyncDef>
+  <RimSphere.Client.Compat.ComponentSyncDef>
+    <defName>RimSphere_Fortified_CompPowerThrottle</defName>
+    <component>Fortified.CompPowerThrottle</component>
+    <fields><li>step</li></fields>
+  </RimSphere.Client.Compat.ComponentSyncDef>
+  <RimSphere.Client.Compat.ComponentSyncDef>
+    <defName>RimSphere_Fortified_CompAmmoSwitch</defName>
+    <component>Fortified.CompAmmoSwitch</component>
+    <fields><li>selectedIndex</li><li>switchingToIndex</li></fields>
+  </RimSphere.Client.Compat.ComponentSyncDef>
+</Defs>
