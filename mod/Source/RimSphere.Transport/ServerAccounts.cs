@@ -20,8 +20,8 @@ public sealed class ServerAccounts
 
     public (string PlayerId, string AuthToken) AccountFor(string? address)
     {
-        if (!TryParseAddress(address, out var host, out int port)) return ("", "");
-        string key = Address(host, port);
+        if (!GameAddress.TryParse(address, out var service)) return ("", "");
+        string key = service.Key;
         lock (_gate)
         {
             if (_accounts.TryGetValue(key, out var account))
@@ -33,8 +33,8 @@ public sealed class ServerAccounts
     public void RememberAccount(string? address, string? playerId, string? authToken)
     {
         if (string.IsNullOrWhiteSpace(playerId) || string.IsNullOrWhiteSpace(authToken) ||
-            !TryParseAddress(address, out var host, out int port)) return;
-        string key = Address(host, port);
+            !GameAddress.TryParse(address, out var service)) return;
+        string key = service.Key;
         lock (_gate)
             _accounts[key] = new Identity { PlayerId = playerId, AuthToken = authToken };
     }

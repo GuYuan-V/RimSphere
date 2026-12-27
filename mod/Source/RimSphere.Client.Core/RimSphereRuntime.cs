@@ -169,11 +169,12 @@ public static class RimSphereRuntime
 
     private static void StartConnection(string address, string playerName, string password, PlayMode mode, bool retry, bool requirePublicAddress = false)
     {
-        if (PublicDirectoryClient.TryResolveCachedPort(address, out string cachedResolved))
+        bool listedDomain = PublicDirectoryClient.TryResolveCachedPort(address, out string cachedResolved);
+        if (listedDomain)
             address = cachedResolved;
-        if (!TryParseAddress(address, out string host, out int port))
+        if (!GameAddress.TryParse(address, out var service))
         {
-            LastStatusMessage = "请输入域名或 IP，可在后面加端口，如 play.example.com:25670。";
+            LastStatusMessage = "请输入 IP、域名或 wss://play.example.com，可指定端口。";
             RimSphereLog.Warn("CLIENT", LastStatusMessage);
             Messages.Message(LastStatusMessage, MessageTypeDefOf.RejectInput, false);
             return;
@@ -182,13 +183,23 @@ public static class RimSphereRuntime
         try
         {
             if (!LocalServerRunning) SteamRoomDirectory.Stop();
-            ConnectionAddress = ServerAccounts.Address(host, port);
+            var (host, port, secure) = service;
+            // Public directories and Steam store host and port, not a URI.
+            if ((requirePublicAddress || listedDomain) && port == 443) secure = true;
+            // Preserve a previously verified WSS login if the local resolver temporarily loses SRV.
+            if (!secure && port == ProtocolConstants.DefaultPort && !PublicDirectoryClient.HasExplicitPort(address) &&
+                RimSphereMod.Settings.AccountFor(new GameAddress(host, 443, true).Key).AuthToken.Length != 0)
+            {
+                port = 443;
+                secure = true;
+            }
+            ConnectionAddress = new GameAddress(host, port, secure).Key;
             _publicConnection = requirePublicAddress;
             var account = RimSphereMod.Settings.AccountFor(ConnectionAddress);
             RimSphereMod.Settings.SyncSteamDefaults(writeIfChanged: false);
             RimSphereMod.Settings.ApplyUserEditedName(playerName);
             bool hidePortOnSave = port == ProtocolConstants.DefaultPort || PublicDirectoryClient.TryResolveCachedPort(host, out _);
-            RimSphereMod.Settings.LastServerAddress = hidePortOnSave ? host : ConnectionAddress;
+            RimSphereMod.Settings.LastServerAddress = !secure && hidePortOnSave ? host : ConnectionAddress;
             RimSphereMod.Settings.Write();
 
             bool allowSteam = !SteamIdentity.IsCoopLabProfile();
@@ -227,7 +238,7 @@ public static class RimSphereRuntime
             };
 
             RimSphereLog.Info("CLIENT", $"正在连接 {host}:{port}（玩家={hello.DisplayName}，模式={mode}，Mod={activeMods.Count}，场景={Current.ProgramState}）");
-            Transport.Connect(host, port, hello, requirePublicAddress, resolved => RimSphereMod.Settings.AccountFor(resolved));
+            Transport.Connect(host, port, hello, requirePublicAddress, resolved => RimSphereMod.Settings.AccountFor(resolved), secure);
         }
         catch (Exception ex)
         {
@@ -470,6 +481,11 @@ public static class RimSphereRuntime
                 AllowedClientOptionalMods = welcome.AllowedClientOptionalModCount;
 
                 // Persist assigned account credentials for seamless reconnect on 10+ player long-running servers.
+                if (Transport.Endpoint.StartsWith("wss://", StringComparison.Ordinal))
+                {
+                    ConnectionAddress = Transport.Endpoint;
+                    RimSphereMod.Settings.LastServerAddress = ConnectionAddress;
+                }
                 RimSphereMod.Settings.RememberAccount(ConnectionAddress, welcome.AssignedPlayerId, welcome.IssuedAuthToken);
                 string resolvedEndpoint = Transport.ResolvedEndpoint;
                 if (!string.IsNullOrEmpty(resolvedEndpoint) &&

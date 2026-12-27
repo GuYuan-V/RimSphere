@@ -11,7 +11,7 @@
 **Linux** 使用常见的 glibc x86-64 系统。用普通用户在可写目录中解压，以下命令中的文件名以实际下载的版本为准。
 
 ```sh
-tar -xzf RimSphere-Server-v6.12-linux-x64.tar.gz
+tar -xzf RimSphere-Server-CLI-v6.31-linux-x64.tar.gz
 cd RimSphere-Server
 ./start-server.sh
 ```
@@ -27,12 +27,62 @@ cd RimSphere-Server
 
 如果更换连接地址后出现新的玩家身份，可在控制台用 `/players` 核对，再用 `/role 玩家ID superadmin` 授予自己新身份权限。使用不同地址连接前先记下原管理员的身份和登录方式。
 
+## 域名与快传
+
+房主、共管玩家与独立服务端均建议用 v6.31。直连仍用 `IP:25670` 或 `域名:端口`。服务端在游戏 TCP 端口上同时接受普通数据和 WebSocket 升级请求。公网 WSS 需要前置 TLS 终端，管理面板与公网目录端口不能代替游戏端口。
+
+### 保留 Cloudflare 橙云
+
+1. 准备一个受代理的主机名，例如 `play.example.com`，确认 Cloudflare 的 [WebSockets](https://developers.cloudflare.com/network/websockets/) 已开启。有 Cloudflare Tunnel 时，将此主机名的 HTTP 服务指向同机的 `http://127.0.0.1:25670`。源站和 Tunnel 不在一台主机时改用受保护的内网连接。
+2. 也可使用已有的 HTTPS 反向代理。证书需覆盖游戏域名，Cloudflare 回源推荐使用严格 TLS 验证。在对应的 Nginx HTTPS 虚拟主机内加入下方配置。代理和游戏服务同机时，游戏服务可仅绑定回环地址。
+3. 在游戏连接框填 `wss://play.example.com` 即可连接，默认使用 443 和固定路径 `/rimsphere`。配置公网列表或 Steam 列表时，公开地址填 `play.example.com:443`。目录注册和游戏连接各自使用独立的地址与端口。
+
+```nginx
+location = /rimsphere {
+    proxy_pass http://127.0.0.1:25670;
+    proxy_http_version 1.1;
+    proxy_set_header Upgrade $http_upgrade;
+    proxy_set_header Connection "upgrade";
+    proxy_set_header Host $host;
+    proxy_read_timeout 120s;
+}
+```
+
+### 只填域名
+
+在 DNS 控制台中为 `play.example.com` 添加 [SRV 记录](https://developers.cloudflare.com/dns/manage-dns-records/reference/dns-record-types/)。如果面板自动补上区域名，只填相对名称。优先级和权重均可填 0。
+
+| 用途 | 名称 | 端口 | 目标 |
+| --- | --- | ---: | --- |
+| 橙云 WSS | `_rimsphere._tcp.play` | 443 | `play.example.com` |
+| 可选的 UDP 快传 | `_rimsphere._udp.play` | 25670 | `fast.example.com` |
+
+普通 TCP 服将第一条改为实际游戏端口和能直连的目标域名，例如 `25670 game.example.com`。主记录的 443 在本模组中表示 WSS，TLS 校验使用玩家输入的域名。显式 `wss://` 不会回落到明文 TCP。直连 IP、局域网主机名及指定非默认 TCP 端口沿用直连设置。没有主记录的普通域名沿用 TCP 25670。解析用系统配置的 DNS 服务器。仅当公网列表的域名得到 Fake-IP 且没有可用公网地址时，客户端将该域名交给 Cloudflare DNS over HTTPS 复查 IPv4 地址。无法得到公网地址时拒绝连接。
+
+### 单独启用 UDP
+
+服务端打开 `EnableMotionPreview`，队友在模组设置打开人物快传。普通 TCP 直连默认尝试相同地址和端口的 UDP。使用 WSS 时需要第二条 SRV。没有这条记录，或 UDP 验证超时，人物位置继续经 WSS 传输。普通[橙云网络端口](https://developers.cloudflare.com/fundamentals/reference/network-ports/)不提供任意 UDP 转发。
+
+需要隐藏源站时，让 `fast.example.com` 的纯 DNS 记录指向独立 UDP 中继。直接指向源站会公开其 IP。下面的 Nginx 示例需要 stream 模块，放在中继服务器的顶层，和 http 块平级。将示例中的内部地址改为中继可以到达的游戏服地址。游戏服需监听该内网接口，防火墙仅允许中继访问游戏 UDP 端口。请勿把管理面板暴露给公网。
+
+```nginx
+stream {
+    server {
+        listen 25670 udp;
+        proxy_pass 10.0.0.8:25670;
+        proxy_timeout 30s;
+    }
+}
+```
+
+在「网络占用监控」中核对主连接和 UDP 入口。加入共管后，「UDP 就绪」表示双向验证成功，「UDP 快传中」表示近期收到了人物移动。中继断流后会退回主连接并持续探测恢复。只有移动预览走 UDP，指令、快照和必要的位置校准仍走可靠连接。重复移动可省略，实际流量也受移动频率、压缩和探测包影响。
+
 ## 端口与服务器列表
 
 | 用途 | 默认端口 | 何时需要 |
 | --- | --- | --- |
-| 游戏连接 | TCP 25670 | 必需。公网连接要让对应端口能通过主机防火墙、云安全组及路由器 |
-| 移动快传 | UDP 25670 | 可选。使用与游戏相同的端口号，不可用时沿用原连接 |
+| 游戏连接 | TCP 25670 | 直连需放行游戏端口。WSS 可由反代或隧道在外部提供 443 入口 |
+| 移动快传 | UDP 25670 | 可选。游戏服与 TCP 共用端口号，中继对外端口可通过 UDP SRV 单独指定 |
 | 局域网搜索 | UDP 25671 | 仅供同一局域网搜索，不需要开放到公网 |
 
 - `ServerName` 是列表中的服务器名称，最多 48 个字符。`ServerDescription` 是简介，最多 160 个字符。请勿填写登录凭据或个人信息。玩家自己的殖民地名称与服务器名称分开设置。

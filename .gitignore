@@ -33,6 +33,7 @@ dist/
 /mod/1.7/Assemblies/
 /mod/Server/*
 !/mod/Server/README.md
+!/mod/Server/DnsClient-LICENSE.txt
 /tools/RealCoopProbe/Assemblies/
 server.json
 *.dll

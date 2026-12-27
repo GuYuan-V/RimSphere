@@ -11,8 +11,9 @@ namespace RimSphere.Transport;
 /// </summary>
 public sealed class RimSphereConnection : IAsyncDisposable
 {
-    private readonly TcpClient _tcp;
-    private readonly NetworkStream _stream;
+    private readonly TcpClient? _tcp;
+    private Stream _stream;
+    public bool IsWebSocket => _stream is GameWebSocket;
     private readonly CancellationTokenSource _cts = new();
 
     // Heartbeats can pass not-yet-written snapshot chunks. Never interrupt a TCP
@@ -47,15 +48,28 @@ public sealed class RimSphereConnection : IAsyncDisposable
     public IPEndPoint RemoteAddress { get; }
     public BandwidthTracker Telemetry { get; } = new();
     public long LastActivityMs { get; private set; } = Environment.TickCount64;
-    public bool IsConnected => Volatile.Read(ref _closed) == 0 && _tcp.Connected;
+    public bool IsConnected => Volatile.Read(ref _closed) == 0 && (_tcp?.Connected ?? true);
 
     public RimSphereConnection(TcpClient tcp)
+        : this(tcp.GetStream(), (IPEndPoint)tcp.Client.RemoteEndPoint!)
     {
         _tcp = tcp;
         _tcp.NoDelay = true; // Minimize interactive RPC latency (no Nagle stalls)
-        _stream = tcp.GetStream();
-        RemoteEndpoint = tcp.Client.RemoteEndPoint?.ToString() ?? "unknown";
-        RemoteAddress = (IPEndPoint)tcp.Client.RemoteEndPoint!;
+    }
+
+    // Called only on newly accepted sockets, before reading Hello or queueing any replies.
+    public async Task AcceptTransportAsync(CancellationToken ct)
+    {
+        using var linked = CancellationTokenSource.CreateLinkedTokenSource(ct, _cts.Token);
+        if (await GameWebSocket.AcceptAsync(_tcp!, linked.Token).ConfigureAwait(false) is { } ws)
+            _stream = ws;
+    }
+
+    internal RimSphereConnection(Stream stream, IPEndPoint remote)
+    {
+        _stream = stream;
+        RemoteEndpoint = remote.ToString();
+        RemoteAddress = remote;
         // A queue depth sample can race the reader. Count only actual evictions.
         _replicaOut = Channel.CreateBounded<EncodedFrame>(
             new BoundedChannelOptions(16) { FullMode = BoundedChannelFullMode.DropOldest, SingleReader = true },
@@ -267,7 +281,13 @@ public sealed class RimSphereConnection : IAsyncDisposable
         try { _reliableOut.Writer.TryComplete(); } catch { }
         try { _replicaOut.Writer.TryComplete(); } catch { }
         try { _cts.Cancel(); } catch { }
-        try { _tcp.Close(); } catch { }
+        CloseTransport();
+    }
+
+    private void CloseTransport()
+    {
+        try { _stream.Dispose(); } catch { }
+        try { _tcp?.Close(); } catch { }
     }
 
     /// <summary>Completes queues and allows queued reliable packets (e.g. Reject/Kick) to flush before closing.</summary>
@@ -287,7 +307,7 @@ public sealed class RimSphereConnection : IAsyncDisposable
             finally
             {
                 try { _cts.Cancel(); } catch { }
-                try { _tcp.Close(); } catch { }
+                CloseTransport();
             }
         });
     }
@@ -297,6 +317,6 @@ public sealed class RimSphereConnection : IAsyncDisposable
         Close();
         try { await _sendLoopTask.ConfigureAwait(false); } catch { }
         _cts.Dispose();
-        _tcp.Dispose();
+        _tcp?.Dispose();
     }
 }

@@ -16,7 +16,9 @@ public sealed class RimSphereClientTransport : IDisposable
     // publish into its own session. This also isolates reconnects to the same IP.
     private sealed class Session(string endpoint, CancellationTokenSource? stop = null)
     {
-        public readonly string Endpoint = endpoint;
+        public volatile string Endpoint = endpoint;
+        public volatile string Route = "";
+        public volatile string MotionRoute = "未启用";
         public volatile string ResolvedEndpoint = string.Empty;
         public readonly CancellationTokenSource? Stop = stop;
         public readonly ConcurrentQueue<ClientTransportEvent> Events = new();
@@ -36,7 +38,17 @@ public sealed class RimSphereClientTransport : IDisposable
 
     private readonly object _sessionGate = new();
     private volatile Session _session = new(string.Empty);
+    private readonly GameDiscovery _discovery;
+    private readonly Func<SocketsHttpHandler>? _webHandler;
+    public RimSphereClientTransport() : this(new GameDiscovery()) { }
+    internal RimSphereClientTransport(GameDiscovery discovery, Func<SocketsHttpHandler>? webHandler = null)
+    {
+        _discovery = discovery;
+        _webHandler = webHandler;
+    }
 
+    public string Route => _session.Route;
+    public string MotionRoute => _session.MotionRoute;
     public bool MotionAvailable => _session.Motion?.IsActive == true;
     public void DrainPreviews(Action<ReplicaMotionPreview> apply)
     {
@@ -70,18 +82,20 @@ public sealed class RimSphereClientTransport : IDisposable
         int port,
         HelloPacket hello,
         bool requirePublicAddress = false,
-        Func<string, (string PlayerId, string AuthToken)>? fallbackAccountLookup = null)
+        Func<string, (string PlayerId, string AuthToken)>? fallbackAccountLookup = null,
+        bool secure = false)
     {
         var cts = new CancellationTokenSource();
         var token = cts.Token;
-        var next = new Session(ServerAccounts.Address(host, port), cts);
+        var input = new GameAddress(host, port, secure);
+        var next = new Session(input.Key, cts);
         lock (_sessionGate)
         {
             var previous = _session;
             _session = next;
             previous.Retire();
         }
-        _ = Task.Run(() => RunSessionAsync(next, host, port, hello, token, requirePublicAddress, fallbackAccountLookup));
+        _ = Task.Run(() => RunSessionAsync(next, input, hello, token, requirePublicAddress, fallbackAccountLookup));
     }
 
     public bool Send(IPacket packet) => _session.Connection?.TryEnqueue(packet) == true;
@@ -121,45 +135,48 @@ public sealed class RimSphereClientTransport : IDisposable
 
     private async Task RunSessionAsync(
         Session session,
-        string host,
-        int port,
+        GameAddress input,
         HelloPacket hello,
         CancellationToken ct,
         bool requirePublicAddress,
         Func<string, (string PlayerId, string AuthToken)>? fallbackAccountLookup)
     {
+        var (host, port, _) = input;
         TcpClient? tcp = null;
         RimSphereConnection? conn = null;
-        ReplicaDatagramClient? motion = null;
-        Channel<ReplicaMotionPreview>? previews = null;
+        using var motionCts = CancellationTokenSource.CreateLinkedTokenSource(ct);
+        Task? setupMotion = null;
         try
         {
             ct.ThrowIfCancellationRequested();
             using var connectCts = CancellationTokenSource.CreateLinkedTokenSource(ct);
             connectCts.CancelAfter(TimeSpan.FromSeconds(10));
 
-            tcp = new TcpClient();
-            if (requirePublicAddress)
+            var route = await _discovery.DiscoverAsync(input, requirePublicAddress,
+                connectCts.Token).ConfigureAwait(false);
+            session.Route = route.Label;
+            session.Endpoint = route.Service.Key;
+            var addresses = await _discovery.ResolveAsync(route.DialHost, requirePublicAddress, connectCts.Token).ConfigureAwait(false);
+            if (route.Service.Secure)
             {
-                if (!PublicRoomListing.TryEndpoint(ServerAccounts.Address(host, port), out host, out _))
-                    throw new InvalidOperationException("这个公开房间的地址无效。");
-                var addresses = await System.Net.Dns.GetHostAddressesAsync(host, connectCts.Token).ConfigureAwait(false);
-                var targets = addresses.Where(PublicRoomListing.IsPublic).ToArray();
-                if (targets.Length == 0)
+                conn = await GameWebSocket.ConnectAsync(host, route.DialPort, addresses, connectCts.Token, _webHandler?.Invoke()).ConfigureAwait(false);
+                // A discovered TLS endpoint never shares credentials with plain TCP or the proxy IP.
+                if (!input.Secure)
                 {
-                    if (addresses.Any(PublicRoomListing.IsFakeIp))
-                        throw new InvalidOperationException($"检测到域名 {host} 被本机代理软件（TUN Fake-IP）接管。请在代理软件中将 {host} 设为直连，或暂时关闭代理后重试。");
-                    throw new InvalidOperationException("该房间没有可连接的公网地址。");
+                    var account = fallbackAccountLookup?.Invoke(session.Endpoint);
+                    if (!string.IsNullOrEmpty(account?.PlayerId)) hello.PlayerId = account.Value.PlayerId;
+                    hello.AuthToken = account?.AuthToken ?? "";
                 }
-                await tcp.ConnectAsync(targets, port, connectCts.Token).ConfigureAwait(false);
             }
-            else await tcp.ConnectAsync(host, port, connectCts.Token).ConfigureAwait(false);
-
-            conn = new RimSphereConnection(tcp);
-            tcp = null; // Ownership transferred to RimSphereConnection.
-            bool usedFakeIp = conn.RemoteAddress != null && PublicRoomListing.IsFakeIp(conn.RemoteAddress.Address);
-            string fakeIpText = usedFakeIp ? conn.RemoteAddress!.Address.MapToIPv4().ToString() : string.Empty;
-            if (!usedFakeIp)
+            else
+            {
+                tcp = new TcpClient();
+                await tcp.ConnectAsync(addresses, route.DialPort, connectCts.Token).ConfigureAwait(false);
+                conn = new RimSphereConnection(tcp);
+                tcp = null;
+            }
+            bool usedFakeIp = PublicRoomListing.IsFakeIp(conn.RemoteAddress.Address);
+            if (!usedFakeIp && !route.ViaSrv && !route.Service.Secure)
             {
                 string resolved = CanonicalIpEndpoint(conn.RemoteAddress);
                 session.ResolvedEndpoint = resolved;
@@ -216,26 +233,10 @@ public sealed class RimSphereClientTransport : IDisposable
                     _ = HeartbeatLoopAsync(session, conn, ct);
                     if (hello.SupportsMotionPreview && welcome.MotionTicket.Length > 0)
                     {
-                        try
-                        {
-                            previews = Channel.CreateBounded<ReplicaMotionPreview>(new BoundedChannelOptions(12)
-                            {
-                                SingleReader = true, SingleWriter = true, FullMode = BoundedChannelFullMode.DropOldest
-                            });
-                            motion = new ReplicaDatagramClient(conn, welcome.MotionTicket, bytes =>
-                            {
-                                if (ReplicaMotionPreview.Decode(bytes, Environment.TickCount64) is { } sample)
-                                    previews.Writer.TryWrite(sample);
-                            });
-                            if (!ct.IsCancellationRequested)
-                            {
-                                session.Previews = previews;
-                                session.Motion = motion;
-                            }
-                        }
-                        catch (Exception) { /* No datagram route: ordinary TCP remains complete. */ }
+                        setupMotion = StartMotionAsync(session, route, conn, welcome.MotionTicket, requirePublicAddress, motionCts.Token);
                         welcome.MotionTicket = [];
                     }
+                    else if (hello.SupportsMotionPreview) session.MotionRoute = "服务器未启用";
                 }
                 session.Events.Enqueue(ClientTransportEvent.Packet(packet));
             }
@@ -245,12 +246,12 @@ public sealed class RimSphereClientTransport : IDisposable
                 if (!receivedAnyPacket && usedFakeIp)
                 {
                     session.Events.Enqueue(ClientTransportEvent.Disconnected(
-                        $"握手未完成即断开：检测到域名 {host} 被本机代理软件（TUN Fake-IP {fakeIpText}）接管，请将该域名设为直连或暂时关闭代理后重试。"));
+                        $"握手未完成。检测到 {host} 使用 Fake-IP，请检查代理分流。橙云入口可填 wss://{host}。"));
                 }
                 else if (!receivedAnyPacket)
                 {
                     session.Events.Enqueue(ClientTransportEvent.Disconnected(
-                        "握手未完成，连接已由服务器关闭（请检查端口是否正确；若使用 Cloudflare，游戏域名请关闭橙云代理并改为仅 DNS）。"));
+                        "握手未完成。请检查游戏端口，使用橙云时请确认已配置 /rimsphere 的 WebSocket 转发。"));
                 }
                 else
                 {
@@ -263,8 +264,13 @@ public sealed class RimSphereClientTransport : IDisposable
             if (!ct.IsCancellationRequested)
             {
                 session.Events.Enqueue(ClientTransportEvent.Disconnected(
-                    $"连接 {host}:{port} 超时（10秒无响应）。请确认：1) 双方 EasyTier/局域网能互相 ping 通；2) 若开了 Clash/代理 TUN 模式，请将 {host} 网段设为直连/绕过；3) 房主防火墙已放行 TCP {port}。"));
+                    $"连接 {session.Endpoint} 超时。请检查游戏端口、SRV 或 WSS 反向代理配置。"));
             }
+        }
+        catch (System.Net.WebSockets.WebSocketException) when (conn == null)
+        {
+            if (!ct.IsCancellationRequested)
+                session.Events.Enqueue(ClientTransportEvent.Disconnected("WSS 连接失败。请检查域名证书和 /rimsphere 转发。未降级为明文连接。"));
         }
         catch (SocketException sockEx)
         {
@@ -290,13 +296,46 @@ public sealed class RimSphereClientTransport : IDisposable
         {
             tcp?.Dispose();
             session.Connection = null;
+            motionCts.Cancel();
+            if (setupMotion != null) await setupMotion.ConfigureAwait(false);
+            if (session.Motion is { } motion) await motion.DisposeAsync().ConfigureAwait(false);
             session.Motion = null;
             session.Previews = null;
-            if (motion != null)
-                await motion.DisposeAsync().ConfigureAwait(false);
             if (conn != null)
                 await conn.DisposeAsync().ConfigureAwait(false);
         }
+    }
+
+    // A slow or missing UDP DNS record must never hold up Hello, chat or snapshots.
+    private async Task StartMotionAsync(Session session, GameRoute route, RimSphereConnection conn,
+        byte[] ticket, bool publicOnly, CancellationToken ct)
+    {
+        session.MotionRoute = "查找中";
+        try
+        {
+            using var timeout = CancellationTokenSource.CreateLinkedTokenSource(ct);
+            timeout.CancelAfter(TimeSpan.FromSeconds(4));
+            var (destination, viaSrv) = await route.MotionEndpointAsync(conn.RemoteAddress, _discovery,
+                publicOnly, timeout.Token).ConfigureAwait(false);
+            if (destination == null)
+            {
+                session.MotionRoute = "无 UDP 入口";
+                return;
+            }
+            ct.ThrowIfCancellationRequested();
+            var previews = Channel.CreateBounded<ReplicaMotionPreview>(new BoundedChannelOptions(12)
+            {
+                SingleReader = true, SingleWriter = true, FullMode = BoundedChannelFullMode.DropOldest
+            });
+            session.Motion = new ReplicaDatagramClient(conn, ticket, bytes =>
+            {
+                if (ReplicaMotionPreview.Decode(bytes, Environment.TickCount64) is { } sample)
+                    previews.Writer.TryWrite(sample);
+            }, destination);
+            session.Previews = previews;
+            session.MotionRoute = viaSrv ? $"SRV · {destination.Port}" : $"直连 · {destination.Port}";
+        }
+        catch (Exception) { session.MotionRoute = "UDP 不可用"; }
     }
 
     private static long MonotonicMs() => (long)Stopwatch.GetElapsedTime(0).TotalMilliseconds;

@@ -83,7 +83,7 @@ internal sealed class MainWindow : Window
 
     public MainWindow()
     {
-        Title = "星环共境服务端管理器 v6.30 (RimSphere Server GUI)";
+        Title = "星环共境服务端管理器 v6.31 (RimSphere Server GUI)";
         Width = 940;
         Height = 680;
         MinWidth = 780;
@@ -145,7 +145,7 @@ internal sealed class MainWindow : Window
                         Spacing = 2,
                         Children =
                         {
-                            new TextBlock { Text = "星环共境服务端管理器 v6.30", FontSize = 18, FontWeight = FontWeight.Bold },
+                            new TextBlock { Text = "星环共境服务端管理器 v6.31", FontSize = 18, FontWeight = FontWeight.Bold },
                             _statusBadge
                         }
                     }
@@ -279,7 +279,7 @@ internal sealed class MainWindow : Window
         panel.Children.Add(Row("目录服务端口", _directoryPortBox));
         panel.Children.Add(new TextBlock
         {
-            Text = "启用目录服务时请在防火墙放行上述端口。若使用域名绑定游戏端口，请关闭 Cloudflare 橙云代理。",
+            Text = "橙云可用 WSS，需将 /rimsphere 转发到游戏端口。UDP 快传可单独配置 SRV，详见服务端说明。",
             Opacity = 0.72,
             TextWrapping = TextWrapping.Wrap,
             Margin = new Thickness(4, -2, 0, 2)

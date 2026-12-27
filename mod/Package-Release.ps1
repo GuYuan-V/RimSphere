@@ -1,7 +1,7 @@
 #Requires -Version 7.0
 param(
     [ValidatePattern('^[A-Za-z0-9][A-Za-z0-9._+-]*\z')]
-    [string]$Version = '6.15',
+    [string]$Version = '6.31',
     [string]$OutDir = (Join-Path $PSScriptRoot '../dist'),
     [switch]$Build
 )

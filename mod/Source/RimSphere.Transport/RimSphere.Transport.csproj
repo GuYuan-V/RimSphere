@@ -5,6 +5,8 @@
     <RootNamespace>RimSphere.Transport</RootNamespace>
   </PropertyGroup>
   <ItemGroup>
+    <InternalsVisibleTo Include="RimSphere.Tests" />
+    <PackageReference Include="DnsClient" Version="1.8.0" />
     <ProjectReference Include="..\RimSphere.Protocol\RimSphere.Protocol.csproj" />
   </ItemGroup>
 </Project>

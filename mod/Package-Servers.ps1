@@ -1,15 +1,20 @@
 #Requires -Version 7.3
 param(
     [ValidatePattern('^[A-Za-z0-9][A-Za-z0-9._-]*$')]
-    [string]$Version = '6.15',
+    [string]$Version = '6.31',
     [ValidateSet('win-x64', 'linux-x64')]
     [string[]]$Platform = @('win-x64', 'linux-x64'),
+    [switch]$Gui,
     [string]$OutDir = (Join-Path $PSScriptRoot '../dist')
 )
 
 $ErrorActionPreference = 'Stop'
 Set-StrictMode -Version Latest
-$project = Join-Path $PSScriptRoot 'Source/RimSphere.Server/RimSphere.Server.csproj'
+$project = if ($Gui) { Join-Path $PSScriptRoot '../tools/RimSphere.ServerGui/RimSphere.ServerGui.csproj' }
+           else { Join-Path $PSScriptRoot 'Source/RimSphere.Server/RimSphere.Server.csproj' }
+$kind = if ($Gui) { 'GUI' } else { 'CLI' }
+$app = if ($Gui) { 'RimSphere.ServerGui' } else { 'RimSphere.Server' }
+$packageRoot = if ($Gui) { 'RimSphere-Server-GUI' } else { 'RimSphere-Server' }
 $stage = Join-Path $PSScriptRoot "Source/RimSphere.Server/obj/packages/$([guid]::NewGuid().ToString('N'))"
 $output = [IO.Path]::GetFullPath($OutDir, $PWD.Path)
 [IO.Directory]::CreateDirectory($output) | Out-Null
@@ -24,8 +29,8 @@ function Write-LinuxServerArchive([string]$Folder, [string]$Archive) {
             try {
                 foreach ($file in Get-ChildItem -LiteralPath $Folder -File | Sort-Object Name) {
                     $entry = [System.Formats.Tar.PaxTarEntry]::new(
-                        [System.Formats.Tar.TarEntryType]::RegularFile, "RimSphere-Server/$($file.Name)")
-                    $entry.Mode = if ($file.Name -cin 'RimSphere.Server','createdump','start-server.sh') {
+                        [System.Formats.Tar.TarEntryType]::RegularFile, "$packageRoot/$($file.Name)")
+                    $entry.Mode = if ($file.Name -cin $app,'createdump','start-server.sh') {
                         [IO.UnixFileMode]493 # 0755
                     } else {
                         [IO.UnixFileMode]420 # 0644
@@ -44,7 +49,7 @@ function Write-LinuxServerArchive([string]$Folder, [string]$Archive) {
 foreach ($rid in $Platform) {
     $windows = $rid -eq 'win-x64'
     $extension = if ($windows) { 'zip' } else { 'tar.gz' }
-    $name = "RimSphere-Server-v$Version-$rid.$extension"
+    $name = "RimSphere-Server-$kind-v$Version-$rid.$extension"
     $destination = Join-Path $output $name
     if (Test-Path -LiteralPath $destination) { throw "$destination already exists. Choose another -Version or -OutDir." }
 
@@ -52,13 +57,14 @@ foreach ($rid in $Platform) {
     $root = Join-Path $stage $rid
     $artifacts = Join-Path $root 'build'
     $parent = Join-Path $root 'archive'
-    $folder = Join-Path $parent 'RimSphere-Server'
-    dotnet publish $project -c Release -r $rid --self-contained true --artifacts-path $artifacts -o $folder -p:DebugType=None -p:DebugSymbols=false --nologo
+    $folder = Join-Path $parent $packageRoot
+    $extra = if ($Gui) { @("-p:GuiRid=$rid", "-p:GuiSelfContained=true") } else { @() }
+    dotnet publish $project -c Release -r $rid --self-contained true --artifacts-path $artifacts -o $folder -p:DebugType=None -p:DebugSymbols=false --nologo @extra
     if ($LASTEXITCODE -ne 0) { throw "Failed to publish $rid" }
 
-    $runtime = Get-Content (Join-Path $folder 'RimSphere.Server.runtimeconfig.json') -Raw | ConvertFrom-Json
+    $runtime = Get-Content (Join-Path $folder "$app.runtimeconfig.json") -Raw | ConvertFrom-Json
     $versionNumber = ($runtime.runtimeOptions.includedFrameworks | Where-Object name -eq 'Microsoft.NETCore.App').version
-    $assets = Get-Content (Join-Path $artifacts 'obj/RimSphere.Server/project.assets.json') -Raw | ConvertFrom-Json -AsHashtable
+    $assets = Get-Content (Join-Path $artifacts "obj/$app/project.assets.json") -Raw | ConvertFrom-Json -AsHashtable
     $pack = $assets.packageFolders.Keys | ForEach-Object {
         Join-Path $_ "microsoft.netcore.app.runtime.$rid/$versionNumber"
     } | Where-Object { Test-Path -LiteralPath $_ } | Select-Object -First 1
@@ -67,25 +73,37 @@ foreach ($rid in $Platform) {
         Copy-Item -LiteralPath (Join-Path $pack $doc) -Destination $folder
     }
     Copy-Item -LiteralPath (Join-Path $PSScriptRoot 'Server/README.md') -Destination $folder
+    Copy-Item -LiteralPath (Join-Path $PSScriptRoot 'Server/DnsClient-LICENSE.txt') -Destination $folder
     Copy-Item -LiteralPath (Join-Path $PSScriptRoot 'Dedicated/server.example.json') -Destination $folder
-    $script = if ($windows) { 'start-server.cmd' } else { 'start-server.sh' }
-    $eol = if ($windows) { "`r`n" } else { "`n" }
-    $startup = Get-Content -LiteralPath (Join-Path $PSScriptRoot "Dedicated/$script") -Encoding utf8
-    [IO.File]::WriteAllText((Join-Path $folder $script), ($startup -join $eol) + $eol)
+    if (!$Gui) {
+        $script = if ($windows) { 'start-server.cmd' } else { 'start-server.sh' }
+        $eol = if ($windows) { "`r`n" } else { "`n" }
+        $startup = Get-Content -LiteralPath (Join-Path $PSScriptRoot "Dedicated/$script") -Encoding utf8
+        [IO.File]::WriteAllText((Join-Path $folder $script), ($startup -join $eol) + $eol)
+    }
 
-    foreach ($file in Get-ChildItem -LiteralPath $folder -Force) {
-        if ($file.PSIsContainer -or $file.LinkType -or $file.Name -notmatch '^(?:[a-z0-9_.-]+\.(?:dll|so)|RimSphere\.Server(?:\.exe|\.(?:runtimeconfig|deps)\.json)?|createdump(?:\.exe)?|start-server\.(?:sh|cmd)|README\.md|server\.example\.json|LICENSE\.TXT|THIRD-PARTY-NOTICES\.TXT)$' -or
+    $packageFiles = Get-ChildItem -LiteralPath $folder -Force | Where-Object {
+        !($Gui -and $windows -and $_.Name -in 'libHarfBuzzSharp.pdb','libSkiaSharp.pdb')
+    }
+    foreach ($file in $packageFiles) {
+        if ($file.PSIsContainer -or $file.LinkType -or $file.Name -notmatch '^(?:[a-z0-9_.-]+\.(?:dll|so)|RimSphere\.Server(?:Gui)?(?:\.exe|\.(?:runtimeconfig|deps)\.json)?|createdump(?:\.exe)?|start-server\.(?:sh|cmd)|README\.md|server\.example\.json|LICENSE\.TXT|DnsClient-LICENSE\.txt|THIRD-PARTY-NOTICES\.TXT)$' -or
             $file.Name -match 'Assembly-CSharp|UnityStubs|Harmony|steamworks|RimSphere\.(Tests|LocalProbe)|^RimSphere\.dll$') {
             throw "Unexpected package entry: $($file.Name)"
         }
     }
-    $required = if ($windows) { 'RimSphere.Server.exe','e_sqlite3.dll','coreclr.dll' } else { 'RimSphere.Server','libe_sqlite3.so','libcoreclr.so' }
-    foreach ($file in $required + @('RimSphere.Server.dll','RimSphere.Transport.dll','RimSphere.Protocol.dll')) {
+    $required = if ($windows) { "$app.exe",'e_sqlite3.dll','coreclr.dll' } else { $app,'libe_sqlite3.so','libcoreclr.so' }
+    foreach ($file in $required + @("$app.dll",'RimSphere.Server.dll','RimSphere.Transport.dll','RimSphere.Protocol.dll','DnsClient.dll')) {
         if (!(Test-Path -LiteralPath (Join-Path $folder $file) -PathType Leaf)) { throw "Missing $file" }
     }
     $archive = Join-Path $root $name
     if ($windows) {
-        [IO.Compression.ZipFile]::CreateFromDirectory($parent, $archive)
+        $zip = [IO.Compression.ZipFile]::Open($archive, [IO.Compression.ZipArchiveMode]::Create)
+        try {
+            foreach ($file in $packageFiles) {
+                [IO.Compression.ZipFileExtensions]::CreateEntryFromFile(
+                    $zip, $file.FullName, "$packageRoot/$($file.Name)") | Out-Null
+            }
+        } finally { $zip.Dispose() }
     } else {
         Write-LinuxServerArchive $folder $archive
     }

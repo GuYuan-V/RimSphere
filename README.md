@@ -11,6 +11,8 @@ RimWorld 1.7 联机模组。你可以和朋友一起经营一个殖民地，也�
 
 在模组设置中可调整视野缓存、人物路线、快传、进度条、聊天提醒和世界地图指针。网络监控显示本机上传下载和共管视野上报情况。世界地图指针会向同服新版本玩家共享鼠标所在的世界格，可在设置中关闭。
 
+v6.31 支持域名 SRV、WSS 和独立 UDP 快传入口。使用 Cloudflare 橙云时，服主先配置 WebSocket 转发，玩家填 `wss://play.example.com`。配好 SRV 后可以只填域名。共管中的人物位置可以经独立 UDP 中继传输，丢包断流时自动由主连接接替。具体记录和反代示例见[域名与快传](mod/Server/README.md#域名与快传)。
+
 乘员登机后仍会出现在顶部小人栏。点头像定位，世界地图上的菱形标出飞行目的地。选中飞行标记可查看进度，落地成队后可按权限移动、补充燃料或返航。飞行中只提供查看。穿梭机功能需要启用奥德赛。
 
 共管端使用本机的画面和声音设置。房主发送动作和短音效的触发信息，队友使用各自安装的模组资源播放。请让游戏两端及独立服务端一起更新。
@@ -27,9 +29,10 @@ dotnet test mod/RimSphere.sln -c Release --no-build
 dotnet publish mod/Source/RimSphere.Server/RimSphere.Server.csproj -c Release -o mod/Server
 pwsh -File mod/Package-Release.ps1 -Version local
 pwsh -File mod/Package-Servers.ps1 -Version local
+pwsh -File mod/Package-Servers.ps1 -Version local -Gui
 ```
 
-模组包和两种独立服务端包位于 `dist`。只构建独立服务端可直接执行最后一条命令。已有同名包时请换用其他版本名或输出目录。仓库仅包含源码、构建脚本和模组自身所需的资源。
+模组包和独立服务端包位于 `dist`。最后两条命令分别构建命令行版和图形版服务端。已有同名包时请换用其他版本名或输出目录。仓库仅包含源码、构建脚本和模组自身所需的资源。
 
 ## 测试
 

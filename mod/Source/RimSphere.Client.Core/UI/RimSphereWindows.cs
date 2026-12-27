@@ -265,7 +265,7 @@ public sealed class Dialog_JoinRimSphere : Window
                 Widgets.Label(list.GetRect(22f), "Steam 未登录（离线模式）");
                 GUI.color = Color.white;
             }
-            _address = list.TextEntryLabeled("RimSphere_ServerAddress".Translate() + " ", _address);
+            _address = list.TextEntryLabeled("RimSphere_ServerAddress".Translate() + " (IP / SRV / WSS) ", _address);
             _password = list.TextEntryLabeled("RimSphere_Password".Translate() + " ", _password);
             list.Gap(6f);
             if (list.RadioButton("RimSphere_Mode_Independent".Translate(), _mode == PlayMode.Independent))
@@ -861,7 +861,7 @@ public sealed class RimSphereMainTabWindow : MainTabWindow
                     "快速开始：\n" +
                     "① 用当前存档开服：直接点上方「开启服务端」，自动同步本存档星球并连入本机。\n" +
                     "② 邀请好友：将地址发给好友（跨外网需 Radmin/ZeroTier/端口映射 25670）。\n" +
-                    "③ 加入别人：在上方输入对方 IP:25670 后点「连接服务器」。");
+                    "③ 加入别人：输入 IP、域名或 wss://域名，点「连接服务器」。");
             }
             finally
             {
@@ -1434,7 +1434,7 @@ public sealed class RimSphereMainTabWindow : MainTabWindow
         }
         else
         {
-            list.Label($"连接状态：{(RimSphereRuntime.IsConnected ? "在线 (" + RimSphereRuntime.DisplayEndpoint + ")" : "未连接")}");
+            list.Label(RimSphereRuntime.IsConnected ? $"在线　{RimSphereRuntime.DisplayEndpoint}　{RimSphereRuntime.Transport.Route}" : "未连接");
         }
 
         if (RimSphereRuntime.IsConnected && RimSphereRuntime.Players.Count <= 1)
@@ -1459,8 +1459,9 @@ public sealed class RimSphereMainTabWindow : MainTabWindow
             var clock = Replica.ReplicaClientManager.Playback;
             list.Label("本机视野缓存　" + Replica.ReplicaClientManager.ViewportStatus);
             var inbox = Replica.ReplicaClientManager.Inbox;
-            string link = Replica.ReplicaClientManager.UsingPreview ? "快传中" :
-                RimSphereRuntime.Transport.MotionAvailable ? "快传就绪" : "使用主连接";
+            string link = Replica.ReplicaClientManager.UsingPreview ? "UDP 快传中" :
+                RimSphereRuntime.Transport.MotionAvailable ? "UDP 就绪" : "使用主连接";
+            list.Label($"UDP 快传入口　{RimSphereRuntime.Transport.MotionRoute}");
             list.Label($"人物移动　{link}　最近更新间隔　房主 {clock.HostIntervalMs:0} ms　本机 {clock.LastIntervalMs:0} ms");
             list.Label($"人物移动方式　沿路线 {BandwidthTracker.FormatCount(Replica.ReplicaClientManager.RouteCount)}　按坐标 {BandwidthTracker.FormatCount(Replica.ReplicaClientManager.CoordinateCount)}");
             list.Label($"主连接处理前等待 {inbox.QueueMs} ms　快传最近间隔 {Replica.ReplicaClientManager.LastPreviewGap} ms");

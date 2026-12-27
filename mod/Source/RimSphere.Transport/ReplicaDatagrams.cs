@@ -62,6 +62,11 @@ public sealed class ReplicaDatagramServer : IAsyncDisposable
         peer?.Receive(endpoint, packet.Span);
     }
 
+    public bool IsActive(RimSphereConnection connection)
+    {
+        lock (_gate) return _connections.TryGetValue(connection, out var peer) && peer.IsActive;
+    }
+
     public bool TrySend(RimSphereConnection connection, byte[] payload)
     {
         if (payload is not { Length: > 0 and <= MaxPayload }) return false;
@@ -93,14 +98,15 @@ public sealed class ReplicaDatagramClient : IAsyncDisposable
     private readonly Task _workers = Task.CompletedTask;
     public bool IsActive => _peer?.IsActive == true;
 
-    public ReplicaDatagramClient(RimSphereConnection connection, byte[] ticket, Action<byte[]> receive)
+    public ReplicaDatagramClient(RimSphereConnection connection, byte[] ticket, Action<byte[]> receive,
+        IPEndPoint? destination = null)
     {
         if (!connection.IsConnected || !DatagramPeer.Valid(ticket) || !AesGcm.IsSupported) return;
-        var address = DatagramPeer.Normalized(connection.RemoteAddress.Address);
+        var address = DatagramPeer.Normalized((destination ?? connection.RemoteAddress).Address);
         _socket = DatagramPeer.Bind(new IPEndPoint(address.AddressFamily == AddressFamily.InterNetwork
             ? IPAddress.Any : IPAddress.IPv6Any, 0));
         if (_socket == null) return;
-        try { _peer = new DatagramPeer(connection, _socket, ticket, server: false); }
+        try { _peer = new DatagramPeer(connection, _socket, ticket, server: false, destination); }
         catch (Exception ex) when (ex is CryptographicException or NotSupportedException)
         {
             _socket.Dispose();
@@ -164,11 +170,13 @@ internal sealed class DatagramPeer : IDisposable
     internal static IPAddress Normalized(IPAddress address) =>
         address.IsIPv4MappedToIPv6 ? address.MapToIPv4() : address;
 
-    internal DatagramPeer(RimSphereConnection tcp, Socket socket, byte[] ticket, bool server)
+    internal DatagramPeer(RimSphereConnection tcp, Socket socket, byte[] ticket, bool server,
+        IPEndPoint? destination = null)
     {
         _tcp = tcp;
         _socket = socket;
-        _remote = new IPEndPoint(Normalized(tcp.RemoteAddress.Address), tcp.RemoteAddress.Port);
+        destination ??= tcp.RemoteAddress;
+        _remote = new IPEndPoint(Normalized(destination.Address), destination.Port);
         _server = server;
         TicketId = Id(ticket);
         _cipher = new AesGcm(ticket.AsSpan(9), Tag);
@@ -288,7 +296,10 @@ internal sealed class DatagramPeer : IDisposable
 
     internal byte[]? Receive(IPEndPoint from, ReadOnlySpan<byte> packet)
     {
-        if (!Normalized(from.Address).Equals(_remote.Address) || (!_server && from.Port != _remote.Port) ||
+        // The reverse proxy and the UDP relay need not share an IP. The ticket
+        // and endpoint-bound challenge below still gate every payload.
+        if (((!_server || !_tcp.IsWebSocket) && !Normalized(from.Address).Equals(_remote.Address)) ||
+            (!_server && from.Port != _remote.Port) ||
             Id(packet) != TicketId) return null;
         byte kind = packet[0];
         if (_server ? kind != ProbeKind : kind is not (Motion or Challenge or Confirmed)) return null;

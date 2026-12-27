@@ -7,7 +7,7 @@ using RimSphere.Protocol;
 namespace RimSphere.Transport;
 
 /// <summary>
-/// Lightweight HTTP client and domain-only/no-SRV resolver for self-hosted RimSphere public server directories.
+/// HTTP public directory and advertised port cache. Game service discovery runs only on connect.
 /// </summary>
 public static class PublicDirectoryClient
 {

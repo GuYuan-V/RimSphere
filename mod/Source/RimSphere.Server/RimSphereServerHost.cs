@@ -976,6 +976,7 @@ public sealed class RimSphereServerHost : IAsyncDisposable
         }
         try
         {
+            await session.Connection.AcceptTransportAsync(ct).ConfigureAwait(false);
             while (!ct.IsCancellationRequested && session.Connection.IsConnected)
             {
                 IPacket? packet = await session.Connection.ReadNextPacketAsync(ct).ConfigureAwait(false);
@@ -1446,6 +1447,7 @@ public sealed class RimSphereServerHost : IAsyncDisposable
         {
             if (!peer.IsManaging(key) || !peer.Motion.Matches(key) ||
                 !ReplicaRouter.HasViewer(key, id) || IsAttacker(key, id)) return false;
+            if (!_motion.IsActive(connection)) return peer.Motion.CanSkipDuplicate(delta, false);
             bool sent;
             if (peer.SupportsWalkRoutes)
             {
