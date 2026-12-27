@@ -42,21 +42,8 @@ internal static class ReplicaEnvironmentSync
     private static readonly ConditionalWeakTable<Map, HostState> HostStates = new();
     private static readonly List<GameCondition> TempConditions = [];
 
-    /// <summary>
-    /// Quantize each 8-bit gas channel into 16 visual levels (0 stays 0) so diffusion ticks don't churn
-    /// every second while new gas clouds and full dissipations propagate cleanly.
-    /// </summary>
-    internal static uint QuantizeGas(uint packed)
-    {
-        if (packed == 0) return 0;
-        uint r = 0;
-        for (int shift = 0; shift < 32; shift += 8)
-        {
-            uint b = (packed >> shift) & 0xFFu;
-            if (b != 0) r |= ((b & 0xF0u) | 0x0Fu) << shift;
-        }
-        return r;
-    }
+    internal static byte QuantizeGasChannel(byte b) => ReplicaEnvironment.QuantizeGasChannel(b);
+    internal static uint QuantizeGas(uint packed) => ReplicaEnvironment.QuantizeGas(packed);
 
     private static byte QuantizeDepth(float depth) =>
         depth <= 0.001f ? (byte)0 : (byte)Math.Clamp((int)MathF.Ceiling(depth * 15f), 1, 15);
@@ -72,27 +59,76 @@ internal static class ReplicaEnvironmentSync
             HostStates.Remove(map);
     }
 
-    public static bool HasPendingGasChange(Map map, float now)
+    private const int FastGasDeltaCap = 512;
+    private const int SlowGasDeltaCap = 1024;
+    private const float FastGasIntervalSec = 0.35f;
+
+    /// <summary>
+    /// Lightweight gas-and-condition-only fast path that NEVER forces a full colony panel refresh.
+    /// Only checks gas cells inside/near active viewer cameras so off-screen clouds wait for the 1s pulse.
+    /// </summary>
+    public static ReplicaEnvironment? CaptureFastGasDelta(Map map, float now, ReplicaViewportPolicy? views)
     {
         if (map == null || map.Disposed || ReplicaClientManager.IsReplicaMap(map) || map.gasGrid == null)
-            return false;
+            return null;
         if (!HostStates.TryGetValue(map, out var state) || !state.Initialized)
-            return false;
+            return null;
+        int n = map.cellIndices.NumGridCells;
+        if (n <= 0 || state.SentGas.Length != n)
+            return null;
         if (now < state.NextFastGasProbe)
-            return false;
-        state.NextFastGasProbe = now + 0.25f;
+            return null;
+        state.NextFastGasProbe = now + FastGasIntervalSec;
 
-        if (!AnyGasEverAddedRef(map.gasGrid) && !state.HadGas)
-            return false;
+        ReplicaEnvironment? delta = null;
 
-        uint[] raw = GasDensityRef(map.gasGrid);
-        int n = Math.Min(raw.Length, state.SentGas.Length);
-        for (int i = 0; i < n; i++)
+        if (AnyGasEverAddedRef(map.gasGrid) || state.HadGas)
         {
-            if (QuantizeGas(raw[i]) != state.SentGas[i])
-                return true;
+            uint[] raw = GasDensityRef(map.gasGrid);
+            int count = Math.Min(raw.Length, n);
+            bool anyRemaining = false;
+            bool overflow = false;
+            for (int i = 0; i < count; i++)
+            {
+                uint q = QuantizeGas(raw[i]);
+                if (q != 0) anyRemaining = true;
+                if (q == state.SentGas[i]) continue;
+                if (views != null)
+                {
+                    IntVec3 c = map.cellIndices.IndexToCell(i);
+                    if (!views.IsNearAnyView(c.x, c.z, 16))
+                    {
+                        anyRemaining = true;
+                        continue;
+                    }
+                }
+                delta ??= new ReplicaEnvironment();
+                if (delta.GasCells.Count < FastGasDeltaCap)
+                {
+                    delta.GasCells.Add(new GasCell(i, q));
+                    state.SentGas[i] = q;
+                }
+                else
+                {
+                    overflow = true;
+                    anyRemaining = true;
+                }
+            }
+            if (delta != null && delta.GasCells.Count > 0)
+                delta.Flags |= ReplicaEnvironmentFlags.GasDelta;
+            state.HadGas = anyRemaining || overflow;
         }
-        return false;
+
+        var curConds = ReadConditions(map);
+        if (!SameConditions(state.SentConditions, curConds))
+        {
+            delta ??= new ReplicaEnvironment();
+            delta.Conditions.AddRange(curConds);
+            delta.Flags2 |= ReplicaEnvironmentFlags2.HasConditions;
+            state.SentConditions = curConds;
+        }
+
+        return delta == null || delta.IsEmpty ? null : delta;
     }
 
     public static ReplicaEnvironment? Capture(Map map, bool initial)
@@ -247,7 +283,7 @@ internal static class ReplicaEnvironmentSync
                 uint q = QuantizeGas(raw[i]);
                 if (q != 0) anyRemaining = true;
                 if (q == state.SentGas[i]) continue;
-                if (delta.GasCells.Count < ReplicaEnvironment.MaxGasDelta)
+                if (delta.GasCells.Count < SlowGasDeltaCap)
                 {
                     delta.GasCells.Add(new GasCell(i, q));
                     state.SentGas[i] = q;

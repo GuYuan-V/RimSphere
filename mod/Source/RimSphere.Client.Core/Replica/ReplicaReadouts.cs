@@ -133,17 +133,21 @@ internal static class ReplicaReadouts
         return pawn.mindState?.IsIdle == true && GenDate.DaysPassed >= 1 ? ReplicaActivity.Idle : ReplicaActivity.None;
     }
 
-    public static void Apply(Map map, ReplicaColonyStatus? status)
+    public static void Apply(Map map, ReplicaColonyStatus? status, bool applySummary = true)
     {
         if (status == null) return;
         if (status.Forecast != null) ExplicitTimingsForecast.Apply(map, status.Forecast);
-        Latest.Clear();
-        foreach (var p in status.Colonists) Latest[p.ThingId] = p;
-        var totals = map.resourceCounter.AllCountedAmounts;
-        foreach (var def in totals.Keys.ToArray())
-            totals[def] = status.Resources.GetValueOrDefault(def.defName);
-        foreach (var (name, count) in status.Resources)
-            if (DefDatabase<ThingDef>.GetNamedSilentFail(name) is { } def) totals[def] = count;
+        bool updateSummary = applySummary || status.Colonists.Count > 0 || status.Resources.Count > 0;
+        if (updateSummary)
+        {
+            Latest.Clear();
+            foreach (var p in status.Colonists) Latest[p.ThingId] = p;
+            var totals = map.resourceCounter.AllCountedAmounts;
+            foreach (var def in totals.Keys.ToArray())
+                totals[def] = status.Resources.GetValueOrDefault(def.defName);
+            foreach (var (name, count) in status.Resources)
+                if (DefDatabase<ThingDef>.GetNamedSilentFail(name) is { } def) totals[def] = count;
+        }
 
         if (status.Turrets != null)
             try { TurretSync.Apply(map, status.Turrets); }
@@ -171,8 +175,11 @@ internal static class ReplicaReadouts
         try { ReplicaEnvironmentSync.Apply(map, status.Environment); }
         catch (Exception ex) { Log.WarningOnce($"[RimSphere] 环境与气体同步失败：{ex}", 507792); }
 
-        foreach (Pawn pawn in map.mapPawns.SpawnedPawnsInFaction(Faction.OfPlayer))
-            if (ReplicaClientManager.TryGetPuppetState(pawn, out var state)) ApplyNeeds(state);
+        if (updateSummary)
+        {
+            foreach (Pawn pawn in map.mapPawns.SpawnedPawnsInFaction(Faction.OfPlayer))
+                if (ReplicaClientManager.TryGetPuppetState(pawn, out var state)) ApplyNeeds(state);
+        }
     }
 
     public static void OnBuilt(Map map)

@@ -1037,7 +1037,7 @@ public static partial class ReplicaClientManager
         }
 
         // Reconcile only after new objects in this update have their remote IDs.
-        ReplicaReadouts.Apply(map, batch.ColonyStatus);
+        ReplicaReadouts.Apply(map, batch.ColonyStatus, applySummary: batch.HasEnvSync);
         ReplicaReadouts.ApplyCombat(map, batch);
         if (batch.ColonyStatus?.FogMask is { Length: > 0 } mask)
         {

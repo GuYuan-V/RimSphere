@@ -39,7 +39,33 @@ public sealed class ReplicaColonyStatus
     // status must not erase any earlier update before the viewer has seen it.
     internal ReplicaColonyStatus WithPrevious(ReplicaColonyStatus prior)
     {
-        var copy = (ReplicaColonyStatus)MemberwiseClone();
+        ReplicaColonyStatus copy;
+        if (Resources.Count == 0 && Colonists.Count == 0 && (prior.Resources.Count > 0 || prior.Colonists.Count > 0))
+        {
+            copy = new ReplicaColonyStatus
+            {
+                WorkSchedule = WorkSchedule,
+                Research = Research,
+                Plans = Plans,
+                Zones = Zones,
+                Sleep = Sleep,
+                Items = Items,
+                Bills = Bills,
+                Pawns = Pawns,
+                Fields = Fields,
+                Cargo = Cargo,
+                Forecast = Forecast,
+                Environment = Environment,
+                Turrets = Turrets,
+                FogMask = FogMask
+            };
+            foreach (var (k, v) in prior.Resources) copy.Resources[k] = v;
+            copy.Colonists.AddRange(prior.Colonists);
+        }
+        else
+        {
+            copy = (ReplicaColonyStatus)MemberwiseClone();
+        }
         if (copy.FogMask.Length == 0) copy.FogMask = prior.FogMask;
         copy.WorkSchedule ??= prior.WorkSchedule;
         copy.Research ??= prior.Research;

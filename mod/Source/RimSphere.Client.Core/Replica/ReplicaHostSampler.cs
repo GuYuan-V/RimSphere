@@ -519,12 +519,6 @@ public static class ReplicaHostSampler
             if (speedChanged) session.Walks.Clear();
             bool envSyncDue = now >= session.NextEnvSyncRealtime || speedChanged ||
                 !string.Equals(curWeather, session.LastSentWeatherDef, StringComparison.Ordinal);
-            if (!envSyncDue && session.ViewerCount > session.HostileFoggedViewers.Count &&
-                ReplicaEnvironmentSync.HasPendingGasChange(sessionMap, now))
-            {
-                RequestPanelRefresh(sessionMap);
-                envSyncDue = now >= session.NextEnvSyncRealtime;
-            }
             if (envSyncDue)
             {
                 session.LastPanelCapture = now;
@@ -550,6 +544,13 @@ public static class ReplicaHostSampler
                     }
                     session.Letters.CheckOpenStack();
                 }
+            }
+            else if (session.ViewerCount > session.HostileFoggedViewers.Count)
+            {
+                var fastEnv = ReplicaEnvironmentSync.CaptureFastGasDelta(
+                    sessionMap, now, session.UsingViews ? session.Views : null);
+                if (fastEnv != null)
+                    batch.ColonyStatus = new ReplicaColonyStatus { Environment = fastEnv };
             }
 
             // A letter can be dismissed before the next one-second map update.
@@ -782,7 +783,7 @@ public static class ReplicaHostSampler
             // colony refresh to keep native visuals moving. No idle traffic on pause.
             bool clockDue = batch.HostTimeSpeed != 0 && now - session.LastClock >= .20f &&
                 session.ViewerCount > session.HostileFoggedViewers.Count;
-            if (!clockDue && !batch.HasEnvSync && !batch.HasRightPanelSync && batch.Turrets == null && batch.Suppression == null && batch.WorkProgress == null && batch.PawnDeltas.Count == 0 && batch.CombatVisuals.Count == 0 && batch.CustomDeltaBlob.Length == 0)
+            if (!clockDue && !batch.HasEnvSync && !batch.HasRightPanelSync && batch.ColonyStatus == null && batch.Turrets == null && batch.Suppression == null && batch.WorkProgress == null && batch.PawnDeltas.Count == 0 && batch.CombatVisuals.Count == 0 && batch.CustomDeltaBlob.Length == 0)
             {
                 RecordSample(session, batch, started);
                 continue;

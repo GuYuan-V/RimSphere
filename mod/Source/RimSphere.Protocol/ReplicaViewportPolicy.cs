@@ -67,6 +67,19 @@ public sealed class ReplicaViewportPolicy
         return true;
     }
 
+    public bool IsNearAnyView(int x, int z, int pad = 16)
+    {
+        if (!_enabled || !UsingViews || _views.Count == 0) return true;
+        foreach (var view in _views.Values)
+        {
+            if (!view.Active) return true;
+            if (x >= view.Left - pad && x <= view.Right + pad &&
+                z >= view.Bottom - pad && z <= view.Top + pad)
+                return true;
+        }
+        return false;
+    }
+
     // Bounds are inclusive. Use rectangular rings so zooming out protects the corners too.
     public int IntervalMs(int x, int z, byte flags)
     {

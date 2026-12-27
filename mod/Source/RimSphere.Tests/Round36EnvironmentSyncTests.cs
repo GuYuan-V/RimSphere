@@ -1,4 +1,5 @@
 using RimSphere.Protocol;
+using RimSphere.Transport;
 using Xunit;
 
 namespace RimSphere.Tests;
@@ -177,5 +178,117 @@ public sealed class Round36EnvironmentSyncTests
         Assert.Null(decoded.ColonyStatus?.Environment);
         Assert.Equal("预计 2 天后袭击", decoded.ColonyStatus?.Forecast?.Label);
         Assert.Equal(0x12345678u, decoded.PawnDeltas[0].WalkRoute);
+    }
+
+    [Fact]
+    public void ViewportPolicy_IsNearAnyView_RespectsPaddingAndFallback()
+    {
+        var policy = new ReplicaViewportPolicy();
+        // No views / not active -> fallback true so gas isn't suppressed blindly.
+        Assert.True(policy.IsNearAnyView(10, 10));
+
+        policy.Expect("v1", 1);
+        policy.Report(new ReplicaViewportPacket
+        {
+            ViewerId = "v1",
+            SnapshotId = 1,
+            Active = true,
+            MinX = 100,
+            MinZ = 100,
+            MaxX = 140,
+            MaxZ = 130
+        }, 250, 250, 1000);
+        Assert.True(policy.BeginSample(true, 1, 1500));
+
+        Assert.True(policy.IsNearAnyView(120, 115, 16)); // inside
+        Assert.True(policy.IsNearAnyView(84, 100, 16));  // exact pad edge
+        Assert.True(policy.IsNearAnyView(156, 146, 16)); // exact corner pad
+        Assert.False(policy.IsNearAnyView(83, 100, 16)); // outside pad
+        Assert.False(policy.IsNearAnyView(200, 200, 16)); // far outside
+
+        // Disabled viewport optimization -> always true.
+        Assert.False(policy.BeginSample(false, 1, 1600));
+        Assert.True(policy.IsNearAnyView(200, 200, 16));
+    }
+
+    [Fact]
+    public void CatchUpMerge_GasOnlyStatus_PreservesPriorResourcesAndColonists()
+    {
+        var full = MakeBaseBatch(withForecast: false, withWalk: false);
+        full.ColonyStatus!.Resources["Steel"] = 420;
+        full.ColonyStatus.Colonists.Add(new ReplicaColonistStatus(101, 80, 70, 60, ReplicaActivity.None, "Hauling"));
+        full.ColonyStatus.Environment = new ReplicaEnvironment { Flags = ReplicaEnvironmentFlags.GasDelta };
+        full.ColonyStatus.Environment.GasCells.Add(new GasCell(10, 0x00_00_E0_00u));
+
+        var fastGas = new ReplicaDeltaBatchPacket
+        {
+            SettlementKey = "s_env",
+            Sequence = 8,
+            HostSimTime = 13.0f,
+            HostTimeSpeed = 1,
+            HasEnvSync = false,
+            ColonyStatus = new ReplicaColonyStatus
+            {
+                Environment = new ReplicaEnvironment { Flags = ReplicaEnvironmentFlags.GasDelta }
+            }
+        };
+        fastGas.ColonyStatus.Environment.GasCells.Add(new GasCell(10, 0u));
+        fastGas.ColonyStatus.Environment.GasCells.Add(new GasCell(11, 0x00_00_60_00u));
+
+        var merged = ReplicaCatchUp.Merge([full, fastGas]);
+        Assert.NotNull(merged.ColonyStatus);
+        Assert.Equal(420, merged.ColonyStatus!.Resources["Steel"]);
+        Assert.Single(merged.ColonyStatus.Colonists);
+        Assert.Equal(101, merged.ColonyStatus.Colonists[0].ThingId);
+        Assert.Equal([new GasCell(10, 0u), new GasCell(11, 0x00_00_60_00u)], merged.ColonyStatus.Environment!.GasCells);
+    }
+
+    [Fact]
+    public async Task FastGasOnlyDeltaBatch_CompressesCompactlyAndRoundTrips()
+    {
+        var env = new ReplicaEnvironment { Flags = ReplicaEnvironmentFlags.GasDelta };
+        for (int i = 0; i < 200; i++)
+            env.GasCells.Add(new GasCell(5000 + i, ReplicaEnvironment.QuantizeGas(0x00_00_98_00u)));
+
+        var batch = new ReplicaDeltaBatchPacket
+        {
+            SettlementKey = "s_env",
+            Sequence = 9,
+            HostFrameMs = 123456,
+            HostTicksGame = 9000,
+            HostTimeSpeed = 1,
+            HasEnvSync = false,
+            ColonyStatus = new ReplicaColonyStatus { Environment = env }
+        };
+
+        var frame = FrameCodec.Encode(batch);
+        Assert.True(frame.WireBytes < 1500, $"Expected compact gas-only frame (<1500 B), got {frame.WireBytes} B");
+        using var ms = new MemoryStream(frame.Buffer);
+        var readResult = await FrameCodec.ReadPacketAsync(ms, CancellationToken.None);
+        Assert.NotNull(readResult);
+        var decoded = (ReplicaDeltaBatchPacket)readResult!.Value.Packet;
+        Assert.False(decoded.HasEnvSync);
+        Assert.NotNull(decoded.ColonyStatus?.Environment);
+        Assert.Equal(200, decoded.ColonyStatus!.Environment!.GasCells.Count);
+        Assert.Equal(0x00_00_A0_00u, decoded.ColonyStatus.Environment.GasCells[0].Packed);
+    }
+
+    [Theory]
+    [InlineData(0, 0)]
+    [InlineData(1, 8)]
+    [InlineData(15, 8)]
+    [InlineData(16, 32)]
+    [InlineData(32, 32)]
+    [InlineData(47, 32)]
+    [InlineData(48, 64)]
+    [InlineData(152, 160)]
+    [InlineData(239, 224)]
+    [InlineData(240, 255)]
+    [InlineData(255, 255)]
+    public void QuantizeGas_UsesCenteredNineLevelMapping(byte input, byte expected)
+    {
+        Assert.Equal(expected, ReplicaEnvironment.QuantizeGasChannel(input));
+        uint packed = (uint)input << 8;
+        Assert.Equal((uint)expected << 8, ReplicaEnvironment.QuantizeGas(packed));
     }
 }

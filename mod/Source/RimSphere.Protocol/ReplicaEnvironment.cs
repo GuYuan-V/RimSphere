@@ -42,6 +42,26 @@ public sealed class ReplicaEnvironment
     public const int MaxConditions = 32;
     public const int MaxDefNameLength = 256;
 
+    /// <summary>
+    /// Quantize an 8-bit gas channel into 9 centered visual levels (0 stays 0) so thin cells
+    /// don't bias upward and fade speed matches the host without churning every diffusion tick.
+    /// </summary>
+    public static byte QuantizeGasChannel(byte b) =>
+        b == 0 ? (byte)0
+        : b < 16 ? (byte)8
+        : b >= 240 ? (byte)255
+        : (byte)((b + 16) & 0xE0);
+
+    public static uint QuantizeGas(uint packed)
+    {
+        if (packed == 0) return 0;
+        uint s = QuantizeGasChannel((byte)(packed & 0xFFu));
+        uint t = QuantizeGasChannel((byte)((packed >> 8) & 0xFFu));
+        uint r = QuantizeGasChannel((byte)((packed >> 16) & 0xFFu));
+        uint d = QuantizeGasChannel((byte)((packed >> 24) & 0xFFu));
+        return s | (t << 8) | (r << 16) | (d << 24);
+    }
+
     private const byte Marker0 = 0x7B;
     private const byte Marker1 = 0xE5;
 
