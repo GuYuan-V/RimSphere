@@ -346,6 +346,19 @@ public sealed class ServerDatabase : IDisposable
         }
     }
 
+    public PlayerRole GetPlayerRole(string playerId)
+    {
+        if (string.IsNullOrWhiteSpace(playerId)) return PlayerRole.Player;
+        lock (_dbLock)
+        {
+            using var cmd = _conn.CreateCommand();
+            cmd.CommandText = "SELECT role FROM players WHERE player_id = $id";
+            cmd.Parameters.AddWithValue("$id", playerId.Trim());
+            object? val = cmd.ExecuteScalar();
+            return val is long r ? (PlayerRole)(int)r : val is int i ? (PlayerRole)i : PlayerRole.Player;
+        }
+    }
+
     public bool IsPlayerMuted(string playerId)
     {
         long now = DateTimeOffset.UtcNow.ToUnixTimeSeconds();

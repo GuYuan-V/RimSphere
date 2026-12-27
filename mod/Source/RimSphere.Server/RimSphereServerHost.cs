@@ -22,6 +22,7 @@ public sealed class ClientSession
     internal volatile HostedColony? Hosting;
     internal string PendingCoopKey = string.Empty;
     public string ApprovedCoopKey { get; set; } = string.Empty;
+    internal readonly HashSet<string> SilentInspectKeys = new(StringComparer.OrdinalIgnoreCase);
     // Permissions belong to this connection's current membership. They must
     // never follow a player ID into another room or a replacement connection.
     internal ColonyPermissionFlags CoopPermissions;
@@ -391,8 +392,13 @@ public sealed class RimSphereServerHost : IAsyncDisposable
 
         if (Config.BlockDevMode && hello.DevModeEnabled)
         {
-            RejectAndClose(session, RejectReason.DevModeBlocked, "Developer mode is disabled on this server.");
-            return false;
+            bool isAdmin = PlayerIdentityRules.MatchesAdminEntry(Config.AdminPlayerIds, hello.PlayerId) ||
+                (!string.IsNullOrWhiteSpace(hello.PlayerId) && Database.GetPlayerRole(hello.PlayerId) >= PlayerRole.Admin);
+            if (!isAdmin)
+            {
+                RejectAndClose(session, RejectReason.DevModeBlocked, "服务器已禁止普通玩家开启开发者模式，请关闭开发者模式后重连。");
+                return false;
+            }
         }
 
         if (_sessionsByPlayerId.Count >= Config.MaxPlayers)
@@ -475,6 +481,7 @@ public sealed class RimSphereServerHost : IAsyncDisposable
             RequiresPassword = hello.SupportsRoomInfo && !string.IsNullOrEmpty(Config.Password),
             SupportsWorldPointer = hello.SupportsRoomInfo,
             SupportsTravel = hello.SupportsRoomInfo,
+            ServerBlockDevMode = Config.BlockDevMode,
             AssignedPlayerId = auth.PlayerId,
             IssuedAuthToken = auth.IssuedToken,
             Role = auth.Role,
@@ -862,6 +869,7 @@ public sealed class RimSphereServerHost : IAsyncDisposable
     {
         if (session.WorldPointerVisible) BroadcastWorldPointer(session, new WorldPointerPacket());
         session.PendingCoopKey = string.Empty;
+        session.SilentInspectKeys.Clear();
         session.LeaveCoop();
         if (session.Hosting != null)
         {
@@ -876,17 +884,22 @@ public sealed class RimSphereServerHost : IAsyncDisposable
     private void StartViewing(string key, string viewer)
     {
         if (!TryGetLiveHost(key, out _)) return;
-        if (_sessionsByPlayerId.TryGetValue(viewer, out var peer) && peer.IsManaging(key))
-            peer.Viewport = null;
+        bool silent = false;
+        if (_sessionsByPlayerId.TryGetValue(viewer, out var peer))
+        {
+            silent = peer.SilentInspectKeys.Contains(key);
+            if (peer.IsManaging(key)) peer.Viewport = null;
+        }
         int count = ReplicaRouter.Subscribe(key, viewer, out _);
         NotifyHostStreamState(key, count, shouldStream: true, requestSnapshot: true, targetViewerId: viewer,
-            isHostileFoggedViewer: IsAttacker(key, viewer));
+            isHostileFoggedViewer: !silent && IsAttacker(key, viewer));
     }
 
     private void StopViewing(string key, string viewer)
     {
         if (_sessionsByPlayerId.TryGetValue(viewer, out var old))
         {
+            old.SilentInspectKeys.Remove(key);
             if (old.IsManaging(key)) old.LeaveCoop();
             old.ClearViewport(key);
             if (old.Motion.Matches(key)) old.Motion.Reset();
@@ -896,6 +909,15 @@ public sealed class RimSphereServerHost : IAsyncDisposable
         // A departure matters even with other viewers remaining: stop sampling this
         // attacker's line of sight and restore the correct friendly-viewer count.
         NotifyHostStreamState(key, count, shouldStream: count > 0, requestSnapshot: false, targetViewerId: viewer);
+    }
+
+    private int CountSilentViewers(string settlementKey)
+    {
+        int silent = 0;
+        foreach (string id in ReplicaRouter.GetViewers(settlementKey))
+            if (_sessionsByPlayerId.TryGetValue(id, out var s) && s.SilentInspectKeys.Contains(settlementKey))
+                silent++;
+        return silent;
     }
 
     private void HandleReplicaSubscribe(ClientSession viewer, ReplicaSubscribePacket sub)
@@ -911,6 +933,23 @@ public sealed class RimSphereServerHost : IAsyncDisposable
                 });
                 return;
             }
+            if (sub.SilentSpectate)
+            {
+                if (viewer.Role < PlayerRole.Admin)
+                {
+                    viewer.Connection.TryEnqueue(new ServerNoticePacket
+                    {
+                        Code = "PERM_DENIED", Message = "只有管理员才能使用隐身巡查模式。", IsWarning = true
+                    });
+                    return;
+                }
+                viewer.SilentInspectKeys.Add(sub.TargetSettlementKey);
+                Database.WriteAudit("INFO", "ADMIN_INSPECT", viewer.PlayerId,
+                    $"Admin '{viewer.DisplayName}' started silent inspection of '{sub.TargetSettlementKey}'.");
+                StartViewing(sub.TargetSettlementKey, viewer.PlayerId);
+                return;
+            }
+            viewer.SilentInspectKeys.Remove(sub.TargetSettlementKey);
             // A hostile may rejoin an existing battle, but never open an unfiltered
             // spectator view before an assault or after retreat.
             if (!IsAttacker(sub.TargetSettlementKey, viewer.PlayerId) &&
@@ -1587,7 +1626,9 @@ public sealed class RimSphereServerHost : IAsyncDisposable
                 TargetViewerId = targetViewerId,
                 IsHostileFoggedViewer = isHostileFoggedViewer,
                 PositionMode = shouldStream && viewerCount > 0
-                    ? PositionModeFor(host, settlementKey) : ReplicaPositionMode.Coordinates
+                    ? PositionModeFor(host, settlementKey) : ReplicaPositionMode.Coordinates,
+                SilentViewerCount = shouldStream && viewerCount > 0
+                    ? CountSilentViewers(settlementKey) : 0
             });
         }
     }

@@ -225,12 +225,15 @@ internal static class CoopAccess
 
     internal static void UpdateTools()
     {
+        bool serverLocked = RimSphereRuntime.Welcomed &&
+            RimSphereRuntime.ServerBlockDevMode &&
+            RimSphereRuntime.LocalRole < PlayerRole.Admin;
         bool guest = ReplicaClientManager.ShouldIsolatePureCoopReplica ||
             RimSphereRuntime.Welcomed && (RimSphereRuntime.ActiveMode == PlayMode.PureCoop ||
                 _guestKey.Length > 0 || ReplicaClientManager.HasActiveReplica);
-        bool restrict = guest && (_guestKey.Length == 0 ||
+        bool restrict = serverLocked || (guest && (_guestKey.Length == 0 ||
             (ReplicaClientManager.ActiveSettlementKey.Length != 0 && ReplicaClientManager.ActiveSettlementKey != _guestKey) ||
-            !ReplicaClientManager.CurrentPermissions.HasFlag(Rights.DeveloperTools));
+            !ReplicaClientManager.CurrentPermissions.HasFlag(Rights.DeveloperTools)));
         if (_restricted == restrict) return;
         _restricted = restrict;
         if (!restrict) return;

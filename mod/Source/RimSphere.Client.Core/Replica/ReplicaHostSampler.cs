@@ -20,6 +20,9 @@ public static class ReplicaHostSampler
         public required string SettlementKey { get; init; }
         public Map? Map;
         public bool HadBoundMap;
+        public int SilentViewerCount;
+        public Map? PendingSwitchMap;
+        public float PendingSwitchAt;
         public uint Sequence;
         public readonly List<MapDeltaEvent> PendingEvents = new();
         public readonly Dictionary<int, Thing> ChangedForbids = new();
@@ -61,6 +64,8 @@ public static class ReplicaHostSampler
         public void ResetForMap(Map newMap)
         {
             Map = newMap;
+            PendingSwitchMap = null;
+            PendingSwitchAt = 0f;
             PendingEvents.Clear();
             ChangedForbids.Clear();
             Shots = new();
@@ -110,7 +115,7 @@ public static class ReplicaHostSampler
         get
         {
             int sum = 0;
-            foreach (var s in SessionsByKey.Values) sum += s.ViewerCount;
+            foreach (var s in SessionsByKey.Values) sum += Math.Max(0, s.ViewerCount - s.SilentViewerCount);
             return sum;
         }
     }
@@ -165,14 +170,14 @@ public static class ReplicaHostSampler
         var comp = Current.Game?.GetComponent<RimSphereGameComponent>();
         if (comp != null && string.Equals(comp.SettlementKey, settlementKey, StringComparison.OrdinalIgnoreCase))
         {
-            if (UI.ColonyName.FindLocalHomeMap() is { Disposed: false } active)
+            if (UI.ColonyName.FindActiveStreamMap() is { Disposed: false } active)
                 return active;
         }
 
         if (SessionsByKey.TryGetValue(settlementKey, out var s) && s.Map is { Disposed: false })
             return s.Map;
 
-        return UI.ColonyName.FindLocalHomeMap();
+        return UI.ColonyName.FindActiveStreamMap();
     }
 
     public static void OnStreamState(ReplicaStreamStatePacket pkt)
@@ -218,6 +223,7 @@ public static class ReplicaHostSampler
         }
 
         session.ViewerCount = pkt.ViewerCount;
+        session.SilentViewerCount = Math.Clamp(pkt.SilentViewerCount, 0, pkt.ViewerCount);
         session.PositionMode = pkt.PositionMode;
         session.Walks.Clear();
         if (!string.IsNullOrEmpty(pkt.TargetViewerId))
@@ -441,44 +447,38 @@ public static class ReplicaHostSampler
 
             if (session.Map != targetMap)
             {
-                if (session.Map != null) SessionsByMap.Remove(session.Map);
-                if (session.HadBoundMap && session.ViewerCount > session.HostileFoggedViewers.Count)
+                if (session.Map is { Disposed: false })
                 {
-                    session.Map = null;
-                    session.FriendlyViewers.Clear();
-                    RimSphereRuntime.RegisterOrSyncLocalHomeSettlement(mapChanged: true);
-                    string newName = UI.ColonyName.Read(targetMap);
-                    RimSphereLog.Info("REPLICA", $"房主地图已切换至 {targetMap.Tile}（{newName}），已通知共管玩家重新申请加入共管。");
-                    Messages.Message($"已切换至新地图「{newName}」，已通知共管队友重新申请加入。", MessageTypeDefOf.NeutralEvent, false);
-                    if (session.HostileFoggedViewers.Count > 0)
+                    if (!ReferenceEquals(session.PendingSwitchMap, targetMap))
                     {
-                        session.ResetForMap(targetMap);
-                        session.HadBoundMap = true;
-                        SessionsByMap[targetMap] = session;
-                        TrackExistingProjectiles(session, targetMap);
-                        foreach (string attackerId in session.HostileFoggedViewers)
-                            SendInitialSnapshot(session, attackerId, isHostileFogged: true);
+                        session.PendingSwitchMap = targetMap;
+                        session.PendingSwitchAt = now + 0.75f;
+                        continue;
                     }
-                    else
-                    {
-                        SessionsByKey.Remove(session.SettlementKey);
-                        IsSamplingAny = SessionsByKey.Count > 0;
-                    }
-                    continue;
+                    if (now < session.PendingSwitchAt)
+                        continue;
                 }
+                if (session.Map != null) SessionsByMap.Remove(session.Map);
                 session.ResetForMap(targetMap);
                 session.HadBoundMap = true;
                 SessionsByMap[targetMap] = session;
                 TrackExistingProjectiles(session, targetMap);
-                RimSphereRuntime.RegisterOrSyncLocalHomeSettlement();
+                RimSphereRuntime.RegisterOrSyncLocalHomeSettlement(mapChanged: false);
                 World.TravelSync.ResetFeed(session.SettlementKey);
                 if (session.ViewerCount > session.HostileFoggedViewers.Count)
                     SendInitialSnapshot(session, string.Empty, isHostileFogged: false);
                 foreach (string attackerId in session.HostileFoggedViewers)
                     SendInitialSnapshot(session, attackerId, isHostileFogged: true);
-                RimSphereLog.Info("REPLICA", $"房主地图已切换至 {targetMap.Tile}（{UI.ColonyName.Read(targetMap)}），已自动向 {session.ViewerCount} 名共管/观战玩家推送新快照。");
+                if (session.ViewerCount > session.SilentViewerCount)
+                {
+                    string newName = UI.ColonyName.Read(targetMap);
+                    RimSphereLog.Info("REPLICA", $"房主地图已切换至 {targetMap.Tile}（{newName}），已自动无缝跟随并推送新快照。");
+                    Messages.Message($"共管画面已自动跟随切换至「{newName}」。", MessageTypeDefOf.NeutralEvent, false);
+                }
                 continue;
             }
+            session.PendingSwitchMap = null;
+            session.PendingSwitchAt = 0f;
 
             Map sessionMap = targetMap;
             long started = System.Diagnostics.Stopwatch.GetTimestamp();

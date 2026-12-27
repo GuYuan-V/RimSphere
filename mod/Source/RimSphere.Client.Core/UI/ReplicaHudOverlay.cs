@@ -34,19 +34,34 @@ public static class Patch_ReplicaHudBanner
 
         bool isBattle = WarClientManager.ActiveBattle != null &&
                         string.Equals(WarClientManager.ActiveBattle.TargetSettlementKey, ReplicaClientManager.ActiveSettlementKey, StringComparison.OrdinalIgnoreCase);
+        bool isSilent = !isBattle && ReplicaClientManager.IsSilentInspecting;
 
-        float width = isBattle ? 794f : 694f;
+        float width = isBattle ? 794f : 680f;
         float x = (Verse.UI.screenWidth - width) * 0.5f;
         Rect bar = new Rect(x, 8f, width, 34f);
 
-        Color bg = isBattle ? new Color(0.32f, 0.08f, 0.08f, 0.90f) : new Color(0.08f, 0.16f, 0.24f, 0.90f);
-        Widgets.DrawBoxSolidWithOutline(bar, bg, isBattle ? new Color(1f, 0.4f, 0.35f) : new Color(0.45f, 0.8f, 1f), 1);
+        Color bg = isBattle
+            ? new Color(0.32f, 0.08f, 0.08f, 0.90f)
+            : isSilent
+                ? new Color(0.18f, 0.10f, 0.28f, 0.92f)
+                : new Color(0.08f, 0.16f, 0.24f, 0.90f);
+        Color outline = isBattle
+            ? new Color(1f, 0.4f, 0.35f)
+            : isSilent
+                ? new Color(0.75f, 0.55f, 1f)
+                : new Color(0.45f, 0.8f, 1f);
+        Widgets.DrawBoxSolidWithOutline(bar, bg, outline, 1);
 
         var stats = RimSphereRuntime.Transport.Telemetry;
         string colonyLabel = ReplicaClientManager.ActiveParent?.SettlementLabel ?? ReplicaClientManager.ActiveSettlementKey;
-        string modeTag = isBattle ? "实时战争迷雾攻防" : "实时镜像共管";
+        string modeTag = isBattle
+            ? "实时战争迷雾攻防"
+            : isSilent
+                ? "管理员隐身巡查（对方无感知）"
+                : "实时镜像共管";
         string text = $"【{modeTag}】{colonyLabel} ｜ {RimSphereRuntime.Transport.PingMs}ms ｜ ↑{BandwidthTracker.FormatRate(stats.SentBytesPerSec)} ↓{BandwidthTracker.FormatRate(stats.RecvBytesPerSec)}";
 
+        float labelWidth = bar.width - (isBattle ? 264f : 162f);
         GameFont prevFont = Text.Font;
         TextAnchor prevAnchor = Text.Anchor;
         Color prevColor = GUI.color;
@@ -55,7 +70,7 @@ public static class Patch_ReplicaHudBanner
             Text.Font = GameFont.Small;
             Text.Anchor = TextAnchor.MiddleLeft;
             GUI.color = Color.white;
-            Widgets.Label(new Rect(bar.x + 10f, bar.y, bar.width - 264f, bar.height), text);
+            Widgets.Label(new Rect(bar.x + 10f, bar.y, labelWidth, bar.height), text.Truncate(labelWidth));
         }
         finally
         {
@@ -68,11 +83,6 @@ public static class Patch_ReplicaHudBanner
         {
             if (Widgets.ButtonText(new Rect(bar.xMax - 250f, bar.y + 4f, 94f, 26f), "撤离部队"))
                 WarClientManager.RequestRetreatFromActiveBattle();
-        }
-        else
-        {
-            if (Widgets.ButtonText(new Rect(bar.xMax - 250f, bar.y + 4f, 94f, 26f), "远程工作表"))
-                Find.WindowStack.Add(new Dialog_RemoteWorkMatrix(ReplicaClientManager.ActiveSettlementKey));
         }
 
         if (Widgets.ButtonText(new Rect(bar.xMax - 150f, bar.y + 4f, 90f, 26f), "退出镜像"))

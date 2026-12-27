@@ -158,6 +158,7 @@ public static partial class ReplicaClientManager
     }
     public static string ActiveSettlementKey { get; private set; } = string.Empty;
     public static ColonyPermissionFlags CurrentPermissions { get; set; } = ColonyPermissionFlags.View;
+    public static bool IsSilentInspecting { get; private set; }
     public static bool HasActiveReplica => ActiveMap != null && !ActiveMap.Disposed;
     // Never freeze or clean up a real colony based on the connection mode or a matching seed.
     public static bool ShouldIsolatePureCoopReplica =>
@@ -257,16 +258,22 @@ public static partial class ReplicaClientManager
             OnHostColonyClosed("已结束当前共管，正在返回主菜单...");
     }
 
-    public static void SubscribeToColony(string settlementKey, bool requestControl = true)
+    public static void SubscribeToColony(string settlementKey, bool requestControl = true, bool silentSpectate = false)
     {
         if (!RimSphereRuntime.IsConnected || string.IsNullOrWhiteSpace(settlementKey)) return;
         ActiveSettlementKey = settlementKey;
+        IsSilentInspecting = silentSpectate;
         RimSphereRuntime.Transport.Send(new ReplicaSubscribePacket
         {
             TargetSettlementKey = settlementKey,
-            RequestControl = requestControl
+            RequestControl = requestControl,
+            SilentSpectate = silentSpectate
         });
-        Messages.Message($"正在连接「{settlementKey}」实时镜像地图...", MessageTypeDefOf.NeutralEvent, false);
+        Messages.Message(
+            silentSpectate
+                ? "正在以管理员隐身模式进入目标殖民地实时画面..."
+                : $"正在连接「{settlementKey}」实时镜像地图...",
+            MessageTypeDefOf.NeutralEvent, false);
     }
 
     public static void BeginPureCoopEntryIfNeeded(string settlementKey)
@@ -367,7 +374,7 @@ public static partial class ReplicaClientManager
         }
     }
 
-    private static void ResetActiveReplica(bool notifyServer, bool releaseWithShell = false)
+    private static void ResetActiveReplica(bool notifyServer, bool releaseWithShell = false, bool preserveCurrentMapForSwap = false)
     {
         World.TravelSync.CloseView(releaseWithShell);
         if (!notifyServer)
@@ -376,6 +383,8 @@ public static partial class ReplicaClientManager
             _pendingEntrySnapshot = null;
             _pendingEntrySettlementKey = string.Empty;
         }
+        if (!preserveCurrentMapForSwap)
+            IsSilentInspecting = false;
 
         string prevKey = ActiveSettlementKey;
         _spawningPawns = false;
@@ -410,27 +419,30 @@ public static partial class ReplicaClientManager
 
         // Removing the only map forces the temporary planet renderer on while it is being disposed.
         // Let the scene change dispose that map together with its world instead.
-        if (ActiveParent != null && !releaseWithShell)
+        if (!preserveCurrentMapForSwap)
         {
-            try
+            if (ActiveParent != null && !releaseWithShell)
             {
-                Map? map = ActiveParent.Map;
-                if (map != null && Find.CurrentMap == map)
+                try
                 {
-                    Map? home = Find.Maps?.FirstOrDefault(m => !IsReplicaMap(m));
-                    if (home != null) Current.Game.CurrentMap = home;
+                    Map? map = ActiveParent.Map;
+                    if (map != null && Find.CurrentMap == map)
+                    {
+                        Map? home = Find.Maps?.FirstOrDefault(m => !IsReplicaMap(m));
+                        if (home != null) Current.Game.CurrentMap = home;
+                    }
+                    if (map != null && !map.Disposed)
+                        Current.Game?.DeinitAndRemoveMap(map, notifyPlayer: false);
+                    if (Find.WorldObjects != null && Find.WorldObjects.Contains(ActiveParent))
+                        Find.WorldObjects.Remove(ActiveParent);
                 }
-                if (map != null && !map.Disposed)
-                    Current.Game?.DeinitAndRemoveMap(map, notifyPlayer: false);
-                if (Find.WorldObjects != null && Find.WorldObjects.Contains(ActiveParent))
-                    Find.WorldObjects.Remove(ActiveParent);
+                catch (Exception ex)
+                {
+                    Log.Warning($"[RimSphere.Replica] Clean close warning: {ex.Message}");
+                }
             }
-            catch (Exception ex)
-            {
-                Log.Warning($"[RimSphere.Replica] Clean close warning: {ex.Message}");
-            }
+            ActiveParent = null;
         }
-        ActiveParent = null;
 
         ActiveSettlementKey = string.Empty;
         HasSyncedHostLocation = false;
@@ -530,12 +542,16 @@ public static partial class ReplicaClientManager
         string savedOpenedKey = _lastOpenedSettlementKey;
         uint savedOpenedId = _lastOpenedSnapshotId;
         var savedViewport = _viewport;
+        LiveReplicaMapParent? oldParent = ActiveParent;
+        Map? oldMap = oldParent?.Map;
+        bool wasSilent = IsSilentInspecting;
 
         RimSphereLog.Info("REPLICA", $"正在打开「{snap.SettlementName}」实时镜像地图（{snap.SizeX}x{snap.SizeZ}，{snap.Things.Count} 物体，{snap.Pawns.Count} 小人）");
-        ResetActiveReplica(notifyServer: false);
+        ResetActiveReplica(notifyServer: false, preserveCurrentMapForSwap: oldParent != null);
         _lastOpenedSettlementKey = savedOpenedKey;
         _lastOpenedSnapshotId = savedOpenedId;
         _viewport = savedViewport;
+        IsSilentInspecting = wasSilent;
         ActiveSettlementKey = snap.SettlementKey;
 
         var parent = (LiveReplicaMapParent)WorldObjectMaker.MakeWorldObject(RimSphereDefOf.RimSphere_LiveReplicaParent);
@@ -554,10 +570,34 @@ public static partial class ReplicaClientManager
 
         ActiveParent = parent;
         Current.Game.CurrentMap = map;
+        if (Find.World?.renderer != null && Find.World.renderer.wantedMode != RimWorld.Planet.WorldRenderMode.None)
+            Find.World.renderer.wantedMode = RimWorld.Planet.WorldRenderMode.None;
 
         // Focus camera directly on host colonists' center instead of empty map corner/center.
         IntVec3 focusCell = ComputeHostColonistsFocusCell(map, snap);
         CameraJumper.TryJump(focusCell, map);
+
+        // Dispose the previous replica map AFTER the new map is active so RimWorld never drops to 0 maps.
+        if (oldParent != null && !ReferenceEquals(oldParent, parent))
+        {
+            try
+            {
+                Find.Selector?.ClearSelection();
+                if (oldMap != null && !oldMap.Disposed)
+                    Current.Game.DeinitAndRemoveMap(oldMap, notifyPlayer: false);
+                if (Find.WorldObjects != null && Find.WorldObjects.Contains(oldParent))
+                    Find.WorldObjects.Remove(oldParent);
+            }
+            catch (Exception ex)
+            {
+                RimSphereLog.Warn("REPLICA", $"切换清理旧镜像地图告警：{ex.Message}");
+            }
+            if (Find.UIRoot is UIRoot_Play playUi && playUi.mapUI != null)
+            {
+                playUi.mapUI.colonistBar?.MarkColonistsDirty();
+                MainTabWindowUtility.NotifyAllPawnTables_PawnsChanged();
+            }
+        }
 
         ApplyHostClock(snap.HostTicksGame, snap.HostTimeSpeed, snap.HostGameStartAbsTick);
         ReplicaWorkProgress.Apply(snap.WorkProgress);

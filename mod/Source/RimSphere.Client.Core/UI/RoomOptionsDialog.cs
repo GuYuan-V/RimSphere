@@ -12,9 +12,9 @@ internal sealed class RoomOptionsDialog : Window
     private readonly Action<string>? _started;
     private readonly bool _autoConnect, _newWorld;
     private string _name, _description, _port, _address = "";
-    private bool _lan, _steam;
+    private bool _lan, _steam, _blockDevMode;
     private bool Existing => _started == null;
-    public override Vector2 InitialSize => new(580f, Existing ? 344f : 492f);
+    public override Vector2 InitialSize => new(580f, Existing ? 344f : 524f);
 
     internal static void Host(Action<string> started, bool autoConnect = true, bool newWorld = false)
     {
@@ -43,6 +43,7 @@ internal sealed class RoomOptionsDialog : Window
         _description = options.Description;
         _port = options.Port.ToString();
         _lan = options.Lan;
+        _blockDevMode = options.BlockDevMode;
         _started = started;
         _autoConnect = autoConnect;
         _newWorld = newWorld;
@@ -74,6 +75,7 @@ internal sealed class RoomOptionsDialog : Window
             _port = list.TextEntryLabeled("游戏端口", _port);
             list.GapLine();
             list.CheckboxLabeled("在局域网服务器列表中显示", ref _lan);
+            list.CheckboxLabeled("禁止普通玩家使用开发者模式（防独立服刷物资）", ref _blockDevMode);
             if (_autoConnect) list.CheckboxLabeled("在 Steam 公网列表中显示本次房间", ref _steam);
         }
         list.Gap(8f);
@@ -105,7 +107,7 @@ internal sealed class RoomOptionsDialog : Window
         { Reject("介绍最多 160 个字符，不要使用尖括号。"); return; }
         if (!int.TryParse(_port, out int port) || port is < 1 or > 65535)
         { Reject("端口范围为 1 到 65535。"); return; }
-        var choice = new RimSphereRuntime.HostOptions(_name.Trim(), _description.Trim(), port, _lan, _steam ? _address.Trim() : null);
+        var choice = new RimSphereRuntime.HostOptions(_name.Trim(), _description.Trim(), port, _lan, _steam ? _address.Trim() : null, _blockDevMode);
         if (!RimSphereRuntime.LaunchConfigured(out string msg, _autoConnect, _newWorld, choice))
         { Reject(msg); return; }
         Close();

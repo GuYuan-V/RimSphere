@@ -811,12 +811,9 @@ public sealed class RimSphereMainTabWindow : MainTabWindow
             {
                 list.Gap(4f);
                 Rect repRow = list.GetRect(26f);
-                float rw = (repRow.width - 8f) / 3f;
-                if (Widgets.ButtonText(new Rect(repRow.x, repRow.y, rw, 26f), "退出镜像"))
+                if (Widgets.ButtonText(repRow.LeftHalf().ContractedBy(2f, 0f), "退出镜像"))
                     Replica.ReplicaClientManager.CloseReplica(notifyServer: true);
-                if (Widgets.ButtonText(new Rect(repRow.x + rw + 4f, repRow.y, rw, 26f), "远程工作表"))
-                    Find.WindowStack.Add(new Dialog_RemoteWorkMatrix(Replica.ReplicaClientManager.ActiveSettlementKey));
-                if (Widgets.ButtonText(new Rect(repRow.x + (rw + 4f) * 2f, repRow.y, rw, 26f), RimSphereMod.Settings.ShowReplicaBanner ? "横条:开" : "横条:关"))
+                if (Widgets.ButtonText(repRow.RightHalf().ContractedBy(2f, 0f), RimSphereMod.Settings.ShowReplicaBanner ? "横条:开" : "横条:关"))
                 {
                     RimSphereMod.Settings.ShowReplicaBanner = !RimSphereMod.Settings.ShowReplicaBanner;
                     RimSphereMod.Settings.Write();
@@ -834,14 +831,16 @@ public sealed class RimSphereMainTabWindow : MainTabWindow
         list.Gap(8f);
         list.Label($"星球殖民地（{RimSphereRuntime.Settlements.Count}）");
         list.GapLine();
-        foreach (var s in RimSphereRuntime.Settlements.Take(6))
+        bool isAdmin = RimSphereRuntime.LocalRole >= PlayerRole.Admin;
+        foreach (var s in RimSphereRuntime.Settlements)
         {
             bool isMine = string.Equals(s.OwnerPlayerId, RimSphereRuntime.LocalPlayerId, StringComparison.OrdinalIgnoreCase);
             bool ownerOnline = RimSphereRuntime.Players.Any(p =>
                 p.Online && p.PlayerId == s.OwnerPlayerId && p.ActiveColonyKey == s.SettlementKey);
             Rect row = list.GetRect(24f);
             string offlineTag = (!isMine && !ownerOnline) ? " [离线]" : "";
-            Widgets.Label(row.LeftPart(0.66f), $"• {s.SettlementName} ({s.OwnerName}) {s.ColonistCount}人{(s.UnderRaid ? " [遇袭]" : "")}{offlineTag}");
+            float labelRatio = (!isMine && isAdmin && ownerOnline) ? 0.52f : 0.66f;
+            Widgets.Label(row.LeftPart(labelRatio), $"• {s.SettlementName} ({s.OwnerName}) {s.ColonistCount}人{(s.UnderRaid ? " [遇袭]" : "")}{offlineTag}".Truncate(row.width * labelRatio));
             if (isMine && Current.Game?.GetComponent<RimSphereGameComponent>()?.SettlementKey == s.SettlementKey)
             {
                 if (Widgets.ButtonText(row.RightPart(0.32f), "改名")) ColonyName.OpenEditor();
@@ -853,10 +852,28 @@ public sealed class RimSphereMainTabWindow : MainTabWindow
                      string.Equals(Replica.ReplicaClientManager.ActiveSettlementKey, s.SettlementKey, StringComparison.OrdinalIgnoreCase));
                 if (alreadyViewing)
                 {
-                    GUI.color = new Color(0.65f, 0.92f, 0.82f);
+                    string statusLabel = Replica.ReplicaClientManager.IsSilentInspecting
+                        ? "隐身巡查中"
+                        : CoopAccess.IsManagingColony(s.SettlementKey) ? "共管中" : "观战中";
+                    GUI.color = Replica.ReplicaClientManager.IsSilentInspecting
+                        ? new Color(0.82f, 0.68f, 1f)
+                        : new Color(0.65f, 0.92f, 0.82f);
                     Text.Anchor = TextAnchor.MiddleCenter;
-                    Widgets.Label(row.RightPart(0.32f), CoopAccess.IsManagingColony(s.SettlementKey) ? "共管中" : "观战中");
+                    Widgets.Label(row.RightPart(0.32f), statusLabel);
                     Text.Anchor = TextAnchor.UpperLeft;
+                    GUI.color = Color.white;
+                }
+                else if (isAdmin)
+                {
+                    Rect actionArea = row.RightPart(0.46f);
+                    if (Widgets.ButtonText(actionArea.LeftHalf().ContractedBy(1f, 0f), s.CoopOpen ? "共管" : "观察"))
+                    {
+                        if (s.CoopOpen) RimSphereRuntime.RequestCoopJoin(s.SettlementKey);
+                        else Replica.ReplicaClientManager.SubscribeToColony(s.SettlementKey, requestControl: false);
+                    }
+                    GUI.color = new Color(0.85f, 0.72f, 1f);
+                    if (Widgets.ButtonText(actionArea.RightHalf().ContractedBy(1f, 0f), "隐身查"))
+                        Replica.ReplicaClientManager.SubscribeToColony(s.SettlementKey, requestControl: false, silentSpectate: true);
                     GUI.color = Color.white;
                 }
                 else

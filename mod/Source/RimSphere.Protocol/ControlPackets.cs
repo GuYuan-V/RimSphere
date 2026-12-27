@@ -94,6 +94,7 @@ public sealed class ReplicaStreamStatePacket : IPacket
     public string TargetViewerId { get; set; } = string.Empty;
     public bool IsHostileFoggedViewer { get; set; }
     public ReplicaPositionMode PositionMode { get; set; }
+    public int SilentViewerCount { get; set; }
     public bool AllowRouteCadence
     {
         get => PositionMode == ReplicaPositionMode.AdaptiveRoutes;
@@ -108,25 +109,40 @@ public sealed class ReplicaStreamStatePacket : IPacket
         w.WriteBool(RequestSnapshot);
         w.WriteString(TargetViewerId);
         w.WriteBool(IsHostileFoggedViewer);
-        if (PositionMode != ReplicaPositionMode.Coordinates) w.WriteByte((byte)PositionMode);
+        if (PositionMode != ReplicaPositionMode.Coordinates || SilentViewerCount > 0)
+        {
+            byte modeByte = (byte)((byte)PositionMode | (SilentViewerCount > 0 ? 0x80 : 0));
+            w.WriteByte(modeByte);
+            if (SilentViewerCount > 0) w.WriteVarInt32(SilentViewerCount);
+        }
     }
 
-    public static ReplicaStreamStatePacket Read(ref BinaryPackReader r) => new()
+    public static ReplicaStreamStatePacket Read(ref BinaryPackReader r)
     {
-        SettlementKey = r.ReadString(),
-        ViewerCount = r.ReadVarInt32(),
-        ShouldStream = r.ReadBool(),
-        RequestSnapshot = r.ReadBool(),
-        TargetViewerId = r.ReadString(),
-        IsHostileFoggedViewer = r.ReadBool(),
-        PositionMode = r.Remaining == 1 ? r.ReadByte() switch
+        var pkt = new ReplicaStreamStatePacket
         {
-            1 => ReplicaPositionMode.AdaptiveRoutes,
-            2 => ReplicaPositionMode.FullRateWithRoutes,
-            3 => ReplicaPositionMode.ViewportCoordinates,
-            _ => ReplicaPositionMode.Coordinates
-        } : ReplicaPositionMode.Coordinates
-    };
+            SettlementKey = r.ReadString(),
+            ViewerCount = r.ReadVarInt32(),
+            ShouldStream = r.ReadBool(),
+            RequestSnapshot = r.ReadBool(),
+            TargetViewerId = r.ReadString(),
+            IsHostileFoggedViewer = r.ReadBool()
+        };
+        if (r.Remaining > 0)
+        {
+            byte modeByte = r.ReadByte();
+            pkt.PositionMode = (modeByte & 0x7F) switch
+            {
+                1 => ReplicaPositionMode.AdaptiveRoutes,
+                2 => ReplicaPositionMode.FullRateWithRoutes,
+                3 => ReplicaPositionMode.ViewportCoordinates,
+                _ => ReplicaPositionMode.Coordinates
+            };
+            if ((modeByte & 0x80) != 0 && r.Remaining > 0)
+                pkt.SilentViewerCount = Math.Max(0, r.ReadVarInt32());
+        }
+        return pkt;
+    }
 }
 
 public sealed class ReplicaSnapshotChunkPacket : IPacket

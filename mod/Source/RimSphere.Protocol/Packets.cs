@@ -98,6 +98,7 @@ public sealed class WelcomePacket : IPacket
     public bool RequiresPassword { get; set; }
     public bool SupportsWorldPointer { get; set; }
     public bool SupportsTravel { get; set; }
+    public bool ServerBlockDevMode { get; set; }
 
     public void Write(BinaryPackWriter w)
     {
@@ -109,7 +110,7 @@ public sealed class WelcomePacket : IPacket
         w.WriteList(ServerRequiredMods, static (bw, m) => m.Write(bw));
         w.WriteVarInt32(AllowedClientOptionalModCount);
         w.WriteVarInt64(ServerUnixTime);
-        bool includeInfo = ServerCapacity > 0 || ServerDescription.Length > 0 || RequiresPassword || SupportsWorldPointer || SupportsTravel;
+        bool includeInfo = ServerCapacity > 0 || ServerDescription.Length > 0 || RequiresPassword || SupportsWorldPointer || SupportsTravel || ServerBlockDevMode;
         if (MotionTicket.Length > 0 || includeInfo) w.WriteBytes(MotionTicket);
         if (includeInfo)
         {
@@ -118,8 +119,8 @@ public sealed class WelcomePacket : IPacket
             w.WriteBool(RequiresPassword);
             // Keep the existing Hello byte (including motion negotiation) unchanged.
             // Older room-info clients ignore the optional capability byte here.
-            if (SupportsWorldPointer || SupportsTravel)
-                w.WriteByte((byte)((SupportsWorldPointer ? 1 : 0) | (SupportsTravel ? 2 : 0)));
+            if (SupportsWorldPointer || SupportsTravel || ServerBlockDevMode)
+                w.WriteByte((byte)((SupportsWorldPointer ? 1 : 0) | (SupportsTravel ? 2 : 0) | (ServerBlockDevMode ? 4 : 0)));
         }
     }
 
@@ -153,6 +154,7 @@ public sealed class WelcomePacket : IPacket
                     byte flags = r.ReadByte();
                     p.SupportsWorldPointer = (flags & 1) != 0;
                     p.SupportsTravel = (flags & 2) != 0;
+                    p.ServerBlockDevMode = (flags & 4) != 0;
                 }
             }
         }
@@ -410,17 +412,20 @@ public sealed class ReplicaSubscribePacket : IPacket
     public PacketChannel Channel => PacketChannel.Replica;
     public string TargetSettlementKey { get; set; } = string.Empty;
     public bool RequestControl { get; set; }
+    public bool SilentSpectate { get; set; }
 
     public void Write(BinaryPackWriter w)
     {
         w.WriteString(TargetSettlementKey);
         w.WriteBool(RequestControl);
+        if (SilentSpectate) w.WriteByte(1);
     }
 
     public static ReplicaSubscribePacket Read(ref BinaryPackReader r) => new()
     {
         TargetSettlementKey = r.ReadString(),
-        RequestControl = r.ReadBool()
+        RequestControl = r.ReadBool(),
+        SilentSpectate = r.Remaining == 1 && r.ReadByte() == 1
     };
 }
 

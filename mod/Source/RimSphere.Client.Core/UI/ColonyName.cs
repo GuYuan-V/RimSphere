@@ -12,14 +12,28 @@ internal static class ColonyName
     {
         if (Current.ProgramState != ProgramState.Playing || ReplicaClientManager.ShouldIsolatePureCoopReplica)
             return null;
+        if (Find.CurrentMap is { Disposed: false } curHome &&
+            !ReplicaClientManager.IsReplicaMap(curHome) && curHome.IsPlayerHome)
+            return curHome;
+        if (Find.Maps?.FirstOrDefault(m => m is { Disposed: false } && !ReplicaClientManager.IsReplicaMap(m) && m.IsPlayerHome) is { } homeMap)
+            return homeMap;
+        if (Find.CurrentMap is { Disposed: false } cur &&
+            !ReplicaClientManager.IsReplicaMap(cur) &&
+            (cur.Parent?.Faction == Faction.OfPlayer || cur.mapPawns?.FreeColonistsSpawnedCount > 0))
+            return cur;
+        return Find.Maps?.FirstOrDefault(m => m is { Disposed: false } && !ReplicaClientManager.IsReplicaMap(m) &&
+            (m.Parent?.Faction == Faction.OfPlayer || m.mapPawns?.FreeColonistsSpawnedCount > 0));
+    }
+
+    internal static Map? FindActiveStreamMap()
+    {
+        if (Current.ProgramState != ProgramState.Playing || ReplicaClientManager.ShouldIsolatePureCoopReplica)
+            return null;
         if (Find.CurrentMap is { Disposed: false } cur &&
             !ReplicaClientManager.IsReplicaMap(cur) &&
             (cur.IsPlayerHome || cur.Parent?.Faction == Faction.OfPlayer || cur.mapPawns?.FreeColonistsSpawnedCount > 0))
             return cur;
-        if (Find.Maps?.FirstOrDefault(m => m is { Disposed: false } && !ReplicaClientManager.IsReplicaMap(m) && m.IsPlayerHome) is { } homeMap)
-            return homeMap;
-        return Find.Maps?.FirstOrDefault(m => m is { Disposed: false } && !ReplicaClientManager.IsReplicaMap(m) &&
-            (m.Parent?.Faction == Faction.OfPlayer || m.mapPawns?.FreeColonistsSpawnedCount > 0));
+        return FindLocalHomeMap();
     }
 
     internal static Settlement? FindLocalHomeSettlement()

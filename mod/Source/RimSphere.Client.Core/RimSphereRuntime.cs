@@ -30,6 +30,7 @@ public static class RimSphereRuntime
     private static bool _publicConnection;
     private static int _serverCapacity;
     private static bool _serverLocked;
+    internal static bool ServerBlockDevMode { get; private set; }
     private static string _registeredName = "";
     private static int _registeredTileId = -1;
     private static int _registeredLayerId = -1;
@@ -233,6 +234,7 @@ public static class RimSphereRuntime
         _nextHeartbeatRealtime = 0f;
         ServerName = LocalPlayerId = string.Empty;
         LocalRole = PlayerRole.Player;
+        ServerBlockDevMode = false;
         ServerWorldParams = null;
         ServerRequiredMods = new();
         AllowedClientOptionalMods = 0;
@@ -391,10 +393,12 @@ public static class RimSphereRuntime
                 World.WorldPointers.Connect(welcome.SupportsWorldPointer);
                 World.TravelSync.Connect(welcome.SupportsTravel);
                 _serverLocked = welcome.RequiresPassword || _lastPassword.Length > 0;
+                ServerBlockDevMode = welcome.ServerBlockDevMode;
                 LocalPlayerId = welcome.AssignedPlayerId;
                 UI.ChatAlerts.Clear();
                 Replica.CoopSelections.Clear();
                 LocalRole = welcome.Role;
+                UI.CoopAccess.UpdateTools();
                 ServerWorldParams = welcome.WorldParams;
                 ServerRequiredMods = welcome.ServerRequiredMods;
                 AllowedClientOptionalMods = welcome.AllowedClientOptionalModCount;
@@ -785,7 +789,7 @@ public static class RimSphereRuntime
         return candidates.FirstOrDefault(File.Exists);
     }
 
-    internal sealed record HostOptions(string Name, string Description, int Port, bool Lan, string? SteamAddress);
+    internal sealed record HostOptions(string Name, string Description, int Port, bool Lan, string? SteamAddress, bool BlockDevMode = false);
 
     private static JsonObject ReadConfig(string path)
     {
@@ -802,7 +806,8 @@ public static class RimSphereRuntime
         return new(root["ServerName"]?.GetValue<string>() ?? "星环共境",
             root["ServerDescription"]?.GetValue<string>() ?? "",
             root["Port"]?.GetValue<int>() ?? ProtocolConstants.DefaultPort,
-            root["EnableLanDiscovery"]?.GetValue<bool>() ?? true, null);
+            root["EnableLanDiscovery"]?.GetValue<bool>() ?? true, null,
+            root["BlockDevMode"]?.GetValue<bool>() ?? false);
     }
 
     public static bool TryLaunchLocalDedicatedServer(out string status, bool autoConnectHost = true, bool startNewWorldAfterConnect = false)
@@ -844,6 +849,7 @@ public static class RimSphereRuntime
                 root["ServerDescription"] = options.Description;
                 root["Port"] = options.Port;
                 root["EnableLanDiscovery"] = options.Lan;
+                root["BlockDevMode"] = options.BlockDevMode;
             }
 
             if (root["BindAddress"] is JsonValue bindVal && bindVal.TryGetValue<string>(out string? bindStr) && !string.IsNullOrWhiteSpace(bindStr))
