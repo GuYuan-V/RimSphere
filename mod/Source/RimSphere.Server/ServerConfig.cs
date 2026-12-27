@@ -107,7 +107,8 @@ public sealed class ServerConfig
         ClientOptionalAllowlist = ModPolicy.ClientOptionalAllowlist.OrderBy(x => x, StringComparer.OrdinalIgnoreCase).ToList(),
         CoopJoinRejectCooldownSeconds = CoopJoinRejectCooldownSeconds,
         NewColonyProtectionHours = NewColonyProtectionHours,
-        WarPrepMinutes = WarPrepMinutes
+        WarPrepMinutes = WarPrepMinutes,
+        RequiredModsCount = RequiredMods?.Count ?? 0
     };
 
     public void Save(string path)

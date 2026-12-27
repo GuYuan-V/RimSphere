@@ -3,6 +3,7 @@ using Avalonia;
 using Avalonia.Controls;
 using Avalonia.Layout;
 using Avalonia.Media;
+using Avalonia.Platform.Storage;
 using Avalonia.Threading;
 using RimSphere.Protocol;
 using RimSphere.Server;
@@ -18,7 +19,10 @@ internal sealed class MainWindow : Window
 
     private readonly TextBlock _statusBadge = new() { VerticalAlignment = VerticalAlignment.Center, FontWeight = FontWeight.SemiBold };
     private readonly Button _toggleBtn = new() { Content = "启动服务端", Width = 110, Height = 32 };
-    private readonly Button _saveBtn = new() { Content = "保存配置", Width = 100, Height = 32 };
+    private readonly Button _saveBtn = new() { Content = "保存配置", Width = 94, Height = 32 };
+    private readonly Button _importBtn = new() { Content = "导入配置", Width = 94, Height = 32 };
+    private readonly Button _exportBtn = new() { Content = "导出配置", Width = 94, Height = 32 };
+    private readonly TextBlock _requiredModsSummary = new() { VerticalAlignment = VerticalAlignment.Center, TextWrapping = TextWrapping.Wrap };
 
     private readonly TextBox _serverNameBox = new();
     private readonly TextBox _serverDescBox = new();
@@ -42,7 +46,7 @@ internal sealed class MainWindow : Window
     private readonly ListBox _blockedList = new() { Height = 150 };
     private readonly ListBox _allowList = new() { Height = 130 };
     private readonly ListBox _adminList = new() { Height = 110 };
-    private readonly TextBox _banInput = new() { PlaceholderText = "输入要禁用的 PackageId，例如 palpha.godhands" };
+    private readonly TextBox _banInput = new() { PlaceholderText = "输入要禁用的 PackageId，点击「添加禁用」" };
     private readonly TextBox _allowInput = new() { PlaceholderText = "输入允许的纯客户端 PackageId" };
     private readonly TextBox _adminInput = new() { PlaceholderText = "输入管理员 SteamID64 或 PlayerId" };
 
@@ -59,7 +63,7 @@ internal sealed class MainWindow : Window
 
     public MainWindow()
     {
-        Title = "星环共境服务端管理器 v6.16 (RimSphere Server GUI)";
+        Title = "星环共境服务端管理器 v6.18 (RimSphere Server GUI)";
         Width = 940;
         Height = 680;
         MinWidth = 780;
@@ -79,6 +83,8 @@ internal sealed class MainWindow : Window
 
         _toggleBtn.Click += (_, _) => ToggleServer();
         _saveBtn.Click += (_, _) => SaveConfigFromUi(applyLive: true);
+        _importBtn.Click += async (_, _) => await ImportConfigAsync();
+        _exportBtn.Click += async (_, _) => await ExportConfigAsync();
 
         Content = BuildLayout();
         LoadConfigToUi();
@@ -110,14 +116,14 @@ internal sealed class MainWindow : Window
                         Orientation = Orientation.Horizontal,
                         Spacing = 8,
                         [DockPanel.DockProperty] = Dock.Right,
-                        Children = { _saveBtn, _toggleBtn }
+                        Children = { _importBtn, _exportBtn, _saveBtn, _toggleBtn }
                     },
                     new StackPanel
                     {
                         Spacing = 2,
                         Children =
                         {
-                            new TextBlock { Text = "星环共境服务端管理器 v6.16", FontSize = 18, FontWeight = FontWeight.Bold },
+                            new TextBlock { Text = "星环共境服务端管理器 v6.18", FontSize = 18, FontWeight = FontWeight.Bold },
                             _statusBadge
                         }
                     }
@@ -168,16 +174,33 @@ internal sealed class MainWindow : Window
     {
         var panel = new StackPanel { Spacing = 8, Margin = new Thickness(10) };
 
-        panel.Children.Add(new TextBlock { Text = "禁用客户端模组 (BlockedModIds) — 命中后拒绝普通玩家加入，运行中保存会立即踢出使用该模组的非豁免玩家", FontWeight = FontWeight.SemiBold, TextWrapping = TextWrapping.Wrap });
+        var reqRow = new DockPanel { LastChildFill = true };
+        var clearReqBtn = new Button { Content = "清空必装清单", Width = 110, Margin = new Thickness(8, 0, 0, 0) };
+        clearReqBtn.Click += (_, _) =>
+        {
+            _config.RequiredMods = new();
+            UpdateRequiredModsSummary();
+            if (_host != null)
+            {
+                var dto = BuildLiveDtoFromUi(updateRequiredMods: true);
+                var (_, msg) = _host.ApplyLiveConfigUpdate(dto, "GUI");
+                AppendLog($"[GUI] {msg}");
+            }
+            else
+            {
+                _config.Save(_configPath);
+                AppendLog("[GUI] 已清空必装核心模组清单并保存。");
+            }
+        };
+        DockPanel.SetDock(clearReqBtn, Dock.Right);
+        reqRow.Children.Add(clearReqBtn);
+        reqRow.Children.Add(_requiredModsSummary);
+        panel.Children.Add(reqRow);
+
+        panel.Children.Add(new TextBlock { Text = "禁用客户端模组 (BlockedModIds) — 仅拒绝启用了这些模组的非豁免玩家，未安装者不受影响", FontWeight = FontWeight.SemiBold, TextWrapping = TextWrapping.Wrap });
         var quickBan = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 8 };
-        var banGod = new Button { Content = "+ 禁用神之手 (palpha.godhands)" };
-        banGod.Click += (_, _) => AddUnique(_blockedMods, "palpha.godhands");
-        var banCe = new Button { Content = "+ 禁用角色编辑器 (void.charactereditor)" };
-        banCe.Click += (_, _) => AddUnique(_blockedMods, "void.charactereditor");
         var removeBan = new Button { Content = "移除选中禁用" };
         removeBan.Click += (_, _) => RemoveSelected(_blockedList, _blockedMods);
-        quickBan.Children.Add(banGod);
-        quickBan.Children.Add(banCe);
         quickBan.Children.Add(removeBan);
         panel.Children.Add(quickBan);
 
@@ -316,6 +339,175 @@ internal sealed class MainWindow : Window
         foreach (var id in _config.ModPolicy.ClientOptionalAllowlist.OrderBy(x => x, StringComparer.OrdinalIgnoreCase)) _allowMods.Add(id);
         _adminIds.Clear();
         foreach (var id in _config.AdminPlayerIds.OrderBy(x => x, StringComparer.OrdinalIgnoreCase)) _adminIds.Add(id);
+        UpdateRequiredModsSummary();
+    }
+
+    private void UpdateRequiredModsSummary()
+    {
+        int count = _config.RequiredMods?.Count ?? 0;
+        _requiredModsSummary.Text = $"必装核心模组：{count} 个（独立服务端无需安装游戏或模组文件，可在游戏内「导出 server.json」后点右上角「导入配置」同步）";
+    }
+
+    private ServerLiveConfigDto BuildLiveDtoFromUi(bool updateRequiredMods)
+    {
+        int.TryParse(_maxPlayersBox.Text, out int maxPlayers);
+        int.TryParse(_cooldownBox.Text, out int cooldown);
+        int.TryParse(_protHoursBox.Text, out int prot);
+        int.TryParse(_warPrepBox.Text, out int prep);
+        return new ServerLiveConfigDto
+        {
+            ServerName = (_serverNameBox.Text ?? "").Trim(),
+            ServerDescription = (_serverDescBox.Text ?? "").Trim(),
+            MaxPlayers = Math.Clamp(maxPlayers <= 0 ? 32 : maxPlayers, 1, 256),
+            ChangePassword = true,
+            Password = _passwordBox.Text ?? "",
+            EnableLanDiscovery = _lanCheck.IsChecked == true,
+            BlockDevMode = _blockDevCheck.IsChecked == true,
+            EnforceModPolicy = _enforceModsCheck.IsChecked == true,
+            RequireCoreLoadOrderMatch = _orderCheck.IsChecked == true,
+            AutoAllowClientOptionalMods = _autoOptCheck.IsChecked == true,
+            ExemptAdminsFromBlockedMods = _exemptAdminCheck.IsChecked == true,
+            BlockedModIds = _blockedMods.ToList(),
+            ClientOptionalAllowlist = _allowMods.ToList(),
+            CoopJoinRejectCooldownSeconds = Math.Clamp(cooldown, 0, 3600),
+            NewColonyProtectionHours = Math.Clamp(prot, 0, 720),
+            WarPrepMinutes = Math.Clamp(prep, 0, 1440),
+            UpdateRequiredMods = updateRequiredMods,
+            RequiredMods = updateRequiredMods ? _config.RequiredMods : null
+        };
+    }
+
+    private async Task ExportConfigAsync()
+    {
+        if (!SaveConfigFromUi(applyLive: false)) return;
+        var portable = new ServerConfigExport.PortableServerConfig
+        {
+            ServerName = _config.ServerName,
+            ServerDescription = _config.ServerDescription,
+            BindAddress = _config.BindAddress,
+            Port = _config.Port,
+            MaxPlayers = _config.MaxPlayers,
+            Password = _config.Password,
+            RequiredGameVersionPrefix = _config.RequiredGameVersionPrefix,
+            DatabasePath = _config.DatabasePath,
+            EnableLanDiscovery = _config.EnableLanDiscovery,
+            EnableMotionPreview = _config.EnableMotionPreview,
+            LanDiscoveryPort = _config.LanDiscoveryPort,
+            BlockDevMode = _config.BlockDevMode,
+            EnforceModPolicy = _config.EnforceModPolicy,
+            NewColonyProtectionHours = _config.NewColonyProtectionHours,
+            WarPrepMinutes = _config.WarPrepMinutes,
+            PostWarTruceHours = _config.PostWarTruceHours,
+            CombatLogGraceSeconds = _config.CombatLogGraceSeconds,
+            CombatLogReputationPenalty = _config.CombatLogReputationPenalty,
+            PostBattleProtectionHours = _config.PostBattleProtectionHours,
+            MaxRansomSilver = _config.MaxRansomSilver,
+            RansomExpireHours = _config.RansomExpireHours,
+            MaxOpenOffersPerPlayer = _config.MaxOpenOffersPerPlayer,
+            MaxTransferMarketValue = _config.MaxTransferMarketValue,
+            MaxPacketsPerSecond = _config.MaxPacketsPerSecond,
+            MaxBurstPackets = _config.MaxBurstPackets,
+            CoopJoinRejectCooldownSeconds = _config.CoopJoinRejectCooldownSeconds,
+            WorldParams = _config.WorldParams,
+            RequiredMods = _config.RequiredMods,
+            ModPolicy = _config.ModPolicy,
+            AdminPlayerIds = _config.AdminPlayerIds
+        };
+        string json = ServerConfigExport.Serialize(portable, includePassword: true);
+        string fallbackPath = Path.Combine(AppContext.BaseDirectory, $"server-export-{DateTime.Now:yyyyMMdd-HHmmss}.json");
+        try
+        {
+            var provider = TopLevel.GetTopLevel(this)?.StorageProvider;
+            if (provider != null && provider.CanSave)
+            {
+                var file = await provider.SaveFilePickerAsync(new FilePickerSaveOptions
+                {
+                    Title = "导出服务端配置 (server.json)",
+                    SuggestedFileName = "server.json",
+                    DefaultExtension = "json",
+                    FileTypeChoices = [new FilePickerFileType("JSON 配置") { Patterns = ["*.json"] }]
+                });
+                if (file == null) return;
+                await using var stream = await file.OpenWriteAsync();
+                await using var writer = new StreamWriter(stream, new System.Text.UTF8Encoding(false));
+                await writer.WriteAsync(json);
+                AppendLog($"[GUI] 已导出配置到：{file.Name}");
+                return;
+            }
+        }
+        catch (Exception ex)
+        {
+            AppendLog($"[GUI][提示] 文件对话框不可用，改存默认路径（{ex.Message}）");
+        }
+        await File.WriteAllTextAsync(fallbackPath, json, new System.Text.UTF8Encoding(false));
+        AppendLog($"[GUI] 已导出配置到：{fallbackPath}");
+    }
+
+    private async Task ImportConfigAsync()
+    {
+        string json;
+        string sourceLabel;
+        try
+        {
+            var provider = TopLevel.GetTopLevel(this)?.StorageProvider;
+            if (provider == null || !provider.CanOpen)
+            {
+                AppendLog("[GUI][提示] 当前桌面环境不支持打开文件对话框，请直接替换 server.json 后重启。");
+                return;
+            }
+            var files = await provider.OpenFilePickerAsync(new FilePickerOpenOptions
+            {
+                Title = "导入服务端配置 (server.json)",
+                AllowMultiple = false,
+                FileTypeFilter = [new FilePickerFileType("JSON 配置") { Patterns = ["*.json"] }]
+            });
+            if (files.Count == 0) return;
+            await using var stream = await files[0].OpenReadAsync();
+            using var reader = new StreamReader(stream, System.Text.Encoding.UTF8);
+            json = await reader.ReadToEndAsync();
+            sourceLabel = files[0].Name;
+        }
+        catch (Exception ex)
+        {
+            AppendLog($"[GUI][错误] 读取配置文件失败：{ex.Message}");
+            return;
+        }
+
+        if (!ServerConfigExport.TryDeserialize(json, out var imported, out string err) || imported == null)
+        {
+            AppendLog($"[GUI][错误] 导入失败：{err}");
+            return;
+        }
+
+        _config.ServerName = imported.ServerName;
+        _config.ServerDescription = imported.ServerDescription;
+        _config.BindAddress = imported.BindAddress;
+        _config.Port = imported.Port;
+        _config.MaxPlayers = imported.MaxPlayers;
+        _config.Password = imported.Password;
+        _config.EnableLanDiscovery = imported.EnableLanDiscovery;
+        _config.BlockDevMode = imported.BlockDevMode;
+        _config.EnforceModPolicy = imported.EnforceModPolicy;
+        _config.CoopJoinRejectCooldownSeconds = imported.CoopJoinRejectCooldownSeconds;
+        _config.NewColonyProtectionHours = imported.NewColonyProtectionHours;
+        _config.WarPrepMinutes = imported.WarPrepMinutes;
+        _config.WorldParams = imported.WorldParams;
+        _config.RequiredMods = imported.RequiredMods;
+        _config.ModPolicy = imported.ModPolicy;
+        _config.AdminPlayerIds = imported.AdminPlayerIds;
+
+        LoadConfigToUi();
+        if (_host != null)
+        {
+            var (_, msg) = _host.ApplyLiveConfigUpdate(BuildLiveDtoFromUi(updateRequiredMods: true), "GUI");
+            AppendLog($"[GUI] 已从 {sourceLabel} 导入配置：{msg}");
+        }
+        else
+        {
+            _config.Save(_configPath);
+            AppendLog($"[GUI] 已从 {sourceLabel} 导入并保存（必装核心 {imported.RequiredMods.Count}，禁用 {imported.ModPolicy.BlockedModIds.Count}，白名单 {imported.ModPolicy.ClientOptionalAllowlist.Count}）。");
+        }
+        UpdateStatus();
     }
 
     private bool SaveConfigFromUi(bool applyLive)

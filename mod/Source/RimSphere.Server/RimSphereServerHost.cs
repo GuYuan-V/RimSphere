@@ -221,16 +221,26 @@ public sealed class RimSphereServerHost : IAsyncDisposable
         Config.NewColonyProtectionHours = Math.Clamp(dto.NewColonyProtectionHours, 0, 720);
         Config.WarPrepMinutes = Math.Clamp(dto.WarPrepMinutes, 0, 1440);
 
+        string reqModMsg = "";
+        if (dto.UpdateRequiredMods)
+        {
+            Config.RequiredMods = (dto.RequiredMods ?? [])
+                .Where(m => m != null && !string.IsNullOrWhiteSpace(m.PackageId))
+                .Take(2048)
+                .ToList();
+            reqModMsg = $"，必装核心模组已更新为 {Config.RequiredMods.Count} 个";
+        }
+
         bool saved = Config.SaveIfBound();
         Database.WriteAudit("INFO", "SERVER_CONFIG", actorId,
-            $"Updated server config: name='{Config.ServerName}', max={Config.MaxPlayers}, blockDev={Config.BlockDevMode}, enforceMods={Config.EnforceModPolicy}, bannedMods={Config.ModPolicy.BlockedModIds.Count}, saved={saved}.");
+            $"Updated server config: name='{Config.ServerName}', max={Config.MaxPlayers}, blockDev={Config.BlockDevMode}, enforceMods={Config.EnforceModPolicy}, bannedMods={Config.ModPolicy.BlockedModIds.Count}, requiredMods={Config.RequiredMods.Count}, saved={saved}.");
 
         if (prevBlockDev != Config.BlockDevMode)
             BroadcastSystemNotice("DEVMODE_POLICY", Config.BlockDevMode ? "1" : "0", isWarning: false);
 
         int kicked = EnforceBlockedModsOnConnectedClients();
         string extra = kicked > 0 ? $"，已断开 {kicked} 名使用了禁用模组的玩家" : "";
-        return (true, saved ? $"服务器设置已保存并实时生效{extra}。" : $"服务器设置已实时生效（当前未绑定配置文件）{extra}。");
+        return (true, saved ? $"服务器设置已保存并实时生效{reqModMsg}{extra}。" : $"服务器设置已实时生效（当前未绑定配置文件）{reqModMsg}{extra}。");
     }
 
     public int EnforceBlockedModsOnConnectedClients()

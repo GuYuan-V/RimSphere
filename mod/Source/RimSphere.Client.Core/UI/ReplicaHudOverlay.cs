@@ -23,7 +23,10 @@ public static class Patch_ReplicaHudBanner
     {
         if (Find.ScreenshotModeHandler?.FiltersCurrentEvent == true) return;
         if (ReplicaClientManager.IsReplicaMap(Find.CurrentMap))
+        {
             DrawReplicaBanner();
+            ReplicaDamageNumbers.Draw();
+        }
 
         DrawSnapshotProgressBar();
         DrawOnlinePlayersHud();

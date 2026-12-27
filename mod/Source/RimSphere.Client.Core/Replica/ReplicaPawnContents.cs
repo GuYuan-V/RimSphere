@@ -141,21 +141,37 @@ internal static partial class ReplicaPawnSync
         var unbound = binding.Health.Count == 0 ? set.hediffs.ToList() : null;
         var next = new Dictionary<int, Hediff>(row.Conditions.Count);
         bool changed = p.Downed != row.Downed;
+        float damageDelta = 0f;
         foreach (var health in row.Conditions)
         {
             var part = Part(p, health.PartIndex);
             if (health.PartIndex >= 0 && part == null) continue;
-            binding.Health.TryGetValue(health.Id, out var h);
+            bool existed = binding.Health.TryGetValue(health.Id, out var h) && h != null;
+            float prevSeverity = existed ? Severity(h!) : 0f;
             if (h == null && unbound != null)
             {
                 h = unbound.FirstOrDefault(x => x.def.defName == health.DefName && x.Part == part);
-                if (h != null) unbound.Remove(h);
+                if (h != null)
+                {
+                    unbound.Remove(h);
+                    existed = true;
+                    prevSeverity = Severity(h);
+                }
             }
             if (h == null || h.def.defName != health.DefName || h.Part != part)
             {
                 var def = DefDatabase<HediffDef>.GetNamedSilentFail(health.DefName);
                 if (def == null) continue;
                 h = HediffMaker.MakeHediff(def, p, part);
+                existed = false;
+                prevSeverity = 0f;
+            }
+            if (binding.HealthInitialized && !corpse && h is Hediff_Injury && !health.Permanent)
+            {
+                if (!existed && health.Age < 600 && health.Severity >= 0.5f)
+                    damageDelta += health.Severity;
+                else if (existed && health.Severity > prevSeverity + 0.5f)
+                    damageDelta += health.Severity - prevSeverity;
             }
             // Do not call AddHediff/RemoveHediff, Tend or Severity setters. Their
             // normal simulation side effects include death, spawning drops and AI.
@@ -185,6 +201,9 @@ internal static partial class ReplicaPawnSync
         if (!corpse) HealthState(p.health) = row.Downed ? PawnHealthState.Down : PawnHealthState.Mobile;
         if (changed || replaced) set.DirtyCache();
         if (replaced) Dirty(p);
+        if (binding.HealthInitialized && !corpse && damageDelta >= 0.5f)
+            ReplicaDamageNumbers.Emit(p, damageDelta);
+        if (!corpse) binding.HealthInitialized = true;
     }
 
     private static void ApplyBills(Binding binding, ReplicaPawnDetails row)

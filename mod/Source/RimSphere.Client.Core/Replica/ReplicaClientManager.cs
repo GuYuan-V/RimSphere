@@ -466,6 +466,7 @@ public static partial class ReplicaClientManager
         CombatTimeline = new();
         ReplicaWeaponVisuals.Clear();
         ReplicaLocalEffects.Clear();
+        ReplicaDamageNumbers.Clear();
         Control.RemoteControlClient.ClearSelectionCache();
 
         // Removing the only map forces the temporary planet renderer on while it is being disposed.
@@ -629,6 +630,24 @@ public static partial class ReplicaClientManager
             parent,
             genDef);
 
+        // Defense-in-depth: wipe any stray things/pawns spawned by third-party MapComponent.MapGenerated
+        // or Harmony postfixes so the replica matches the host map identically.
+        var strayThings = map.listerThings?.AllThings?.ToList();
+        if (strayThings is { Count: > 0 })
+        {
+            for (int i = 0; i < strayThings.Count; i++)
+            {
+                Thing stray = strayThings[i];
+                if (stray != null && !stray.Destroyed)
+                {
+                    try { stray.Destroy(DestroyMode.Vanish); }
+                    catch { }
+                }
+            }
+            RimSphereLog.Info("REPLICA", $"已清理镜像地图初始化残留物体 {strayThings.Count} 个，确保与房主画面完全一致。");
+        }
+        map.fogGrid?.ClearAllFog();
+
         ActiveParent = parent;
         Current.Game.CurrentMap = map;
         if (Find.World?.renderer != null && Find.World.renderer.wantedMode != RimWorld.Planet.WorldRenderMode.None)
@@ -706,9 +725,9 @@ public static partial class ReplicaClientManager
                 map.terrainGrid.SetTerrain(c, td);
             }
             RoofDef? rf = roofCache[Math.Min(snap.RoofGrid[i], (ushort)(roofCache.Length - 1))];
-            if (rf != null) map.roofGrid.SetRoof(c, rf);
+            if (map.roofGrid.RoofAt(c) != rf) map.roofGrid.SetRoof(c, rf);
             if (i < snap.FogGrid.Length && snap.FogGrid[i] != 0)
-                map.fogGrid.Refog(CellRect.SingleCell(c));
+                map.fogGrid?.Refog(CellRect.SingleCell(c));
         }
         if (ModsConfig.OdysseyActive && snap.HostRenderWorld && map.Biome?.inVacuum == true)
         {

@@ -19,6 +19,7 @@ internal sealed class RoomOptionsDialog : Window
     private bool _lan, _steam, _blockDevMode, _enforceModPolicy, _exemptAdmins, _changePassword;
     private readonly List<string> _blockedMods;
     private readonly List<string> _optionalMods;
+    private Dictionary<string, ModCatalogHelper.ModEntry>? _modLookup;
     private string _banInput = "";
     private string _allowInput = "";
     private Vector2 _banScroll, _allowScroll;
@@ -102,7 +103,14 @@ internal sealed class RoomOptionsDialog : Window
             else DrawModsTab(body);
         }
 
-        if (Widgets.ButtonText(new Rect(0, rect.height - 38f, 126f, 36f), "取消")) Close();
+        if (Widgets.ButtonText(new Rect(0, rect.height - 38f, 96f, 36f), "取消")) Close();
+        if (!Existing)
+        {
+            if (Widgets.ButtonText(new Rect(104f, rect.height - 38f, 96f, 36f), "导出配置"))
+                ServerConfigTransferDialog.OpenExport(BuildPortableConfig());
+            if (Widgets.ButtonText(new Rect(206f, rect.height - 38f, 96f, 36f), "导入配置"))
+                ServerConfigTransferDialog.OpenImport(ApplyImportedConfig);
+        }
         if (!Widgets.ButtonText(new Rect(rect.width - 184f, rect.height - 38f, 184f, 36f),
                 Existing ? "公开到 Steam" : "开启服务端")) return;
         if (_steam && !PublicRoomListing.TryEndpoint(_address, out _, out _))
@@ -188,17 +196,12 @@ internal sealed class RoomOptionsDialog : Window
         y += 28f;
 
         GUI.color = new Color(1f, 0.72f, 0.72f);
-        Widgets.Label(new Rect(rect.x, y, rect.width, 22f), "禁用客户端模组（命中后拒绝普通玩家加入，如神之手/修改器类 Mod）：");
+        Widgets.Label(new Rect(rect.x, y, rect.width, 22f), "禁用客户端模组（命中后拒绝启用了该模组的玩家，未安装者不受影响）：");
         GUI.color = Color.white;
         y += 24f;
 
-        Rect quickRow = new(rect.x, y, rect.width, 26f);
-        if (Widgets.ButtonText(new Rect(quickRow.x, y, 168f, 26f), "+ 禁用神之手 (godhands)"))
-            AddUnique(_blockedMods, "palpha.godhands");
-        if (Widgets.ButtonText(new Rect(quickRow.x + 174f, y, 198f, 26f), "+ 禁用角色编辑器 (CEditor)"))
-            AddUnique(_blockedMods, "void.charactereditor");
-        if (Widgets.ButtonText(new Rect(quickRow.x + 378f, y, rect.width - 378f, 26f), "从当前启用模组选择..."))
-            OpenModPickerMenu(_blockedMods);
+        if (Widgets.ButtonText(new Rect(rect.x, y, rect.width, 26f), "打开模组选择窗口（支持搜索 / 图标 / 工坊ID / 已启用与未启用）..."))
+            OpenModPicker("选择要禁用的客户端模组", isBanMode: true, _blockedMods);
         y += 30f;
 
         Rect banAddRow = new(rect.x, y, rect.width, 26f);
@@ -208,10 +211,12 @@ internal sealed class RoomOptionsDialog : Window
             AddUnique(_blockedMods, _banInput);
             _banInput = "";
         }
+        TooltipHandler.TipRegion(banAddRow, "可输入 PackageId 或 Steam 创意工坊数字 ID（本机已安装时自动解析为 PackageId）");
         y += 30f;
 
+        _modLookup ??= ModCatalogHelper.BuildLookupByPackageId();
         float listH = Math.Max(110f, (rect.yMax - y - 106f) * 0.55f);
-        DrawEditableList(new Rect(rect.x, y, rect.width, listH), _blockedMods, ref _banScroll, "当前未禁用任何客户端模组。");
+        DrawEditableList(new Rect(rect.x, y, rect.width, listH), _blockedMods, ref _banScroll, "当前未禁用任何客户端模组。", _modLookup);
         y += listH + 10f;
 
         GUI.color = new Color(0.68f, 0.92f, 0.80f);
@@ -220,24 +225,69 @@ internal sealed class RoomOptionsDialog : Window
         y += 24f;
 
         Rect allowAddRow = new(rect.x, y, rect.width, 26f);
-        _allowInput = Widgets.TextField(allowAddRow.LeftPart(0.62f), _allowInput);
-        if (Widgets.ButtonText(new Rect(allowAddRow.x + allowAddRow.width * 0.64f, y, allowAddRow.width * 0.16f, 26f), "添加允许") &&
+        _allowInput = Widgets.TextField(allowAddRow.LeftPart(0.56f), _allowInput);
+        if (Widgets.ButtonText(new Rect(allowAddRow.x + allowAddRow.width * 0.58f, y, allowAddRow.width * 0.16f, 26f), "添加允许") &&
             !string.IsNullOrWhiteSpace(_allowInput))
         {
             AddUnique(_optionalMods, _allowInput);
             _allowInput = "";
         }
-        if (Widgets.ButtonText(new Rect(allowAddRow.x + allowAddRow.width * 0.82f, y, allowAddRow.width * 0.18f, 26f), "从启用添加"))
-            OpenModPickerMenu(_optionalMods);
+        if (Widgets.ButtonText(new Rect(allowAddRow.x + allowAddRow.width * 0.76f, y, allowAddRow.width * 0.24f, 26f), "打开选择窗口..."))
+            OpenModPicker("选择允许客户端可选模组", isBanMode: false, _optionalMods);
         y += 30f;
 
         float allowH = Math.Max(90f, rect.yMax - y);
-        DrawEditableList(new Rect(rect.x, y, rect.width, allowH), _optionalMods, ref _allowScroll, "暂无额外白名单模组。");
+        DrawEditableList(new Rect(rect.x, y, rect.width, allowH), _optionalMods, ref _allowScroll, "暂无额外白名单模组。", _modLookup);
+    }
+
+    private ServerConfigExport.PortableServerConfig BuildPortableConfig()
+    {
+        int port = int.TryParse(_port, out int p) && p is >= 1 and <= 65535 ? p : ProtocolConstants.DefaultPort;
+        int maxPlayers = int.TryParse(_maxPlayers, out int mp) && mp is >= 1 and <= 256 ? mp : 32;
+        return new ServerConfigExport.PortableServerConfig
+        {
+            ServerName = string.IsNullOrWhiteSpace(_name) ? "星环共境" : _name.Trim(),
+            ServerDescription = _description.Trim(),
+            BindAddress = string.IsNullOrWhiteSpace(RimSphereRuntime.LocalServerBindAddress) ? "0.0.0.0" : RimSphereRuntime.LocalServerBindAddress,
+            Port = port,
+            MaxPlayers = maxPlayers,
+            Password = _password,
+            EnableLanDiscovery = _lan,
+            BlockDevMode = _blockDevMode,
+            EnforceModPolicy = _enforceModPolicy,
+            ModPolicy = new ModPolicyConfig
+            {
+                ExemptAdminsFromBlockedMods = _exemptAdmins,
+                BlockedModIds = new HashSet<string>(_blockedMods, StringComparer.OrdinalIgnoreCase),
+                ClientOptionalAllowlist = new HashSet<string>(_optionalMods, StringComparer.OrdinalIgnoreCase)
+            }
+        };
+    }
+
+    private void ApplyImportedConfig(ServerConfigExport.PortableServerConfig cfg)
+    {
+        _name = cfg.ServerName;
+        _description = cfg.ServerDescription;
+        _port = cfg.Port.ToString();
+        _maxPlayers = cfg.MaxPlayers.ToString();
+        if (!string.IsNullOrEmpty(cfg.Password))
+        {
+            _password = cfg.Password;
+            _changePassword = true;
+        }
+        _lan = cfg.EnableLanDiscovery;
+        _blockDevMode = cfg.BlockDevMode;
+        _enforceModPolicy = cfg.EnforceModPolicy;
+        _exemptAdmins = cfg.ModPolicy.ExemptAdminsFromBlockedMods;
+        _blockedMods.Clear();
+        _blockedMods.AddRange(cfg.ModPolicy.BlockedModIds.OrderBy(x => x, StringComparer.OrdinalIgnoreCase));
+        _optionalMods.Clear();
+        _optionalMods.AddRange(cfg.ModPolicy.ClientOptionalAllowlist.OrderBy(x => x, StringComparer.OrdinalIgnoreCase));
     }
 
     internal static void AddUnique(List<string> target, string rawId)
     {
-        string id = (rawId ?? string.Empty).Trim().ToLowerInvariant();
+        string id = ModCatalogHelper.ResolveInput(rawId);
         if (id.Length == 0) return;
         if (!target.Any(x => string.Equals(x, id, StringComparison.OrdinalIgnoreCase)))
         {
@@ -246,25 +296,15 @@ internal sealed class RoomOptionsDialog : Window
         }
     }
 
-    internal static void OpenModPickerMenu(List<string> target)
-    {
-        var opts = new List<FloatMenuOption>();
-        foreach (var mod in ModsConfig.ActiveModsInLoadOrder)
-        {
-            if (mod == null || mod.Official) continue;
-            string pid = (mod.PackageId ?? "").Trim().ToLowerInvariant();
-            if (pid.Length == 0 || pid == "rimsphere.multiplayer") continue;
-            string label = $"{mod.Name} ({pid})";
-            if (target.Any(x => string.Equals(x, pid, StringComparison.OrdinalIgnoreCase)))
-                opts.Add(new FloatMenuOption(label + " [已添加]", null));
-            else
-                opts.Add(new FloatMenuOption(label, () => AddUnique(target, pid)));
-        }
-        if (opts.Count == 0) opts.Add(new FloatMenuOption("没有可选的第三方启用模组", null));
-        Find.WindowStack?.Add(new FloatMenu(opts));
-    }
+    internal static void OpenModPicker(string title, bool isBanMode, List<string> target, Action? onChanged = null) =>
+        Find.WindowStack?.Add(new ModPickerDialog(title, isBanMode, target, onChanged));
 
-    internal static void DrawEditableList(Rect area, List<string> items, ref Vector2 scroll, string emptyText)
+    internal static void DrawEditableList(
+        Rect area,
+        List<string> items,
+        ref Vector2 scroll,
+        string emptyText,
+        Dictionary<string, ModCatalogHelper.ModEntry>? lookup = null)
     {
         Widgets.DrawMenuSection(area);
         Rect inner = area.ContractedBy(4f);
@@ -275,14 +315,38 @@ internal sealed class RoomOptionsDialog : Window
             GUI.color = Color.white;
             return;
         }
-        Rect view = new(0, 0, inner.width - 16f, Math.Max(inner.height, items.Count * 24f));
+        const float rowH = 30f;
+        Rect view = new(0, 0, inner.width - 16f, Math.Max(inner.height, items.Count * rowH));
         Widgets.BeginScrollView(inner, ref scroll, view);
-        for (int i = 0; i < items.Count; i++)
+        int first = Math.Max(0, (int)MathF.Floor((scroll.y - rowH) / rowH));
+        int last = Math.Min(items.Count - 1, (int)MathF.Ceiling((scroll.y + inner.height + rowH) / rowH));
+        for (int i = first; i <= last; i++)
         {
             string pkg = items[i];
-            Rect row = new(0, i * 24f, view.width, 22f);
-            Widgets.Label(row.LeftPart(0.84f), pkg.Truncate(row.width * 0.84f));
-            if (Widgets.ButtonText(row.RightPart(0.14f), "移除"))
+            Rect row = new(0, i * rowH, view.width, rowH - 2f);
+            if (i % 2 == 0) Widgets.DrawBoxSolid(row, new Color(0.14f, 0.16f, 0.20f, 0.35f));
+
+            ModCatalogHelper.ModEntry? entry = null;
+            lookup?.TryGetValue(pkg, out entry);
+
+            Rect iconRect = new(row.x + 2f, row.y + 2f, 24f, 24f);
+            ModCatalogHelper.DrawIconBox(iconRect, entry?.Meta, pkg, entry?.Name ?? pkg);
+
+            float textX = iconRect.xMax + 6f;
+            float textW = row.width - textX - 66f;
+            Text.Anchor = TextAnchor.MiddleLeft;
+            string line = entry != null
+                ? $"{entry.Name} ({pkg}){(entry.WorkshopId > 0 ? $" [工坊:{entry.WorkshopId}]" : "")}"
+                : $"{pkg} [本机未安装]";
+            GUI.color = entry != null ? Color.white : new Color(0.78f, 0.80f, 0.84f);
+            Widgets.Label(new Rect(textX, row.y, textW, row.height), line.Truncate(textW));
+            Text.Anchor = TextAnchor.UpperLeft;
+            GUI.color = Color.white;
+
+            if (lookup != null && Mouse.IsOver(row))
+                TooltipHandler.TipRegion(row, ModCatalogHelper.BuildTooltipForId(pkg, lookup));
+
+            if (Widgets.ButtonText(new Rect(row.xMax - 60f, row.y + 2f, 58f, row.height - 4f), "移除"))
             {
                 items.RemoveAt(i);
                 break;

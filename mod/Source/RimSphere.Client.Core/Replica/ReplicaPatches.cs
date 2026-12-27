@@ -534,3 +534,28 @@ public static class Patch_ReplicaAlertsOnGUI
         return false;
     }
 }
+
+/// <summary>
+/// Prevent RimWorld 1.7 TileMutator/Biome extraGenSteps (ancient complexes, ruins, landmarks)
+/// and Scenario post-generation hooks from populating a Live Replica map.
+/// </summary>
+[HarmonyPatch(typeof(MapGenerator), nameof(MapGenerator.GenerateContentsIntoMap))]
+public static class Patch_ReplicaBlockGenerateContents
+{
+    [HarmonyPriority(Priority.First)]
+    public static bool Prefix(Map map) => map?.Parent is not LiveReplicaMapParent;
+}
+
+[HarmonyPatch(typeof(MapGenerator), nameof(MapGenerator.MapGeneratorPostInit))]
+public static class Patch_ReplicaBlockMapGeneratorPostInit
+{
+    [HarmonyPriority(Priority.First)]
+    public static bool Prefix(Map map) => map?.Parent is not LiveReplicaMapParent;
+}
+
+[HarmonyPatch(typeof(Scenario), nameof(Scenario.PostMapGenerate))]
+public static class Patch_ReplicaBlockScenarioPostMapGenerate
+{
+    [HarmonyPriority(Priority.First)]
+    public static bool Prefix(Map map) => map?.Parent is not LiveReplicaMapParent;
+}

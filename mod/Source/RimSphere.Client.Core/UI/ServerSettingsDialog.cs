@@ -41,6 +41,10 @@ internal sealed class ServerSettingsDialog : Window
 
     private List<string> _blockedMods = new();
     private List<string> _optionalMods = new();
+    private Dictionary<string, ModCatalogHelper.ModEntry>? _modLookup;
+    private int _serverRequiredModsCount;
+    private bool _updateRequiredMods;
+    private List<ModDescriptor> _pendingRequiredMods = new();
     private string _banInput = "";
     private string _allowInput = "";
     private Vector2 _banScroll, _allowScroll;
@@ -122,6 +126,9 @@ internal sealed class ServerSettingsDialog : Window
             _warPrep = dto.WarPrepMinutes.ToString();
             _blockedMods = (dto.BlockedModIds ?? []).OrderBy(x => x, StringComparer.OrdinalIgnoreCase).ToList();
             _optionalMods = (dto.ClientOptionalAllowlist ?? []).OrderBy(x => x, StringComparer.OrdinalIgnoreCase).ToList();
+            _serverRequiredModsCount = dto.RequiredModsCount;
+            _updateRequiredMods = false;
+            _pendingRequiredMods = new();
             _status = "已加载最新配置，修改后点击「保存并立即生效」。";
         }
         catch (Exception ex)
@@ -140,6 +147,12 @@ internal sealed class ServerSettingsDialog : Window
             _hasPassword = _changePassword ? _newPassword.Length > 0 : _hasPassword;
             _changePassword = false;
             _newPassword = "";
+            if (_updateRequiredMods)
+            {
+                _serverRequiredModsCount = _pendingRequiredMods.Count;
+                _updateRequiredMods = false;
+                _pendingRequiredMods = new();
+            }
         }
     }
 
@@ -169,7 +182,14 @@ internal sealed class ServerSettingsDialog : Window
         Widgets.Label(new Rect(0, rect.height - 66f, rect.width, 24f), _status.Truncate(rect.width));
         GUI.color = Color.white;
 
-        if (Widgets.ButtonText(new Rect(0, rect.height - 38f, 110f, 36f), "关闭")) Close();
+        if (Widgets.ButtonText(new Rect(0, rect.height - 38f, 92f, 36f), "关闭")) Close();
+        if (!_loading)
+        {
+            if (Widgets.ButtonText(new Rect(100f, rect.height - 38f, 98f, 36f), "导出配置"))
+                ServerConfigTransferDialog.OpenExport(BuildPortableConfig());
+            if (Widgets.ButtonText(new Rect(204f, rect.height - 38f, 98f, 36f), "导入配置"))
+                ServerConfigTransferDialog.OpenImport(ApplyImportedConfig);
+        }
         if (!_loading && Widgets.ButtonText(new Rect(rect.width - 196f, rect.height - 38f, 196f, 36f),
                 _saving ? "正在保存..." : "保存并立即生效") && !_saving)
         {
@@ -211,17 +231,46 @@ internal sealed class ServerSettingsDialog : Window
         Widgets.CheckboxLabeled(new Rect(rect.x + rect.width * 0.50f, y, rect.width * 0.50f, 24f), "管理员豁免禁用模组检查", ref _exemptAdmins);
         y += 28f;
 
+        // Live RequiredMods sync bar (server stores manifest only, never mod files!)
+        Rect reqBar = new(rect.x, y, rect.width, 28f);
+        string reqText = _updateRequiredMods
+            ? $"待同步必装核心模组：{_pendingRequiredMods.Count} 个（点「保存并立即生效」写入服务端）"
+            : $"服务端必装核心模组：{_serverRequiredModsCount} 个（服务端无需安装 Mod 文件，仅按此清单校验）";
+        GUI.color = _updateRequiredMods ? new Color(1f, 0.88f, 0.56f) : new Color(0.76f, 0.88f, 1f);
+        Text.Anchor = TextAnchor.MiddleLeft;
+        Widgets.Label(new Rect(reqBar.x, reqBar.y, reqBar.width - 280f, reqBar.height), reqText.Truncate(reqBar.width - 280f));
+        Text.Anchor = TextAnchor.UpperLeft;
+        GUI.color = Color.white;
+        TooltipHandler.TipRegion(reqBar, "独立服务端（Windows/Linux CLI 或 GUI）不需要安装 RimWorld 或任何模组文件，仅在 server.json 中保存必装核心模组清单与禁用/白名单规则。");
+        if (Widgets.ButtonText(new Rect(reqBar.xMax - 274f, y, 152f, 26f), "同步本机核心模组"))
+        {
+            var policy = new ModPolicyConfig
+            {
+                AutoAllowClientOptionalMods = _autoAllowOptional,
+                BlockedModIds = new HashSet<string>(_blockedMods, StringComparer.OrdinalIgnoreCase),
+                ClientOptionalAllowlist = new HashSet<string>(_optionalMods, StringComparer.OrdinalIgnoreCase)
+            };
+            _pendingRequiredMods = MultiModScanner.CaptureActiveMods(policy)
+                .Where(m => m.Category != ModCategory.ClientOptional && !policy.IsBlocked(m.PackageId))
+                .ToList();
+            _updateRequiredMods = true;
+            _status = $"已采集本机 {_pendingRequiredMods.Count} 个核心模组，点击「保存并立即生效」推送到服务端。";
+        }
+        if (Widgets.ButtonText(new Rect(reqBar.xMax - 116f, y, 116f, 26f), "清空必装清单"))
+        {
+            _pendingRequiredMods = new();
+            _updateRequiredMods = true;
+            _status = "已标记清空服务端必装核心模组清单，点击「保存并立即生效」提交。";
+        }
+        y += 32f;
+
         GUI.color = new Color(1f, 0.72f, 0.72f);
-        Widgets.Label(new Rect(rect.x, y, rect.width, 22f), "禁用客户端模组（保存后将立即踢出已启用这些模组的非豁免玩家）：");
+        Widgets.Label(new Rect(rect.x, y, rect.width, 22f), "禁用客户端模组（仅拒绝启用了这些模组的非豁免玩家，未安装者不受影响）：");
         GUI.color = Color.white;
         y += 24f;
 
-        if (Widgets.ButtonText(new Rect(rect.x, y, 174f, 26f), "+ 禁用神之手 (godhands)"))
-            RoomOptionsDialog.AddUnique(_blockedMods, "palpha.godhands");
-        if (Widgets.ButtonText(new Rect(rect.x + 180f, y, 204f, 26f), "+ 禁用角色编辑器 (CEditor)"))
-            RoomOptionsDialog.AddUnique(_blockedMods, "void.charactereditor");
-        if (Widgets.ButtonText(new Rect(rect.x + 390f, y, rect.width - 390f, 26f), "从本机启用模组选择..."))
-            RoomOptionsDialog.OpenModPickerMenu(_blockedMods);
+        if (Widgets.ButtonText(new Rect(rect.x, y, rect.width, 26f), "打开模组选择窗口（支持搜索 / 图标 / 工坊ID / 已启用与未启用）..."))
+            RoomOptionsDialog.OpenModPicker("选择要禁用的客户端模组", isBanMode: true, _blockedMods);
         y += 30f;
 
         Rect banRow = new(rect.x, y, rect.width, 26f);
@@ -231,10 +280,12 @@ internal sealed class ServerSettingsDialog : Window
             RoomOptionsDialog.AddUnique(_blockedMods, _banInput);
             _banInput = "";
         }
+        TooltipHandler.TipRegion(banRow, "可输入 PackageId 或 Steam 创意工坊数字 ID（本机已安装时自动解析为 PackageId）");
         y += 30f;
 
-        float banH = Math.Max(110f, (rect.yMax - y - 106f) * 0.55f);
-        RoomOptionsDialog.DrawEditableList(new Rect(rect.x, y, rect.width, banH), _blockedMods, ref _banScroll, "当前未禁用任何客户端模组。");
+        _modLookup ??= ModCatalogHelper.BuildLookupByPackageId();
+        float banH = Math.Max(95f, (rect.yMax - y - 102f) * 0.54f);
+        RoomOptionsDialog.DrawEditableList(new Rect(rect.x, y, rect.width, banH), _blockedMods, ref _banScroll, "当前未禁用任何客户端模组。", _modLookup);
         y += banH + 10f;
 
         GUI.color = new Color(0.68f, 0.92f, 0.80f);
@@ -243,18 +294,78 @@ internal sealed class ServerSettingsDialog : Window
         y += 24f;
 
         Rect allowRow = new(rect.x, y, rect.width, 26f);
-        _allowInput = Widgets.TextField(allowRow.LeftPart(0.62f), _allowInput);
-        if (Widgets.ButtonText(new Rect(allowRow.x + allowRow.width * 0.64f, y, allowRow.width * 0.16f, 26f), "添加允许") &&
+        _allowInput = Widgets.TextField(allowRow.LeftPart(0.56f), _allowInput);
+        if (Widgets.ButtonText(new Rect(allowRow.x + allowRow.width * 0.58f, y, allowRow.width * 0.16f, 26f), "添加允许") &&
             !string.IsNullOrWhiteSpace(_allowInput))
         {
             RoomOptionsDialog.AddUnique(_optionalMods, _allowInput);
             _allowInput = "";
         }
-        if (Widgets.ButtonText(new Rect(allowRow.x + allowRow.width * 0.82f, y, allowRow.width * 0.18f, 26f), "从本机添加"))
-            RoomOptionsDialog.OpenModPickerMenu(_optionalMods);
+        if (Widgets.ButtonText(new Rect(allowRow.x + allowRow.width * 0.76f, y, allowRow.width * 0.24f, 26f), "打开选择窗口..."))
+            RoomOptionsDialog.OpenModPicker("选择允许客户端可选模组", isBanMode: false, _optionalMods);
         y += 30f;
 
-        RoomOptionsDialog.DrawEditableList(new Rect(rect.x, y, rect.width, Math.Max(80f, rect.yMax - y)), _optionalMods, ref _allowScroll, "暂无额外白名单模组。");
+        RoomOptionsDialog.DrawEditableList(new Rect(rect.x, y, rect.width, Math.Max(78f, rect.yMax - y)), _optionalMods, ref _allowScroll, "暂无额外白名单模组。", _modLookup);
+    }
+
+    private ServerConfigExport.PortableServerConfig BuildPortableConfig()
+    {
+        int.TryParse(_coopCooldown, out int cooldown);
+        int.TryParse(_newColonyProt, out int prot);
+        int.TryParse(_warPrep, out int prep);
+        int maxPlayers = int.TryParse(_maxPlayers, out int mp) && mp is >= 1 and <= 256 ? mp : 32;
+        return new ServerConfigExport.PortableServerConfig
+        {
+            ServerName = string.IsNullOrWhiteSpace(_serverName) ? "星环共境" : _serverName.Trim(),
+            ServerDescription = _serverDesc.Trim(),
+            BindAddress = "0.0.0.0",
+            Port = RimSphereRuntime.LocalServerPort is >= 1 and <= 65535 ? RimSphereRuntime.LocalServerPort : ProtocolConstants.DefaultPort,
+            MaxPlayers = maxPlayers,
+            Password = _changePassword ? _newPassword : string.Empty,
+            EnableLanDiscovery = _lanDiscovery,
+            BlockDevMode = _blockDevMode,
+            EnforceModPolicy = _enforceModPolicy,
+            CoopJoinRejectCooldownSeconds = Math.Clamp(cooldown, 0, 3600),
+            NewColonyProtectionHours = Math.Clamp(prot, 0, 720),
+            WarPrepMinutes = Math.Clamp(prep, 0, 1440),
+            ModPolicy = new ModPolicyConfig
+            {
+                RequireCoreLoadOrderMatch = _requireLoadOrder,
+                AutoAllowClientOptionalMods = _autoAllowOptional,
+                ExemptAdminsFromBlockedMods = _exemptAdmins,
+                BlockedModIds = new HashSet<string>(_blockedMods, StringComparer.OrdinalIgnoreCase),
+                ClientOptionalAllowlist = new HashSet<string>(_optionalMods, StringComparer.OrdinalIgnoreCase)
+            }
+        };
+    }
+
+    private void ApplyImportedConfig(ServerConfigExport.PortableServerConfig cfg)
+    {
+        _serverName = cfg.ServerName;
+        _serverDesc = cfg.ServerDescription;
+        _maxPlayers = cfg.MaxPlayers.ToString();
+        if (!string.IsNullOrEmpty(cfg.Password))
+        {
+            _newPassword = cfg.Password;
+            _changePassword = true;
+        }
+        _lanDiscovery = cfg.EnableLanDiscovery;
+        _blockDevMode = cfg.BlockDevMode;
+        _enforceModPolicy = cfg.EnforceModPolicy;
+        _requireLoadOrder = cfg.ModPolicy.RequireCoreLoadOrderMatch;
+        _autoAllowOptional = cfg.ModPolicy.AutoAllowClientOptionalMods;
+        _exemptAdmins = cfg.ModPolicy.ExemptAdminsFromBlockedMods;
+        _coopCooldown = cfg.CoopJoinRejectCooldownSeconds.ToString();
+        _newColonyProt = cfg.NewColonyProtectionHours.ToString();
+        _warPrep = cfg.WarPrepMinutes.ToString();
+        _blockedMods = cfg.ModPolicy.BlockedModIds.OrderBy(x => x, StringComparer.OrdinalIgnoreCase).ToList();
+        _optionalMods = cfg.ModPolicy.ClientOptionalAllowlist.OrderBy(x => x, StringComparer.OrdinalIgnoreCase).ToList();
+        if (cfg.RequiredMods.Count > 0)
+        {
+            _pendingRequiredMods = cfg.RequiredMods.ToList();
+            _updateRequiredMods = true;
+        }
+        _status = "已导入配置，核对无误后点击「保存并立即生效」。";
     }
 
     private void Save()
@@ -283,7 +394,9 @@ internal sealed class ServerSettingsDialog : Window
             ClientOptionalAllowlist = _optionalMods,
             CoopJoinRejectCooldownSeconds = Math.Clamp(cooldown, 0, 3600),
             NewColonyProtectionHours = Math.Clamp(prot, 0, 720),
-            WarPrepMinutes = Math.Clamp(prep, 0, 1440)
+            WarPrepMinutes = Math.Clamp(prep, 0, 1440),
+            UpdateRequiredMods = _updateRequiredMods,
+            RequiredMods = _updateRequiredMods ? _pendingRequiredMods : null
         };
 
         _saving = true;

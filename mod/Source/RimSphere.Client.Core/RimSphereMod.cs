@@ -23,6 +23,7 @@ public sealed partial class RimSphereSettings : ModSettings
     public bool EnableRoutePlayback = true;
     public bool ShowSelectedPaths = true;
     public bool ShowWorkProgress = true;
+    public bool ShowReplicaDamageNumbers = true;
     public bool SyncDecorativeWildPlants = false;
     public bool SearchSteamRooms = true;
     public bool ShowPlayerSelections = true;
@@ -51,6 +52,7 @@ public sealed partial class RimSphereSettings : ModSettings
         Scribe_Values.Look(ref EnableRoutePlayback, "enableRoutePlayback", true);
         Scribe_Values.Look(ref ShowSelectedPaths, "showSelectedPaths", true);
         Scribe_Values.Look(ref ShowWorkProgress, "showWorkProgress", true);
+        Scribe_Values.Look(ref ShowReplicaDamageNumbers, "showReplicaDamageNumbers", true);
         Scribe_Values.Look(ref SyncDecorativeWildPlants, "syncDecorativeWildPlants", false);
         Scribe_Values.Look(ref SearchSteamRooms, "searchSteamRooms", true);
         Scribe_Values.Look(ref ShowPlayerSelections, "showPlayerSelections", true);
@@ -156,7 +158,7 @@ public sealed class RimSphereMod : Mod
         LongEventHandler.ExecuteWhenFinished(Client.Compat.ModContentIndex.Begin);
         LongEventHandler.ExecuteWhenFinished(() => Settings.SyncSteamDefaults(writeIfChanged: true));
         AppDomain.CurrentDomain.ProcessExit += (_, _) => RimSphereRuntime.StopLocalDedicatedServer();
-        RimSphereLog.Info("CLIENT", $"星环共境 v6.17 loaded (RimWorld {VersionControl.CurrentVersionStringWithRev}, Protocol v{RimSphere.Protocol.ProtocolConstants.ProtocolVersion})");
+        RimSphereLog.Info("CLIENT", $"星环共境 v6.18 loaded (RimWorld {VersionControl.CurrentVersionStringWithRev}, Protocol v{RimSphere.Protocol.ProtocolConstants.ProtocolVersion})");
     }
 
     private static void DiscoverExternalCompatModules()
@@ -251,6 +253,7 @@ public sealed class RimSphereMod : Mod
         list.CheckboxLabeled(en ? "Smooth movement along paths (reconnect to apply)" : "沿路径平滑移动，偏离时自动切回坐标（重连生效）", ref Settings.EnableRoutePlayback);
         list.CheckboxLabeled(en ? "Show selected pawns’ paths" : "显示选中小人的行走路线", ref Settings.ShowSelectedPaths);
         list.CheckboxLabeled(en ? "Show work progress bars" : "显示共管地图上的工作进度条", ref Settings.ShowWorkProgress);
+        list.CheckboxLabeled(en ? "Show floating damage numbers on co-op map" : "在共管画面显示受伤伤害数字", ref Settings.ShowReplicaDamageNumbers);
         list.CheckboxLabeled(en ? "Sync decorative wild groundcover (disable for faster map switches)" : "同步野生装饰草木（关闭可大幅加快切图）", ref Settings.SyncDecorativeWildPlants);
         list.GapLine();
         list.CheckboxLabeled(en ? "Show players and bandwidth" : "显示在线玩家和上传下载速度", ref Settings.ShowOnlineHud);

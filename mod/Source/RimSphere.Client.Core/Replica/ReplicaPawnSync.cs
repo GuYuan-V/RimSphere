@@ -22,6 +22,7 @@ internal static partial class ReplicaPawnSync
         public bool SelfTend;
         public bool SettingsReady;
         public bool InventoryInitialized;
+        public bool HealthInitialized;
     }
 
     private static readonly Dictionary<Pawn, Binding> Bindings = new(ReferenceEqualityComparer.Instance);

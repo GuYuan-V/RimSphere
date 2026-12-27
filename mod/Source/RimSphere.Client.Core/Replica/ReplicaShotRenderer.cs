@@ -9,6 +9,17 @@ namespace RimSphere.Client.Replica;
 /// <summary>Display only. No spawning, simulated damage, local RNG, jobs or explosions.</summary>
 internal static class ReplicaShotRenderer
 {
+    private static readonly Dictionary<string, ThingDef?> ProjectileDefs = new(StringComparer.Ordinal);
+
+    private static ThingDef? ResolveProjectileDef(string defName)
+    {
+        if (string.IsNullOrEmpty(defName)) return null;
+        if (ProjectileDefs.TryGetValue(defName, out var cached)) return cached;
+        var def = DefDatabase<ThingDef>.GetNamedSilentFail(defName);
+        ProjectileDefs[defName] = def;
+        return def;
+    }
+
     // Submit native particles on the buffered impact timeline. No spawned
     // entities, emitter ticks, explosion logic or random state changes.
     internal static void DrawBursts(Map map, DrawBatch batch, ReplicaCombatTimeline timeline)
@@ -93,9 +104,31 @@ internal static class ReplicaShotRenderer
             }
             float fraction = Mathf.Clamp01(1f + age / fx.DurationTicks);
             Vector3 head = Vector3.Lerp(start, end, fraction);
+            ThingDef? projDef = ResolveProjectileDef(fx.DefName);
+            if (projDef?.graphicData != null && projDef.graphic?.MatSingle is { } mat)
+            {
+                Vector3 flatDir = (end - start).Yto0();
+                if (flatDir.sqrMagnitude > 0.00001f)
+                {
+                    Quaternion rot = Quaternion.LookRotation(flatDir);
+                    if (projDef.projectile is { spinRate: not 0f } sp)
+                    {
+                        float period = 60f / sp.spinRate;
+                        rot = Quaternion.AngleAxis((float)(timeline.RenderTick % period) / period * 360f, Vector3.up);
+                    }
+                    Vector3 drawPos = head;
+                    if (projDef.projectile is { arcHeightFactor: > 0f } arcProp)
+                        drawPos += new Vector3(0f, 0f, 1f) * (arcProp.arcHeightFactor * GenMath.InverseParabola(fraction));
+                    drawPos.y = projDef.altitudeLayer.AltitudeFor();
+                    var matrix = Matrix4x4.TRS(drawPos, rot,
+                        new Vector3(projDef.graphicData.drawSize.x, 1f, projDef.graphicData.drawSize.y));
+                    Graphics.DrawMesh(MeshPool.plane10, matrix, mat, 0, camera: null);
+                    continue;
+                }
+            }
             Vector3 tail = Vector3.MoveTowards(head, start, Math.Clamp((end - start).magnitude / fx.DurationTicks, .22f, 4f));
             if ((head - tail).sqrMagnitude > .00001f)
-                GenDraw.DrawLineBetween(tail, head, SimpleColor.Yellow, .105f);
+                GenDraw.DrawLineBetween(tail, head, SimpleColor.White, .095f);
         }
     }
 }
