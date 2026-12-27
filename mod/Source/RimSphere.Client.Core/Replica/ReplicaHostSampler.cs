@@ -531,7 +531,8 @@ public static class ReplicaHostSampler
                 batch.HostWeatherDefName = curWeather;
                 if (session.ViewerCount > session.HostileFoggedViewers.Count)
                 {
-                    batch.ColonyStatus = ReplicaReadouts.Capture(sessionMap);
+                    batch.ColonyStatus = ReplicaReadouts.CaptureWithViews(
+                        sessionMap, initial: false, session.UsingViews ? session.Views : null);
                     if (batch.ColonyStatus.Fields is { } fields)
                         session.WildPlants.AppendChanges(sessionMap, fields, now);
                     session.Changes.Trim(batch.ColonyStatus, session.Requested);

@@ -633,5 +633,152 @@ internal static partial class Trial
                 mcReset.Invoke(null, [home]);
             }
         }
+
+        // 6. Round 39 Generic low-bandwidth Mote/Ethereal visual projection
+        var visSync = typeof(Viewer).Assembly.GetType("RimSphere.Client.Replica.ReplicaModVisualThingSync", true)!;
+        var visCap = AccessTools.Method(visSync, "Capture")!;
+        var visApply = AccessTools.Method(visSync, "Apply")!;
+        var visClear = AccessTools.Method(visSync, "Clear")!;
+        var visReset = AccessTools.Method(visSync, "ResetHostMap")!;
+        var visCountProp = AccessTools.Property(visSync, "ActiveCount")!;
+        var visHas = AccessTools.Method(visSync, "HasOverlay")!;
+        var visResolveId = AccessTools.Method(visSync, "ResolveVisualId")!;
+
+        ThingDef? probeMoteDef =
+            DefDatabase<ThingDef>.GetNamedSilentFail("MoteGodJudgment") ??
+            DefDatabase<ThingDef>.GetNamedSilentFail("Mote_PowerBeam") ??
+            DefDatabase<ThingDef>.GetNamedSilentFail("Mote_PsycastPsychicEffect") ??
+            DefDatabase<ThingDef>.AllDefsListForReading.FirstOrDefault(d =>
+                d != null && d.category == ThingCategory.Mote && d.graphicData != null &&
+                typeof(Mote).IsAssignableFrom(d.thingClass) &&
+                !typeof(MoteText).IsAssignableFrom(d.thingClass) &&
+                !typeof(MoteBubble).IsAssignableFrom(d.thingClass) &&
+                !typeof(MoteProgressBar).IsAssignableFrom(d.thingClass) &&
+                !typeof(MoteLeaf).IsAssignableFrom(d.thingClass) &&
+                !d.defName.StartsWith("Mote_Feedback", StringComparison.Ordinal) &&
+                d.drawerType != DrawerType.None);
+
+        Mote? spawnedMote1 = null;
+        Mote? spawnedMote2 = null;
+        try
+        {
+            visReset.Invoke(null, [home]);
+            visClear.Invoke(null, null);
+
+            if (probeMoteDef != null)
+            {
+                ReplicaEnvironment PackVis(object tuple)
+                {
+                    var upserts = (List<ReplicaVisualThing>?)tuple.GetType().GetField("Item1")!.GetValue(tuple);
+                    var removed = (List<int>?)tuple.GetType().GetField("Item2")!.GetValue(tuple);
+                    bool full = (bool)(tuple.GetType().GetField("Item3")!.GetValue(tuple) ?? false);
+                    var e = new ReplicaEnvironment();
+                    if (full) e.Flags2 |= ReplicaEnvironmentFlags2.VisualFull;
+                    if (upserts is { Count: > 0 }) { e.VisualThings.AddRange(upserts); e.Flags2 |= ReplicaEnvironmentFlags2.HasVisualThings; }
+                    if (removed is { Count: > 0 }) { e.RemovedVisualIds.AddRange(removed); e.Flags2 |= ReplicaEnvironmentFlags2.HasVisualRemovals; }
+                    return e;
+                }
+
+                ReplicaEnvironment? WireVis(ReplicaEnvironment e)
+                {
+                    if (e.IsEmpty) return null;
+                    using var vw = new BinaryPackWriter();
+                    ReplicaColonyStatus.Write(vw, new ReplicaColonyStatus { Environment = e });
+                    var vr = new BinaryPackReader(vw.WrittenSpan);
+                    return ReplicaColonyStatus.Read(ref vr)?.Environment;
+                }
+
+                // Baseline capture seeds any pre-existing ambient/mod motes already on the map.
+                var tBase = visCap.Invoke(null, [home, true, 99f, null])!;
+                var eBase = WireVis(PackVis(tBase));
+                if (eBase != null)
+                    visApply.Invoke(null, [replica, eBase.VisualThings, eBase.RemovedVisualIds, (eBase.Flags2 & ReplicaEnvironmentFlags2.VisualFull) != 0]);
+                int baselineCount = (int)visCountProp.GetValue(null)!;
+
+                // Spawn TWO simultaneous Motes (both have thingIDNumber == -1 in RimWorld!)
+                Mote SpawnProbeMote(IntVec3 pos)
+                {
+                    var m = (Mote)ThingMaker.MakeThing(probeMoteDef);
+                    m.exactPosition = pos.ToVector3Shifted();
+                    m.Scale = 1.5f;
+                    GenSpawn.Spawn(m, pos, home);
+                    m.ForceSpawnTick(Find.TickManager.TicksGame - 60);
+                    m.spawnRealTime = UnityEngine.Time.realtimeSinceStartup - 1f;
+                    return m;
+                }
+
+                // Pick two unfogged cells (including Mote.unattachedDrawOffset so fog culling never hides the probe mote).
+                IntVec3 drawOff = probeMoteDef.mote?.unattachedDrawOffset.ToIntVec3() ?? IntVec3.Zero;
+                IntVec3 moteCell1 = SingleCell(home);
+                IntVec3 moteCell2 = new IntVec3(moteCell1.x + 2, 0, moteCell1.z);
+                for (int z = 10; z < home.Size.z - 55; z += 4)
+                {
+                    bool found = false;
+                    for (int x = 10; x < home.Size.x - 10; x += 4)
+                    {
+                        var c1 = new IntVec3(x, 0, z);
+                        var c2 = new IntVec3(x + 2, 0, z);
+                        var d1 = c1 + drawOff;
+                        var d2 = c2 + drawOff;
+                        if (c1.InBounds(home) && c2.InBounds(home) && d1.InBounds(home) && d2.InBounds(home) &&
+                            !d1.Fogged(home) && !d2.Fogged(home))
+                        {
+                            moteCell1 = c1;
+                            moteCell2 = c2;
+                            found = true;
+                            break;
+                        }
+                    }
+                    if (found) break;
+                }
+
+                spawnedMote1 = SpawnProbeMote(moteCell1);
+                spawnedMote2 = SpawnProbeMote(moteCell2);
+                int id1 = (int)visResolveId.Invoke(null, [spawnedMote1])!;
+                int id2 = (int)visResolveId.Invoke(null, [spawnedMote2])!;
+                bool idsOk = id1 < 0 && id2 < 0 && id1 != id2;
+                bool inDrawBeforeDestroy = home.dynamicDrawManager.DrawThings.Count(t => t?.def == probeMoteDef) >= 2;
+
+                var t1 = visCap.Invoke(null, [home, false, 100f, null])!;
+                var e1 = WireVis(PackVis(t1));
+                if (e1 != null)
+                    visApply.Invoke(null, [replica, e1.VisualThings, e1.RemovedVisualIds, (e1.Flags2 & ReplicaEnvironmentFlags2.VisualFull) != 0]);
+                int activeAfterSpawn = (int)visCountProp.GetValue(null)!;
+                bool hasDef = (bool)visHas.Invoke(null, [probeMoteDef.defName])!;
+
+                // Idle unchanged capture must emit 0 upserts & 0 removals
+                var t2 = visCap.Invoke(null, [home, false, 101f, null])!;
+                var e2 = PackVis(t2);
+                bool idleEmpty = e2.IsEmpty;
+
+                // Despawn both motes -> capture must emit BOTH removals and restore baseline count
+                spawnedMote1.Destroy(DestroyMode.Vanish);
+                spawnedMote1 = null;
+                spawnedMote2.Destroy(DestroyMode.Vanish);
+                spawnedMote2 = null;
+                var t3 = visCap.Invoke(null, [home, false, 102f, null])!;
+                var e3 = WireVis(PackVis(t3));
+                bool removedOk = e3 != null && e3.RemovedVisualIds.Contains(id1) && e3.RemovedVisualIds.Contains(id2);
+                if (e3 != null)
+                    visApply.Invoke(null, [replica, e3.VisualThings, e3.RemovedVisualIds, (e3.Flags2 & ReplicaEnvironmentFlags2.VisualFull) != 0]);
+                int activeAfterDespawn = (int)visCountProp.GetValue(null)!;
+
+                bool visOk = idsOk && activeAfterSpawn == baselineCount + 2 && hasDef && idleEmpty && removedOk && activeAfterDespawn == baselineCount;
+                if (!visOk)
+                    Log($"MIRROR_VIS_DIAG def={probeMoteDef.defName} base={baselineCount} id1={id1} id2={id2} idsOk={idsOk} activeAfterSpawn={activeAfterSpawn} hasDef={hasDef} idleEmpty={idleEmpty} idleUp={e2.VisualThings.Count} idleRm={e2.RemovedVisualIds.Count} removedOk={removedOk} activeAfterDespawn={activeAfterDespawn} inDraw={inDrawBeforeDestroy}");
+                SingleAssert("MIRROR_MOD_VISUAL_THING_SYNC", visOk);
+            }
+            else
+            {
+                SingleAssert("MIRROR_MOD_VISUAL_THING_SYNC", false);
+            }
+        }
+        finally
+        {
+            if (spawnedMote1 is { Destroyed: false }) spawnedMote1.Destroy(DestroyMode.Vanish);
+            if (spawnedMote2 is { Destroyed: false }) spawnedMote2.Destroy(DestroyMode.Vanish);
+            visClear.Invoke(null, null);
+            visReset.Invoke(null, [home]);
+        }
     }
 }

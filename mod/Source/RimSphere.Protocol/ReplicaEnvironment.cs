@@ -20,8 +20,31 @@ public enum ReplicaEnvironmentFlags2 : byte
     None = 0,
     HasConditions = 1,
     HasMapComponents = 2,
-    HasFlecks = 4
+    HasFlecks = 4,
+    HasVisualThings = 8,
+    HasVisualRemovals = 16,
+    VisualFull = 32
 }
+
+[Flags]
+public enum ReplicaVisualThingFlags : byte
+{
+    None = 0,
+    HasColor = 1,
+    OrbitalBeam = 2,
+    Skyfaller = 4
+}
+
+public readonly record struct ReplicaVisualThing(
+    int ThingId,
+    string DefName,
+    float X,
+    float Z,
+    float Width,
+    float Height,
+    float Rotation,
+    uint ColorRgba,
+    ReplicaVisualThingFlags Flags);
 
 public readonly record struct GasCell(int Cell, uint Packed);
 public readonly record struct DepthCell(int Cell, byte Level);
@@ -55,6 +78,8 @@ public sealed class ReplicaEnvironment
     public const int MaxMapComponents = 16;
     public const int MaxMapComponentXmlLength = 16384;
     public const int MaxFlecks = 32;
+    public const int MaxVisualThings = 48;
+    public const int MaxVisualRemovals = 64;
     public const int MaxDefNameLength = 256;
 
     /// <summary>
@@ -92,6 +117,8 @@ public sealed class ReplicaEnvironment
     public List<ReplicaGameCondition> Conditions { get; } = [];
     public List<ReplicaModMapComponent> MapComponents { get; } = [];
     public List<ReplicaFleckEvent> Flecks { get; } = [];
+    public List<ReplicaVisualThing> VisualThings { get; } = [];
+    public List<int> RemovedVisualIds { get; } = [];
 
     public bool IsEmpty => Flags == ReplicaEnvironmentFlags.None && Flags2 == ReplicaEnvironmentFlags2.None;
 
@@ -220,6 +247,64 @@ public sealed class ReplicaEnvironment
             }
         }
 
+        if ((Flags2 & ReplicaEnvironmentFlags2.HasVisualThings) != 0)
+        {
+            Validate(VisualThings.Count <= MaxVisualThings, "Too many visual things.");
+            var defTable = new List<string>(Math.Min(VisualThings.Count, MaxVisualThings));
+            var defIndexMap = new Dictionary<string, byte>(StringComparer.Ordinal);
+            for (int i = 0; i < VisualThings.Count; i++)
+            {
+                string defName = VisualThings[i].DefName;
+                Validate(defName is { Length: > 0 and <= MaxDefNameLength }, "Invalid visual thing defName.");
+                if (!defIndexMap.ContainsKey(defName))
+                {
+                    defIndexMap[defName] = (byte)defTable.Count;
+                    defTable.Add(defName);
+                }
+            }
+            w.WriteVarUInt32((uint)defTable.Count);
+            for (int i = 0; i < defTable.Count; i++)
+                w.WriteString(defTable[i]);
+
+            w.WriteVarUInt32((uint)VisualThings.Count);
+            for (int i = 0; i < VisualThings.Count; i++)
+            {
+                var vt = VisualThings[i];
+                byte defIdx = defIndexMap[vt.DefName];
+                byte r = (byte)((vt.ColorRgba >> 24) & 0xFFu);
+                byte g = (byte)((vt.ColorRgba >> 16) & 0xFFu);
+                byte b = (byte)((vt.ColorRgba >> 8) & 0xFFu);
+                byte a = (byte)(vt.ColorRgba & 0xFFu);
+                var wireFlags = vt.Flags & ~ReplicaVisualThingFlags.HasColor;
+                if (r != 255 || g != 255 || b != 255)
+                    wireFlags |= ReplicaVisualThingFlags.HasColor;
+
+                w.WriteVarInt32(vt.ThingId);
+                w.WriteByte(defIdx);
+                w.WriteByte((byte)wireFlags);
+                w.WriteUInt16((ushort)Math.Clamp((int)MathF.Round(vt.X * 64f), 0, 65535));
+                w.WriteUInt16((ushort)Math.Clamp((int)MathF.Round(vt.Z * 64f), 0, 65535));
+                w.WriteUInt16((ushort)Math.Clamp((int)MathF.Round(Math.Max(0f, vt.Width) * 64f), 0, 65535));
+                w.WriteUInt16((ushort)Math.Clamp((int)MathF.Round(Math.Max(0f, vt.Height) * 64f), 0, 65535));
+                w.WriteByte((byte)Math.Clamp((int)MathF.Round((((vt.Rotation % 360f) + 360f) % 360f) * (256f / 360f)), 0, 255));
+                w.WriteByte(a);
+                if ((wireFlags & ReplicaVisualThingFlags.HasColor) != 0)
+                {
+                    w.WriteByte(r);
+                    w.WriteByte(g);
+                    w.WriteByte(b);
+                }
+            }
+        }
+
+        if ((Flags2 & ReplicaEnvironmentFlags2.HasVisualRemovals) != 0)
+        {
+            Validate(RemovedVisualIds.Count <= MaxVisualRemovals, "Too many visual removals.");
+            w.WriteVarUInt32((uint)RemovedVisualIds.Count);
+            for (int i = 0; i < RemovedVisualIds.Count; i++)
+                w.WriteVarInt32(RemovedVisualIds[i]);
+        }
+
         if (w.Length > limit)
             w.Rewind(start);
     }
@@ -328,6 +413,51 @@ public sealed class ReplicaEnvironment
                 uint colorRgba = unchecked((uint)probe.ReadInt32());
                 env.Flecks.Add(new ReplicaFleckEvent(def, x, z, scale, rot, velA, velS, colorRgba));
             }
+        }
+
+        if ((env.Flags2 & ReplicaEnvironmentFlags2.HasVisualThings) != 0)
+        {
+            int defCount = (int)probe.ReadVarUInt32();
+            Validate(defCount >= 0 && defCount <= MaxVisualThings, "Too many visual thing defs.");
+            var defTable = new List<string>(defCount);
+            for (int i = 0; i < defCount; i++)
+            {
+                string def = probe.ReadString();
+                Validate(def.Length is > 0 and <= MaxDefNameLength, "Invalid visual thing defName.");
+                defTable.Add(def);
+            }
+            int count = (int)probe.ReadVarUInt32();
+            Validate(count >= 0 && count <= MaxVisualThings, "Too many visual things.");
+            for (int i = 0; i < count; i++)
+            {
+                int thingId = probe.ReadVarInt32();
+                byte defIdx = probe.ReadByte();
+                Validate(defIdx < defTable.Count, "Invalid visual thing def index.");
+                var wireFlags = (ReplicaVisualThingFlags)probe.ReadByte();
+                float x = probe.ReadUInt16() / 64f;
+                float z = probe.ReadUInt16() / 64f;
+                float w = probe.ReadUInt16() / 64f;
+                float h = probe.ReadUInt16() / 64f;
+                float rot = probe.ReadByte() * (360f / 256f);
+                byte ca = probe.ReadByte();
+                byte cr = 255, cg = 255, cb = 255;
+                if ((wireFlags & ReplicaVisualThingFlags.HasColor) != 0)
+                {
+                    cr = probe.ReadByte();
+                    cg = probe.ReadByte();
+                    cb = probe.ReadByte();
+                }
+                uint colorRgba = ((uint)cr << 24) | ((uint)cg << 16) | ((uint)cb << 8) | ca;
+                env.VisualThings.Add(new ReplicaVisualThing(thingId, defTable[defIdx], x, z, w, h, rot, colorRgba, wireFlags));
+            }
+        }
+
+        if ((env.Flags2 & ReplicaEnvironmentFlags2.HasVisualRemovals) != 0)
+        {
+            int count = (int)probe.ReadVarUInt32();
+            Validate(count >= 0 && count <= MaxVisualRemovals, "Too many visual removals.");
+            for (int i = 0; i < count; i++)
+                env.RemovedVisualIds.Add(probe.ReadVarInt32());
         }
 
         r = probe;
@@ -480,6 +610,73 @@ public sealed class ReplicaEnvironment
                 int skip = Math.Max(0, all.Count - MaxFlecks);
                 for (int i = skip; i < all.Count; i++)
                     merged.Flecks.Add(all[i]);
+            }
+        }
+
+        // Visual things & removals (Mote / Skyfaller / CompOrbitalBeam / Ethereal)
+        bool pVisFull = (prior.Flags2 & ReplicaEnvironmentFlags2.VisualFull) != 0;
+        bool nVisFull = (next.Flags2 & ReplicaEnvironmentFlags2.VisualFull) != 0;
+        bool pVis = pVisFull || (prior.Flags2 & (ReplicaEnvironmentFlags2.HasVisualThings | ReplicaEnvironmentFlags2.HasVisualRemovals)) != 0;
+        bool nVis = nVisFull || (next.Flags2 & (ReplicaEnvironmentFlags2.HasVisualThings | ReplicaEnvironmentFlags2.HasVisualRemovals)) != 0;
+        if (nVisFull)
+        {
+            merged.Flags2 |= ReplicaEnvironmentFlags2.VisualFull;
+            if (next.VisualThings.Count > 0)
+            {
+                merged.Flags2 |= ReplicaEnvironmentFlags2.HasVisualThings;
+                foreach (var vt in next.VisualThings.Take(MaxVisualThings))
+                    merged.VisualThings.Add(vt);
+            }
+            if (next.RemovedVisualIds.Count > 0)
+            {
+                merged.Flags2 |= ReplicaEnvironmentFlags2.HasVisualRemovals;
+                foreach (var id in next.RemovedVisualIds.Take(MaxVisualRemovals))
+                    merged.RemovedVisualIds.Add(id);
+            }
+        }
+        else if (pVisFull)
+        {
+            merged.Flags2 |= ReplicaEnvironmentFlags2.VisualFull;
+            var byId = new Dictionary<int, ReplicaVisualThing>(prior.VisualThings.Count + next.VisualThings.Count);
+            foreach (var vt in prior.VisualThings) byId[vt.ThingId] = vt;
+            foreach (var id in next.RemovedVisualIds) byId.Remove(id);
+            foreach (var vt in next.VisualThings) byId[vt.ThingId] = vt;
+            if (byId.Count > 0)
+            {
+                merged.Flags2 |= ReplicaEnvironmentFlags2.HasVisualThings;
+                foreach (var vt in byId.Values.Take(MaxVisualThings))
+                    merged.VisualThings.Add(vt);
+            }
+        }
+        else if (pVis || nVis)
+        {
+            var byId = new Dictionary<int, ReplicaVisualThing>(prior.VisualThings.Count + next.VisualThings.Count);
+            foreach (var vt in prior.VisualThings) byId[vt.ThingId] = vt;
+            foreach (var id in next.RemovedVisualIds) byId.Remove(id);
+            var nextUpserted = new HashSet<int>();
+            foreach (var vt in next.VisualThings)
+            {
+                byId[vt.ThingId] = vt;
+                nextUpserted.Add(vt.ThingId);
+            }
+
+            var removedSet = new HashSet<int>();
+            foreach (var id in prior.RemovedVisualIds)
+                if (!nextUpserted.Contains(id)) removedSet.Add(id);
+            foreach (var id in next.RemovedVisualIds)
+                if (!nextUpserted.Contains(id)) removedSet.Add(id);
+
+            if (byId.Count > 0)
+            {
+                merged.Flags2 |= ReplicaEnvironmentFlags2.HasVisualThings;
+                foreach (var vt in byId.Values.Take(MaxVisualThings))
+                    merged.VisualThings.Add(vt);
+            }
+            if (removedSet.Count > 0)
+            {
+                merged.Flags2 |= ReplicaEnvironmentFlags2.HasVisualRemovals;
+                foreach (var id in removedSet.Take(MaxVisualRemovals))
+                    merged.RemovedVisualIds.Add(id);
             }
         }
 

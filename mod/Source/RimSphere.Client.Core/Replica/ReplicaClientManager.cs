@@ -1357,6 +1357,7 @@ public static partial class ReplicaClientManager
         {
             ReplicaShotRenderer.Draw(map, CombatTimeline);
             ReplicaWeaponVisuals.DrawAimOverlays(map);
+            ReplicaModVisualThingSync.Draw(map);
         }
     }
 

@@ -51,6 +51,7 @@ internal static class ReplicaEnvironmentSync
     public static void Clear()
     {
         TempConditions.Clear();
+        ReplicaModVisualThingSync.Clear();
     }
 
     public static void ResetHostMap(Map? map)
@@ -59,6 +60,7 @@ internal static class ReplicaEnvironmentSync
             HostStates.Remove(map);
         ReplicaModMapCompSync.ResetHostMap(map);
         ReplicaModFleckSync.ResetHostMap(map);
+        ReplicaModVisualThingSync.ResetHostMap(map);
     }
 
     private const int FastGasDeltaCap = 512;
@@ -66,8 +68,8 @@ internal static class ReplicaEnvironmentSync
     private const float FastGasIntervalSec = 0.35f;
 
     /// <summary>
-    /// Lightweight gas-and-condition-only fast path that NEVER forces a full colony panel refresh.
-    /// Only checks gas cells inside/near active viewer cameras so off-screen clouds wait for the 1s pulse.
+    /// Lightweight gas, condition, fleck, and visual-thing fast path that NEVER forces a full
+    /// colony panel refresh. Viewport-filtered so off-screen effects wait for the 1s pulse.
     /// </summary>
     public static ReplicaEnvironment? CaptureFastGasDelta(Map map, float now, ReplicaViewportPolicy? views)
     {
@@ -78,80 +80,106 @@ internal static class ReplicaEnvironmentSync
         int n = map.cellIndices.NumGridCells;
         if (n <= 0 || state.SentGas.Length != n)
             return null;
-        if (now < state.NextFastGasProbe)
+
+        bool gasDue = now >= state.NextFastGasProbe;
+        bool visualsDue = ReplicaModVisualThingSync.IsDue(map, now);
+        if (!gasDue && !visualsDue)
             return null;
-        state.NextFastGasProbe = now + FastGasIntervalSec;
 
         ReplicaEnvironment? delta = null;
 
-        if (AnyGasEverAddedRef(map.gasGrid) || state.HadGas)
+        if (gasDue)
         {
-            uint[] raw = GasDensityRef(map.gasGrid);
-            int count = Math.Min(raw.Length, n);
-            bool anyRemaining = false;
-            bool overflow = false;
-            for (int i = 0; i < count; i++)
+            state.NextFastGasProbe = now + FastGasIntervalSec;
+
+            if (AnyGasEverAddedRef(map.gasGrid) || state.HadGas)
             {
-                uint q = QuantizeGas(raw[i]);
-                if (q != 0) anyRemaining = true;
-                if (q == state.SentGas[i]) continue;
-                if (views != null)
+                uint[] raw = GasDensityRef(map.gasGrid);
+                int count = Math.Min(raw.Length, n);
+                bool anyRemaining = false;
+                bool overflow = false;
+                for (int i = 0; i < count; i++)
                 {
-                    IntVec3 c = map.cellIndices.IndexToCell(i);
-                    if (!views.IsNearAnyView(c.x, c.z, 16))
+                    uint q = QuantizeGas(raw[i]);
+                    if (q != 0) anyRemaining = true;
+                    if (q == state.SentGas[i]) continue;
+                    if (views != null)
                     {
+                        IntVec3 c = map.cellIndices.IndexToCell(i);
+                        if (!views.IsNearAnyView(c.x, c.z, 16))
+                        {
+                            anyRemaining = true;
+                            continue;
+                        }
+                    }
+                    delta ??= new ReplicaEnvironment();
+                    if (delta.GasCells.Count < FastGasDeltaCap)
+                    {
+                        delta.GasCells.Add(new GasCell(i, q));
+                        state.SentGas[i] = q;
+                    }
+                    else
+                    {
+                        overflow = true;
                         anyRemaining = true;
-                        continue;
                     }
                 }
-                delta ??= new ReplicaEnvironment();
-                if (delta.GasCells.Count < FastGasDeltaCap)
-                {
-                    delta.GasCells.Add(new GasCell(i, q));
-                    state.SentGas[i] = q;
-                }
-                else
-                {
-                    overflow = true;
-                    anyRemaining = true;
-                }
+                if (delta != null && delta.GasCells.Count > 0)
+                    delta.Flags |= ReplicaEnvironmentFlags.GasDelta;
+                state.HadGas = anyRemaining || overflow;
             }
-            if (delta != null && delta.GasCells.Count > 0)
-                delta.Flags |= ReplicaEnvironmentFlags.GasDelta;
-            state.HadGas = anyRemaining || overflow;
+
+            var curConds = ReadConditions(map);
+            if (!SameConditions(state.SentConditions, curConds))
+            {
+                delta ??= new ReplicaEnvironment();
+                delta.Conditions.AddRange(curConds);
+                delta.Flags2 |= ReplicaEnvironmentFlags2.HasConditions;
+                state.SentConditions = curConds;
+            }
+
+            // Fast visual mod MapComponent deltas (<= 4 KB)
+            var fastComps = ReplicaModMapCompSync.Capture(map, initial: false, now, smallOnly: true);
+            if (fastComps is { Count: > 0 })
+            {
+                delta ??= new ReplicaEnvironment();
+                delta.MapComponents.AddRange(fastComps);
+                delta.Flags2 |= ReplicaEnvironmentFlags2.HasMapComponents;
+            }
+
+            // Fast viewport-filtered Fleck bursts
+            var fastFlecks = ReplicaModFleckSync.Drain(map, views);
+            if (fastFlecks is { Count: > 0 })
+            {
+                delta ??= new ReplicaEnvironment();
+                delta.Flecks.AddRange(fastFlecks);
+                delta.Flags2 |= ReplicaEnvironmentFlags2.HasFlecks;
+            }
         }
 
-        var curConds = ReadConditions(map);
-        if (!SameConditions(state.SentConditions, curConds))
+        if (visualsDue)
         {
-            delta ??= new ReplicaEnvironment();
-            delta.Conditions.AddRange(curConds);
-            delta.Flags2 |= ReplicaEnvironmentFlags2.HasConditions;
-            state.SentConditions = curConds;
-        }
-
-        // Fast visual mod MapComponent deltas (<= 4 KB)
-        var fastComps = ReplicaModMapCompSync.Capture(map, initial: false, now, smallOnly: true);
-        if (fastComps is { Count: > 0 })
-        {
-            delta ??= new ReplicaEnvironment();
-            delta.MapComponents.AddRange(fastComps);
-            delta.Flags2 |= ReplicaEnvironmentFlags2.HasMapComponents;
-        }
-
-        // Fast viewport-filtered Fleck bursts
-        var fastFlecks = ReplicaModFleckSync.Drain(map, views);
-        if (fastFlecks is { Count: > 0 })
-        {
-            delta ??= new ReplicaEnvironment();
-            delta.Flecks.AddRange(fastFlecks);
-            delta.Flags2 |= ReplicaEnvironmentFlags2.HasFlecks;
+            var (upserts, removed, _) = ReplicaModVisualThingSync.Capture(map, initial: false, now, views);
+            if (upserts is { Count: > 0 })
+            {
+                delta ??= new ReplicaEnvironment();
+                delta.VisualThings.AddRange(upserts);
+                delta.Flags2 |= ReplicaEnvironmentFlags2.HasVisualThings;
+            }
+            if (removed is { Count: > 0 })
+            {
+                delta ??= new ReplicaEnvironment();
+                delta.RemovedVisualIds.AddRange(removed);
+                delta.Flags2 |= ReplicaEnvironmentFlags2.HasVisualRemovals;
+            }
         }
 
         return delta == null || delta.IsEmpty ? null : delta;
     }
 
-    public static ReplicaEnvironment? Capture(Map map, bool initial)
+    public static ReplicaEnvironment? Capture(Map map, bool initial) => CaptureWithViews(map, initial, null);
+
+    public static ReplicaEnvironment? CaptureWithViews(Map map, bool initial, ReplicaViewportPolicy? views)
     {
         if (map == null || map.Disposed || ReplicaClientManager.IsReplicaMap(map))
             return null;
@@ -273,6 +301,13 @@ internal static class ReplicaEnvironmentSync
             {
                 env.MapComponents.AddRange(initComps);
                 env.Flags2 |= ReplicaEnvironmentFlags2.HasMapComponents;
+            }
+            // Visual Mote / Skyfaller / OrbitalBeam / Ethereal projection snapshot
+            var (initVisuals, _, _) = ReplicaModVisualThingSync.Capture(map, initial: true, now, views);
+            if (initVisuals is { Count: > 0 })
+            {
+                env.VisualThings.AddRange(initVisuals);
+                env.Flags2 |= ReplicaEnvironmentFlags2.HasVisualThings | ReplicaEnvironmentFlags2.VisualFull;
             }
             if (seedState)
             {
@@ -411,11 +446,22 @@ internal static class ReplicaEnvironmentSync
             delta.MapComponents.AddRange(modComps);
             delta.Flags2 |= ReplicaEnvironmentFlags2.HasMapComponents;
         }
-        var modFlecks = ReplicaModFleckSync.Drain(map, null);
+        var modFlecks = ReplicaModFleckSync.Drain(map, views);
         if (modFlecks is { Count: > 0 })
         {
             delta.Flecks.AddRange(modFlecks);
             delta.Flags2 |= ReplicaEnvironmentFlags2.HasFlecks;
+        }
+        var (visUpserts, visRemoved, _) = ReplicaModVisualThingSync.Capture(map, initial: false, now, views);
+        if (visUpserts is { Count: > 0 })
+        {
+            delta.VisualThings.AddRange(visUpserts);
+            delta.Flags2 |= ReplicaEnvironmentFlags2.HasVisualThings;
+        }
+        if (visRemoved is { Count: > 0 })
+        {
+            delta.RemovedVisualIds.AddRange(visRemoved);
+            delta.Flags2 |= ReplicaEnvironmentFlags2.HasVisualRemovals;
         }
 
         return delta.IsEmpty ? null : delta;
@@ -547,6 +593,16 @@ internal static class ReplicaEnvironmentSync
         if ((env.Flags2 & ReplicaEnvironmentFlags2.HasFlecks) != 0)
         {
             ReplicaModFleckSync.Apply(map, env.Flecks);
+        }
+
+        // 8. Generic Mote / Skyfaller / OrbitalBeam / Ethereal visual projection
+        if ((env.Flags2 & (ReplicaEnvironmentFlags2.HasVisualThings | ReplicaEnvironmentFlags2.HasVisualRemovals | ReplicaEnvironmentFlags2.VisualFull)) != 0)
+        {
+            ReplicaModVisualThingSync.Apply(
+                map,
+                env.VisualThings,
+                env.RemovedVisualIds,
+                (env.Flags2 & ReplicaEnvironmentFlags2.VisualFull) != 0);
         }
     }
 

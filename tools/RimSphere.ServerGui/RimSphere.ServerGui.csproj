@@ -6,7 +6,7 @@
     <AssemblyName>RimSphere.ServerGui</AssemblyName>
     <RootNamespace>RimSphere.ServerGui</RootNamespace>
     <Product>星环共境服务端管理器</Product>
-    <Version>6.22.0</Version>
+    <Version>6.23.0</Version>
     <ImplicitUsings>enable</ImplicitUsings>
     <Nullable>enable</Nullable>
     <RuntimeIdentifier Condition="'$(GuiRid)' != ''">$(GuiRid)</RuntimeIdentifier>

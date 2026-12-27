@@ -44,7 +44,10 @@ internal static class ReplicaReadouts
     private static readonly AccessTools.FieldRef<Pawn_DraftController, bool> FireAtWill =
         AccessTools.FieldRefAccess<Pawn_DraftController, bool>("fireAtWillInt");
 
-    public static ReplicaColonyStatus Capture(Map map, bool initial = false)
+    public static ReplicaColonyStatus Capture(Map map, bool initial = false) =>
+        CaptureWithViews(map, initial, null);
+
+    public static ReplicaColonyStatus CaptureWithViews(Map map, bool initial, ReplicaViewportPolicy? views)
     {
         var status = new ReplicaColonyStatus { Forecast = ExplicitTimingsForecast.Capture(map) };
         foreach (var (def, count) in map.resourceCounter.AllCountedAmounts)
@@ -87,7 +90,7 @@ internal static class ReplicaReadouts
         catch (Exception ex) { Log.WarningOnce($"[RimSphere] 作物与建筑读取失败：{ex}", 507763); }
         try { status.Cargo = ReplicaCargoSync.Capture(map, initial); }
         catch (Exception ex) { Log.WarningOnce($"[RimSphere] 特殊物品读取失败：{ex}", 507777); }
-        try { status.Environment = ReplicaEnvironmentSync.Capture(map, initial); }
+        try { status.Environment = ReplicaEnvironmentSync.CaptureWithViews(map, initial, views); }
         catch (Exception ex) { Log.WarningOnce($"[RimSphere] 环境与气体读取失败：{ex}", 507791); }
         return status;
     }
