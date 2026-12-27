@@ -15,16 +15,20 @@ internal static class ReplicaWeaponVisuals
 {
     private readonly record struct Endpoint(int Tick, float X, float Z);
     private readonly record struct Shot(int Tick, float Angle, ThingWithComps Weapon, bool Swing = false);
+    private readonly record struct AimState(float Angle, IntVec3 TargetCell, int WarmupTicks, double StartedTick, double UpdatedTick);
     private static readonly Dictionary<int, Shot> Shots = [];
+    private static readonly Dictionary<int, AimState> Aims = [];
     private static readonly HashSet<Endpoint> Ends = [];
     private static HashSet<CombatVisualEvent> _seen = [], _current = [];
     private static double _now;
     private const int AimTicks = 30;
+    private const int AimExpireTicks = 180;
 
     public static void Clear()
     {
         _now = 0;
         Shots.Clear();
+        Aims.Clear();
         Ends.Clear();
         _seen.Clear();
         _current.Clear();
@@ -48,6 +52,8 @@ internal static class ReplicaWeaponVisuals
         _now = timeline.RenderTick;
         foreach (var (id, shot) in Shots)
             if (_now - shot.Tick > AimTicks) Shots.Remove(id);
+        foreach (var (id, aim) in Aims)
+            if (_now - aim.UpdatedTick > AimExpireTicks) Aims.Remove(id);
 
         // v6 segments have no shooter ID. A continuation beginning right on
         // another armed pawn must not animate that pawn. Index the previous
@@ -111,17 +117,45 @@ internal static class ReplicaWeaponVisuals
         Shots[state.RemoteThingId] = new((int)_now, angle, weapon, swing);
     }
 
+    internal static void SetAim(Pawn pawn, ReplicaClientManager.PuppetVisualState state, float angle, IntVec3 targetCell, int warmupTicks)
+    {
+        if (pawn.Dead || pawn.Downed) { Aims.Remove(state.RemoteThingId); return; }
+        double started = _now;
+        if (Aims.TryGetValue(state.RemoteThingId, out var prev) && prev.TargetCell == targetCell && prev.WarmupTicks > 0 && warmupTicks <= prev.WarmupTicks)
+            started = prev.StartedTick;
+        Aims[state.RemoteThingId] = new(angle, targetCell, warmupTicks, started, _now);
+    }
+
+    internal static void ClearAim(int remoteId) => Aims.Remove(remoteId);
+
+    internal static void DrawAimOverlays(Map map)
+    {
+        if (Aims.Count == 0 || Find.Selector == null || !WorldRendererUtility.DrawingMap) return;
+        var selected = Find.Selector.SelectedObjectsListForReading;
+        for (int i = 0; i < selected.Count; i++)
+        {
+            if (selected[i] is not Pawn pawn || !pawn.Spawned || pawn.Map != map || pawn.Dead || pawn.Downed) continue;
+            if (!ReplicaClientManager.TryGetPuppetState(pawn, out var state)) continue;
+            if (!Aims.TryGetValue(state.RemoteThingId, out var aim)) continue;
+            if (!aim.TargetCell.InBounds(map) || aim.TargetCell.Fogged(map)) continue;
+            GenDraw.DrawLineBetween(pawn.DrawPos, aim.TargetCell.ToVector3Shifted(), SimpleColor.Red, 0.08f);
+            if (aim.WarmupTicks > 0)
+            {
+                int left = Math.Max(0, aim.WarmupTicks - (int)Math.Max(0, _now - aim.StartedTick));
+                if (left > 0) GenDraw.DrawAimPie(pawn, new LocalTargetInfo(aim.TargetCell), left, 0.2f);
+            }
+        }
+    }
+
     private static bool Matches(CombatVisualEvent fx, ReplicaClientManager.PuppetVisualState state,
         int start, float angle, float facing, bool attacking)
     {
         if (fx.SourceThingId != 0) return fx.SourceThingId == state.RemoteThingId;
-        // Never choose the closest pawn. Only accept a stationary combatant
-        // facing the shot from the exact quantized origin; omit uncertain lean,
-        // modded launches, and shots passing through other pawns' cells.
+        // Allow leaning and 1/64 quantization offsets while staying bound to the shooter's cell.
         if (start < 0 || (state.Flags & 8) != 0 || !attacking && (state.Flags & 0x11) == 0 ||
-            Math.Abs(Mathf.DeltaAngle(facing, angle)) > 50f) return false;
+            Math.Abs(Mathf.DeltaAngle(facing, angle)) > 95f) return false;
         float dx = fx.StartX - state.CurrentDrawPos.x, dz = fx.StartZ - state.CurrentDrawPos.z;
-        return dx * dx + dz * dz < .0009f;
+        return dx * dx + dz * dz < .64f;
     }
 
     private static bool CanHold(Pawn pawn, ReplicaClientManager.PuppetVisualState state, out bool attacking)
@@ -153,10 +187,11 @@ internal static class ReplicaWeaponVisuals
             !WorldRendererUtility.DrawingMap || pawn.Position.Fogged(pawn.Map) ||
             pawn.equipment?.Primary is not { } weapon || !CanHold(pawn, state, out bool attacking)) return default;
         bool shot = Shots.TryGetValue(state.RemoteThingId, out var fired) && fired.Weapon == weapon;
-        if (!shot && !attacking && (state.Flags & 0x11) == 0) return default;
+        bool hasAim = Aims.TryGetValue(state.RemoteThingId, out var aim) && (_now - aim.UpdatedTick <= AimExpireTicks || _now == 0);
+        if (!shot && !hasAim && !attacking && (state.Flags & 0x11) == 0) return default;
         float distance = pawn.ageTracker?.CurLifeStage?.equipmentDrawDistanceFactor ?? 1f;
         var request = new DrawRequest { Weapon = weapon, DistanceFactor = distance, Position = drawPos };
-        if (!shot && (!attacking || !weapon.def.IsRangedWeapon)) return request;
+        if (!shot && !hasAim && (!attacking || !weapon.def.IsRangedWeapon)) return request;
         request.Aiming = true;
         var def = weapon.def;
         float age = shot ? (float)(_now - fired.Tick) : float.PositiveInfinity;
@@ -170,7 +205,7 @@ internal static class ReplicaWeaponVisuals
             return request;
         }
         float recoil = Kick(age, def.recoilPower, def.recoilRelaxation);
-        float angle = shot ? fired.Angle : facing.AsAngle;
+        float angle = shot ? fired.Angle : hasAim ? aim.Angle : facing.AsAngle;
         request.Angle = Mathf.Repeat(angle + (angle > 180 ? 1f : -1f) * recoil * 3f, 360f);
         request.Position += new Vector3(0, 0, (.4f + def.equippedDistanceOffset) * distance - .055f * recoil)
             .RotatedBy(angle);

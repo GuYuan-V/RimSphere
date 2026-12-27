@@ -296,6 +296,7 @@ public static class Patch_ReplicaColonistBarFilter
     // after a real recache, never inside those nested property reads.
     private static void Prefix(bool ___entriesDirty, out bool __state) => __state = ___entriesDirty;
 
+    [HarmonyPriority(Priority.Last)]
     public static void Postfix(ColonistBar __instance, bool __state)
     {
         if (!__state || !ReplicaClientManager.HasActiveReplica || !ReplicaClientManager.ShouldIsolatePureCoopReplica)

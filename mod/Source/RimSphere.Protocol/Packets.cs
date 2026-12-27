@@ -170,12 +170,15 @@ public sealed class RejectPacket : IPacket
     public RejectReason Reason { get; set; }
     public string Detail { get; set; } = string.Empty;
     public List<ModDescriptor> ServerRequiredMods { get; set; } = new();
+    public List<string> BlockedModIds { get; set; } = new();
 
     public void Write(BinaryPackWriter w)
     {
         w.WriteByte((byte)Reason);
         w.WriteString(Detail);
         w.WriteList(ServerRequiredMods, static (bw, m) => m.Write(bw));
+        if (BlockedModIds.Count > 0)
+            w.WriteList(BlockedModIds, static (bw, id) => bw.WriteString(id));
     }
 
     public static RejectPacket Read(ref BinaryPackReader r)
@@ -189,6 +192,12 @@ public sealed class RejectPacket : IPacket
         int count = r.ReadListCount();
         p.ServerRequiredMods = new List<ModDescriptor>(count);
         for (int i = 0; i < count; i++) p.ServerRequiredMods.Add(ModDescriptor.Read(ref r));
+        if (r.Remaining > 0)
+        {
+            int bCount = r.ReadListCount();
+            p.BlockedModIds = new List<string>(bCount);
+            for (int i = 0; i < bCount; i++) p.BlockedModIds.Add(r.ReadString());
+        }
         return p;
     }
 }

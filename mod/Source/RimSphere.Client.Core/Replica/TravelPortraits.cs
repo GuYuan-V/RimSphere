@@ -238,6 +238,11 @@ internal static class TravelPortraits
     internal static bool DrawStatus(Rect rect, Pawn pawn)
     {
         if (!Visible.TryGetValue(pawn, out var passenger) || !Active) return false;
+        if (passenger.Group.Kind == TravelKind.Boarded && passenger.Group.ShuttleDef.Length == 0)
+        {
+            TooltipHandler.TipRegion(rect, $"位于「{passenger.Group.Label}」· 房主切图后自动跟随");
+            return true;
+        }
         string state = passenger.Group.Kind switch
         {
             TravelKind.Boarded => "已登机",

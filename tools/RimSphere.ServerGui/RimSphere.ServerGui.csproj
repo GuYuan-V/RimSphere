@@ -1,0 +1,25 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <TargetFramework>net10.0</TargetFramework>
+    <OutputType Condition="'$(GuiRid)' == 'win-x64'">WinExe</OutputType>
+    <OutputType Condition="'$(GuiRid)' != 'win-x64'">Exe</OutputType>
+    <AssemblyName>RimSphere.ServerGui</AssemblyName>
+    <RootNamespace>RimSphere.ServerGui</RootNamespace>
+    <Product>星环共境服务端管理器</Product>
+    <Version>6.16.0</Version>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <Nullable>enable</Nullable>
+    <RuntimeIdentifier Condition="'$(GuiRid)' != ''">$(GuiRid)</RuntimeIdentifier>
+    <SelfContained Condition="'$(GuiSelfContained)' == 'true'">true</SelfContained>
+    <ValidateExecutableReferencesMatchSelfContained>false</ValidateExecutableReferencesMatchSelfContained>
+    <DebugType Condition="'$(Configuration)'=='Release'">none</DebugType>
+  </PropertyGroup>
+  <ItemGroup>
+    <PackageReference Include="Avalonia" Version="12.1.2" />
+    <PackageReference Include="Avalonia.Desktop" Version="12.1.2" />
+    <PackageReference Include="Avalonia.Themes.Fluent" Version="12.1.2" />
+  </ItemGroup>
+  <ItemGroup>
+    <ProjectReference Include="../../mod/Source/RimSphere.Server/RimSphere.Server.csproj" />
+  </ItemGroup>
+</Project>

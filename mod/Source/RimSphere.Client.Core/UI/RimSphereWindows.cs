@@ -387,19 +387,23 @@ public sealed class Dialog_ModMismatch : Window
 {
     private readonly string _detail;
     private readonly List<ModDescriptor> _serverMods;
+    private readonly List<string> _blockedModIds;
     private readonly ModCompatibilityReport _report;
     private Vector2 _scroll;
 
     public override Vector2 InitialSize => new(660f, 520f);
 
-    public Dialog_ModMismatch(string detail, List<ModDescriptor> serverMods)
+    public Dialog_ModMismatch(string detail, List<ModDescriptor> serverMods, List<string>? blockedModIds = null)
     {
         doCloseX = true;
         forcePause = true;
         absorbInputAroundWindow = true;
         _detail = detail;
         _serverMods = serverMods;
+        _blockedModIds = blockedModIds ?? new();
         var policy = MultiModScanner.BuildEffectivePolicy();
+        foreach (string id in _blockedModIds)
+            if (!string.IsNullOrWhiteSpace(id)) policy.BlockedModIds.Add(id.Trim().ToLowerInvariant());
         _report = ModPolicyEvaluator.Evaluate(serverMods, MultiModScanner.CaptureActiveMods(policy), policy);
     }
 
@@ -414,11 +418,25 @@ public sealed class Dialog_ModMismatch : Window
                 "只影响显示的模组和纯翻译包可以保留。"));
 
         Rect listRect = new Rect(inRect.x, inRect.y + 82f, inRect.width, inRect.height - 140f);
-        float contentHeight = Math.Max(listRect.height, (_report.MissingCoreMods.Count + _report.ExtraCoreMods.Count + _report.DifferentMods.Count + 7) * 24f);
+        float contentHeight = Math.Max(listRect.height, (_report.BlockedMods.Count + _report.MissingCoreMods.Count + _report.ExtraCoreMods.Count + _report.DifferentMods.Count + 9) * 24f);
         Rect viewRect = new Rect(0f, 0f, listRect.width - 18f, contentHeight);
 
         Widgets.BeginScrollView(listRect, ref _scroll, viewRect);
         float y = 0f;
+
+        if (_report.BlockedMods.Count > 0)
+        {
+            GUI.color = new Color(1f, 0.35f, 0.35f);
+            Widgets.Label(new Rect(0f, y, viewRect.width, 24f), $"服务器已禁用的模组（{_report.BlockedMods.Count}，对齐时将自动关闭）：");
+            y += 24f;
+            GUI.color = Color.white;
+            foreach (var m in _report.BlockedMods)
+            {
+                Widgets.Label(new Rect(14f, y, viewRect.width - 14f, 22f), $"- {m.Name} ({m.PackageId})");
+                y += 22f;
+            }
+            y += 8f;
+        }
 
         if (_report.MissingCoreMods.Count > 0)
         {
@@ -469,7 +487,7 @@ public sealed class Dialog_ModMismatch : Window
         {
             if (_report.DifferentMods.Count > 0)
                 Messages.Message("请先更新版本或内容不同的模组。", MessageTypeDefOf.RejectInput, false);
-            else if (MultiModScanner.TryBackupAndAlignCoreMods(_serverMods, out var missing, out string err))
+            else if (MultiModScanner.TryBackupAndAlignCoreMods(_serverMods, out var missing, out string err, _blockedModIds))
             {
                 GenCommandLine.Restart();
             }
@@ -802,9 +820,16 @@ public sealed class RimSphereMainTabWindow : MainTabWindow
                 list.Gap(4f);
                 int blockedCount = CoopAccess.BlockedCount;
                 Rect blockBtnRect = list.GetRect(24f).ContractedBy(2f, 0f);
-                if (Widgets.ButtonText(blockBtnRect, blockedCount > 0 ? $"共管黑名单（{blockedCount}）" : "共管黑名单"))
+                if (RimSphereRuntime.LocalRole >= PlayerRole.Admin)
+                {
+                    if (Widgets.ButtonText(blockBtnRect.LeftHalf().ContractedBy(1f, 0f), blockedCount > 0 ? $"共管黑名单（{blockedCount}）" : "共管黑名单"))
+                        CoopAccess.OpenBlocklist();
+                    if (Widgets.ButtonText(blockBtnRect.RightHalf().ContractedBy(1f, 0f), "服务器设置"))
+                        ServerSettingsDialog.Open();
+                }
+                else if (Widgets.ButtonText(blockBtnRect, blockedCount > 0 ? $"共管黑名单（{blockedCount}）" : "共管黑名单"))
                     CoopAccess.OpenBlocklist();
-                TooltipHandler.TipRegion(blockBtnRect, "查看或解除已拉黑的玩家；被拉黑的玩家发起共管申请时会自动静默拒绝。");
+                TooltipHandler.TipRegion(blockBtnRect, "管理共管黑名单；管理员还可打开「服务器设置」实时禁用模组或调整房间规则。");
             }
 
             if (Replica.ReplicaClientManager.HasActiveReplica)
@@ -1117,9 +1142,12 @@ public sealed class RimSphereMainTabWindow : MainTabWindow
         int coreCount = mods.Count(m => m.Category != ModCategory.ClientOptional);
         int optCount = mods.Count(m => m.Category == ModCategory.ClientOptional);
 
-        Widgets.Label(new Rect(inner.x, inner.y, inner.width, 48f),
+        bool isAdminHere = RimSphereRuntime.IsConnected && RimSphereRuntime.LocalRole >= PlayerRole.Admin;
+        Widgets.Label(new Rect(inner.x, inner.y, inner.width - (isAdminHere ? 140f : 0f), 48f),
             $"已启用 {mods.Count} 个模组，其中 {coreCount} 个需要和房主一致，另外 {optCount} 个可以各自选择。\n" +
             "加入失败时，先和房主核对下方标为「核心内容」的模组及其加载顺序。");
+        if (isAdminHere && Widgets.ButtonText(new Rect(inner.xMax - 130f, inner.y + 6f, 130f, 32f), "服务器模组设置"))
+            ServerSettingsDialog.Open();
 
         Rect listRect = new Rect(inner.x, inner.y + 54f, inner.width, inner.height - 54f);
         Rect view = new Rect(0f, 0f, listRect.width - 16f, Math.Max(listRect.height, mods.Count * 22f));

@@ -238,14 +238,91 @@ internal static class TravelOrders
         }
         else
         {
-            if (cmd.PackedCells[2] != -1 || Find.WorldObjects.AnySettlementBaseAt(destination) ||
-                Find.WorldObjects.AnySiteAt(destination) || Find.WorldObjects.AllWorldObjects.Any(o => o.Tile == destination &&
-                    (!o.def.validLaunchTarget || o.RequiresSignalJammerToReach)) ||
-                !TransportersArrivalAction_FormCaravan.CanFormCaravanAt(pods, destination))
-                return "无法在该地组成远行队。请改选可通行的空地。";
-            if (!cmd.BoolFlag && shuttle.FuelLevel < 2f * cost)
-                return "单程燃料足够，但可能无法返航。仍要发射吗？";
-            arrival = new TransportersArrivalAction_FormCaravan("MessageShuttleArrived");
+            string mode = cmd.StuffDefName ?? "";
+            if (mode.Length == 0)
+            {
+                if (cmd.PackedCells[2] != -1 || Find.WorldObjects.AnySettlementBaseAt(destination) ||
+                    Find.WorldObjects.AnySiteAt(destination) || Find.WorldObjects.AllWorldObjects.Any(o => o.Tile == destination &&
+                        (!o.def.validLaunchTarget || o.RequiresSignalJammerToReach)) ||
+                    !TransportersArrivalAction_FormCaravan.CanFormCaravanAt(pods, destination))
+                    return "无法在该地组成远行队。请改选可通行的空地。";
+                if (!cmd.BoolFlag && shuttle.FuelLevel < 2f * cost)
+                    return "单程燃料足够，但可能无法返航。仍要发射吗？";
+                arrival = new TransportersArrivalAction_FormCaravan("MessageShuttleArrived");
+            }
+            else
+            {
+                if (!UI.CoopAccess.CanRequestGravshipLaunch(cmd.SenderPlayerId, cmd.SettlementKey))
+                    return "需要房主在「权限」中授予「飞船/穿梭机进攻与访问据点」权限。";
+                if (cmd.PackedCells[2] != -1) return "目的地参数无效。";
+                if (Find.WorldObjects.AllWorldObjects.Any(o => o.Tile == destination &&
+                        (!o.def.validLaunchTarget || o.RequiresSignalJammerToReach)))
+                    return "目标地点无法直接发射穿梭机抵达。";
+
+                switch (mode)
+                {
+                    case "AttackEdge":
+                    case "AttackCenter":
+                    {
+                        var targetSettlement = Find.WorldObjects.SettlementAt(destination);
+                        if (targetSettlement == null || targetSettlement.Faction == Faction.OfPlayer)
+                            return "目标地块没有可进攻的据点。";
+                        var can = TransportersArrivalAction_AttackSettlement.CanAttack(pods, targetSettlement);
+                        if (!can.Accepted) return string.IsNullOrEmpty(can.FailReason) ? (string.IsNullOrEmpty(can.FailMessage) ? "当前无法进攻该据点。" : can.FailMessage) : can.FailReason;
+                        var arrivalModeDef = mode == "AttackCenter" ? PawnsArrivalModeDefOf.CenterDrop : PawnsArrivalModeDefOf.EdgeDrop;
+                        arrival = new TransportersArrivalAction_AttackSettlement(targetSettlement, arrivalModeDef);
+                        break;
+                    }
+                    case "VisitSettlement":
+                    {
+                        var targetSettlement = Find.WorldObjects.SettlementAt(destination);
+                        if (targetSettlement == null || targetSettlement.Faction == Faction.OfPlayer)
+                            return "目标地块没有可访问的据点。";
+                        var can = TransportersArrivalAction_VisitSettlement.CanVisit(pods, targetSettlement);
+                        if (!can.Accepted) return string.IsNullOrEmpty(can.FailReason) ? (string.IsNullOrEmpty(can.FailMessage) ? "当前无法访问该据点。" : can.FailMessage) : can.FailReason;
+                        arrival = new TransportersArrivalAction_VisitSettlement(targetSettlement, "MessageShuttleArrived");
+                        break;
+                    }
+                    case "TradeSettlement":
+                    {
+                        var targetSettlement = Find.WorldObjects.SettlementAt(destination);
+                        if (targetSettlement == null || targetSettlement.Faction == Faction.OfPlayer)
+                            return "目标地块没有可交易的据点。";
+                        var can = TransportersArrivalAction_Trade.CanTradeWith(pods, targetSettlement);
+                        if (!can.Accepted) return string.IsNullOrEmpty(can.FailReason) ? (string.IsNullOrEmpty(can.FailMessage) ? "当前无法与该据点交易。" : can.FailMessage) : can.FailReason;
+                        arrival = new TransportersArrivalAction_Trade(targetSettlement, "MessageShuttleArrived");
+                        break;
+                    }
+                    case "SiteEdge":
+                    case "SiteCenter":
+                    {
+                        var targetSite = Find.WorldObjects.SiteAt(destination);
+                        if (targetSite == null)
+                            return "目标地块没有任务点。";
+                        var can = TransportersArrivalAction_VisitSite.CanVisit(pods, targetSite);
+                        if (!can.Accepted) return string.IsNullOrEmpty(can.FailReason) ? (string.IsNullOrEmpty(can.FailMessage) ? "当前无法前往该任务点。" : can.FailMessage) : can.FailReason;
+                        var arrivalModeDef = mode == "SiteCenter" ? PawnsArrivalModeDefOf.CenterDrop : PawnsArrivalModeDefOf.EdgeDrop;
+                        arrival = new TransportersArrivalAction_VisitSite(targetSite, arrivalModeDef);
+                        break;
+                    }
+                    case "VisitSpace":
+                    {
+                        if (!ModsConfig.OdysseyActive) return "需要启用 Odyssey DLC 才能前往轨道地点。";
+                        var mp = Find.WorldObjects.AllWorldObjects.OfType<MapParent>()
+                            .FirstOrDefault(o => o.Tile == destination && o.Spawned && o.Faction != Faction.OfPlayer &&
+                                o.def.validLaunchTarget);
+                        if (mp == null) return "目标地块没有可降落的太空地点。";
+                        if (!TransportersArrivalActionUtility.AnyNonDownedColonist(pods))
+                            return "穿梭机内需要至少一名未倒地的殖民者。";
+                        arrival = new TransportersArrivalAction_VisitSpace(mp);
+                        break;
+                    }
+                    default:
+                        return "未知的降落方式。";
+                }
+                if (!cmd.BoolFlag && shuttle.FuelLevel < 2f * cost)
+                    return "单程燃料足够，但可能无法返航。仍要发射吗？";
+            }
         }
         if (!arrival.StillValid(pods, destination)) return "降落条件已变化。";
         _launching = true;

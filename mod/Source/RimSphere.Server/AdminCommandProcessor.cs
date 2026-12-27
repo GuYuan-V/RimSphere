@@ -1,10 +1,12 @@
 using System.Text;
+using System.Text.Json;
 using RimSphere.Protocol;
 
 namespace RimSphere.Server;
 
 public sealed class AdminCommandProcessor
 {
+    private static readonly JsonSerializerOptions JsonOpts = new() { PropertyNameCaseInsensitive = true };
     private readonly RimSphereServerHost _host;
 
     public AdminCommandProcessor(RimSphereServerHost host)
@@ -26,7 +28,7 @@ public sealed class AdminCommandProcessor
         string cmd = parts[0].ToLowerInvariant();
         return cmd switch
         {
-            "help" => (true, "Commands: /status, /players, /kick <id>, /ban <id> [mins] [reason], /unban <id>, /mute <id> [mins], /role <id> <player|mod|admin|superadmin>, /audit [n], /prune <days>, /transfer-abort <txId>, /announce <msg>"),
+            "help" => (true, "Commands: /status, /players, /kick <id>, /ban <id> [mins] [reason], /unban <id>, /mute <id> [mins], /role <id> <player|mod|admin|superadmin>, /audit [n], /prune <days>, /transfer-abort <txId>, /announce <msg>, /config get|set <json>, /modban list|add|remove [pkgId], /modallow list|add|remove [pkgId], /devmode on|off"),
             "status" => (true, _host.FormatStatusSummary()),
             "players" => HandlePlayers(),
             "kick" => Require(callerRole, PlayerRole.Moderator, () => HandleKick(parts, callerId)),
@@ -38,6 +40,10 @@ public sealed class AdminCommandProcessor
             "prune" => Require(callerRole, PlayerRole.Admin, () => HandlePrune(parts)),
             "transfer-abort" => Require(callerRole, PlayerRole.Admin, () => HandleTransferAbort(parts)),
             "announce" => Require(callerRole, PlayerRole.Moderator, () => HandleAnnounce(trimmed)),
+            "config" => Require(callerRole, PlayerRole.Admin, () => HandleConfig(trimmed, parts, callerId)),
+            "modban" => Require(callerRole, PlayerRole.Admin, () => HandleModList(parts, isBan: true, callerId)),
+            "modallow" => Require(callerRole, PlayerRole.Admin, () => HandleModList(parts, isBan: false, callerId)),
+            "devmode" => Require(callerRole, PlayerRole.Admin, () => HandleDevMode(parts, callerId)),
             _ => (false, $"Unknown command '{cmd}'. Type /help.")
         };
     }
@@ -145,5 +151,83 @@ public sealed class AdminCommandProcessor
         string msg = trimmed[(idx + 1)..].Trim();
         _host.BroadcastSystemNotice("ANNOUNCE", msg, isWarning: false);
         return (true, "Announcement broadcast.");
+    }
+
+    private (bool, string) HandleConfig(string trimmed, string[] parts, string callerId)
+    {
+        if (parts.Length < 2) return (false, "Usage: /config get | /config set <json>");
+        string sub = parts[1].ToLowerInvariant();
+        if (sub == "get")
+            return (true, JsonSerializer.Serialize(_host.Config.ToLiveDto(), JsonOpts));
+        if (sub == "set")
+        {
+            int idx = trimmed.IndexOf("set", StringComparison.OrdinalIgnoreCase);
+            if (idx < 0 || idx + 3 >= trimmed.Length) return (false, "Usage: /config set <json>");
+            string json = trimmed[(idx + 3)..].Trim();
+            try
+            {
+                var dto = JsonSerializer.Deserialize<ServerLiveConfigDto>(json, JsonOpts);
+                if (dto == null) return (false, "Invalid config JSON.");
+                return _host.ApplyLiveConfigUpdate(dto, callerId);
+            }
+            catch (Exception ex)
+            {
+                return (false, $"Invalid config JSON: {ex.Message}");
+            }
+        }
+        return (false, "Usage: /config get | /config set <json>");
+    }
+
+    private (bool, string) HandleModList(string[] parts, bool isBan, string callerId)
+    {
+        string cmdName = isBan ? "/modban" : "/modallow";
+        var set = isBan ? _host.Config.ModPolicy.BlockedModIds : _host.Config.ModPolicy.ClientOptionalAllowlist;
+        string title = isBan ? "禁用模组" : "客户端可选白名单模组";
+        if (parts.Length < 2 || parts[1].Equals("list", StringComparison.OrdinalIgnoreCase))
+        {
+            if (set.Count == 0) return (true, $"{title}：无。");
+            return (true, $"{title}（{set.Count}）：{string.Join(", ", set.OrderBy(x => x, StringComparer.OrdinalIgnoreCase))}");
+        }
+        if (parts.Length < 3) return (false, $"Usage: {cmdName} list | add <packageId> | remove <packageId>");
+        string action = parts[1].ToLowerInvariant();
+        string pkg = parts[2].Trim().ToLowerInvariant();
+        if (string.IsNullOrWhiteSpace(pkg)) return (false, "PackageId cannot be empty.");
+        if (action == "add")
+        {
+            set.Add(pkg);
+            bool saved = _host.Config.SaveIfBound();
+            _host.Database.WriteAudit("INFO", isBan ? "MOD_BAN" : "MOD_ALLOW", callerId, $"{action} {pkg}");
+            int kicked = isBan ? _host.EnforceBlockedModsOnConnectedClients() : 0;
+            return (true, $"已将 {pkg} 加入{title}{(saved ? "（已保存）" : "")}{(kicked > 0 ? $"，已断开 {kicked} 名使用该模组的玩家" : "")}。");
+        }
+        if (action is "remove" or "del" or "rm")
+        {
+            bool removed = set.Remove(pkg);
+            if (!removed) return (false, $"{pkg} 不在{title}中。");
+            bool saved = _host.Config.SaveIfBound();
+            _host.Database.WriteAudit("INFO", isBan ? "MOD_BAN" : "MOD_ALLOW", callerId, $"{action} {pkg}");
+            return (true, $"已将 {pkg} 从{title}移除{(saved ? "（已保存）" : "")}。");
+        }
+        return (false, $"Usage: {cmdName} list | add <packageId> | remove <packageId>");
+    }
+
+    private (bool, string) HandleDevMode(string[] parts, string callerId)
+    {
+        if (parts.Length < 2)
+            return (true, $"普通玩家开发者模式：{( _host.Config.BlockDevMode ? "已禁止" : "允许")}（用法：/devmode on|off）");
+        string mode = parts[1].ToLowerInvariant();
+        bool block = mode switch
+        {
+            "off" or "block" or "deny" or "false" or "0" => true,
+            "on" or "allow" or "true" or "1" => false,
+            _ => _host.Config.BlockDevMode
+        };
+        if (mode is not ("off" or "block" or "deny" or "false" or "0" or "on" or "allow" or "true" or "1"))
+            return (false, "Usage: /devmode on | off");
+        _host.Config.BlockDevMode = block;
+        _host.Config.SaveIfBound();
+        _host.Database.WriteAudit("INFO", "DEVMODE_POLICY", callerId, $"BlockDevMode={block}");
+        _host.BroadcastSystemNotice("DEVMODE_POLICY", block ? "1" : "0", isWarning: false);
+        return (true, block ? "已禁止普通玩家使用开发者模式（已实时同步给所有在线玩家）。" : "已允许玩家使用开发者模式（已实时同步给所有在线玩家）。");
     }
 }

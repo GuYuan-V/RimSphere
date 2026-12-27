@@ -72,30 +72,30 @@ internal static class ReplicaShotRenderer
             }
             bool beam = fx.Kind is CombatVisualKind.InstantBeam or CombatVisualKind.ProjectileLaunch;
             if (!beam && !fx.IsSegment) continue;
-            if (fx.IsContact && age is >= 0 and <= 5)
+            if (fx.IsContact && age is >= 0 and <= 8)
             {
-                float r = .10f + .055f * age;
+                float r = .12f + .055f * age;
                 var color = fx.Kind == CombatVisualKind.ProjectileImpact ? SimpleColor.Orange : SimpleColor.White;
                 var a = new Vector3(r, 0, r);
                 var b = new Vector3(r, 0, -r);
-                GenDraw.DrawLineBetween(end - a, end + a, color, .055f);
-                GenDraw.DrawLineBetween(end - b, end + b, color, .055f);
+                GenDraw.DrawLineBetween(end - a, end + a, color, .075f);
+                GenDraw.DrawLineBetween(end - b, end + b, color, .075f);
             }
-            if (age > (beam ? 4 : fx.Kind == CombatVisualKind.ProjectileFlight ? 0 : 2)) continue;
+            if (age > (beam ? 7 : fx.Kind == CombatVisualKind.ProjectileFlight ? 2 : 5)) continue;
             var origin = new IntVec3((int)fx.StartX, 0, (int)fx.StartZ);
             if (!origin.InBounds(map) || origin.Fogged(map)) continue;
             var start = new Vector3(fx.StartX, y, fx.StartZ + fx.StartLift);
             if ((end - start).sqrMagnitude < .00001f) continue;
             if (beam || fx.DurationTicks == 0)
             {
-                GenDraw.DrawLineBetween(start, end, beam ? SimpleColor.Cyan : SimpleColor.Yellow, .075f);
+                GenDraw.DrawLineBetween(start, end, beam ? SimpleColor.Cyan : SimpleColor.Yellow, .095f);
                 continue;
             }
             float fraction = Mathf.Clamp01(1f + age / fx.DurationTicks);
             Vector3 head = Vector3.Lerp(start, end, fraction);
-            Vector3 tail = Vector3.MoveTowards(head, start, Math.Clamp((end - start).magnitude / fx.DurationTicks, .18f, 4f));
+            Vector3 tail = Vector3.MoveTowards(head, start, Math.Clamp((end - start).magnitude / fx.DurationTicks, .22f, 4f));
             if ((head - tail).sqrMagnitude > .00001f)
-                GenDraw.DrawLineBetween(tail, head, SimpleColor.Yellow, .085f);
+                GenDraw.DrawLineBetween(tail, head, SimpleColor.Yellow, .105f);
         }
     }
 }

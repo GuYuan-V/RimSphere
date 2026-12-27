@@ -179,7 +179,7 @@ internal static class CoopAccess
         if (flags.HasFlag(Rights.ControlHostPawns)) labels.Add("小人");
         if (flags.HasFlag(Rights.BuildAndPlan)) labels.Add("建造");
         if (flags.HasFlag(Rights.ManageLogistics)) labels.Add("后勤");
-        if (flags.HasFlag(Rights.RequestGravshipLaunch)) labels.Add("飞船发射");
+        if (flags.HasFlag(Rights.RequestGravshipLaunch)) labels.Add("飞船/穿梭机进攻");
         if (flags.HasFlag(Rights.DeveloperTools)) labels.Add("开发者");
         return labels.Count == 0 ? "仅观看" : string.Join("、", labels);
     }
@@ -298,10 +298,9 @@ internal static class CoopAccess
             Toggle(list, Rights.ControlHostPawns, "操控小人、征召和更换装备");
             Toggle(list, Rights.BuildAndPlan, "建造、规划区域、研究和炮塔");
             Toggle(list, Rights.ManageLogistics, "工作安排、物品、种植、储存和生产清单");
-            if (ModsConfig.OdysseyActive)
-                Toggle(list, Rights.RequestGravshipLaunch, "允许申请发射逆重飞船（仍需房主最终确认）");
+            Toggle(list, Rights.RequestGravshipLaunch, "允许申请发射逆重飞船及驾驶穿梭机进攻/访问据点与任务点");
             if (joining)
-                list.Label("开发者工具和逆重飞船发射权限默认关闭。加入后可在玩家名字旁点「权限」单独开放。");
+                list.Label("开发者工具和飞船/穿梭机进攻权限默认关闭。加入后可在玩家名字旁点「权限」单独开放。");
             else
             {
                 Toggle(list, Rights.DeveloperTools, "允许本次共管使用本机开发者工具");

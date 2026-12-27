@@ -55,6 +55,7 @@ public sealed class ClientSession
     {
         if (StringComparer.OrdinalIgnoreCase.Equals(Viewport?.Key, key)) Viewport = null;
     }
+    public List<ModDescriptor> ActiveMods { get; set; } = new();
     public bool Authenticated { get; set; }
 }
 
@@ -190,6 +191,83 @@ public sealed class RimSphereServerHost : IAsyncDisposable
         EncodedFrame frame = FrameCodec.Encode(new ServerNoticePacket { Code = code, Message = message, IsWarning = isWarning });
         foreach (var session in _sessionsByPlayerId.Values)
             session.Connection.TryEnqueueEncoded(frame);
+    }
+
+    public (bool Ok, string Message) ApplyLiveConfigUpdate(ServerLiveConfigDto dto, string actorId)
+    {
+        if (dto == null) return (false, "配置数据为空。");
+        string name = (dto.ServerName ?? string.Empty).Trim();
+        if (name.Length is < 1 or > 64) return (false, "服务器名称长度须为 1~64 字符。");
+        if (dto.MaxPlayers is < 1 or > 256) return (false, "最大人数须为 1~256。");
+
+        bool prevBlockDev = Config.BlockDevMode;
+        Config.ServerName = name;
+        Config.ServerDescription = PublicRoomListing.Text(dto.ServerDescription ?? string.Empty, PublicRoomListing.DescriptionLimit);
+        Config.MaxPlayers = dto.MaxPlayers;
+        if (dto.ChangePassword) Config.Password = dto.Password ?? string.Empty;
+        Config.EnableLanDiscovery = dto.EnableLanDiscovery;
+        Config.BlockDevMode = dto.BlockDevMode;
+        Config.EnforceModPolicy = dto.EnforceModPolicy;
+        Config.ModPolicy.RequireCoreLoadOrderMatch = dto.RequireCoreLoadOrderMatch;
+        Config.ModPolicy.AutoAllowClientOptionalMods = dto.AutoAllowClientOptionalMods;
+        Config.ModPolicy.ExemptAdminsFromBlockedMods = dto.ExemptAdminsFromBlockedMods;
+        Config.ModPolicy.BlockedModIds = new HashSet<string>(
+            (dto.BlockedModIds ?? []).Where(s => !string.IsNullOrWhiteSpace(s)).Select(s => s.Trim().ToLowerInvariant()),
+            StringComparer.OrdinalIgnoreCase);
+        Config.ModPolicy.ClientOptionalAllowlist = new HashSet<string>(
+            (dto.ClientOptionalAllowlist ?? []).Where(s => !string.IsNullOrWhiteSpace(s)).Select(s => s.Trim().ToLowerInvariant()),
+            StringComparer.OrdinalIgnoreCase);
+        Config.CoopJoinRejectCooldownSeconds = Math.Clamp(dto.CoopJoinRejectCooldownSeconds, 0, 3600);
+        Config.NewColonyProtectionHours = Math.Clamp(dto.NewColonyProtectionHours, 0, 720);
+        Config.WarPrepMinutes = Math.Clamp(dto.WarPrepMinutes, 0, 1440);
+
+        bool saved = Config.SaveIfBound();
+        Database.WriteAudit("INFO", "SERVER_CONFIG", actorId,
+            $"Updated server config: name='{Config.ServerName}', max={Config.MaxPlayers}, blockDev={Config.BlockDevMode}, enforceMods={Config.EnforceModPolicy}, bannedMods={Config.ModPolicy.BlockedModIds.Count}, saved={saved}.");
+
+        if (prevBlockDev != Config.BlockDevMode)
+            BroadcastSystemNotice("DEVMODE_POLICY", Config.BlockDevMode ? "1" : "0", isWarning: false);
+
+        int kicked = EnforceBlockedModsOnConnectedClients();
+        string extra = kicked > 0 ? $"，已断开 {kicked} 名使用了禁用模组的玩家" : "";
+        return (true, saved ? $"服务器设置已保存并实时生效{extra}。" : $"服务器设置已实时生效（当前未绑定配置文件）{extra}。");
+    }
+
+    public int EnforceBlockedModsOnConnectedClients()
+    {
+        if (Config.ModPolicy.BlockedModIds.Count == 0) return 0;
+        var toKick = new List<(string PlayerId, string Names)>();
+        foreach (var session in _sessionsByPlayerId.Values)
+        {
+            if (session.Role >= PlayerRole.Admin && Config.ModPolicy.ExemptAdminsFromBlockedMods)
+                continue;
+            var hit = session.ActiveMods
+                .Where(m => Config.ModPolicy.IsBlocked(m.PackageId))
+                .Select(m => $"{m.Name}({m.PackageId})")
+                .Distinct(StringComparer.OrdinalIgnoreCase)
+                .ToList();
+            if (hit.Count > 0)
+                toKick.Add((session.PlayerId, string.Join("、", hit.Take(5))));
+        }
+
+        foreach (var (playerId, names) in toKick)
+        {
+            ClientSession? session;
+            lock (_streamChanges)
+            {
+                if (!_sessionsByPlayerId.TryRemove(playerId, out session)) continue;
+                DropSessionViews(session);
+            }
+            session.Connection.TryEnqueue(new ServerNoticePacket
+            {
+                Code = "MOD_BLOCKED",
+                Message = $"服务器已禁用模组：{names}，请关闭这些模组后重连。",
+                IsWarning = true
+            });
+            session.Connection.CloseAfterFlush();
+        }
+        if (toKick.Count > 0) BroadcastPlayerList();
+        return toKick.Count;
     }
 
     public void BroadcastPlayerList()
@@ -390,15 +468,13 @@ public sealed class RimSphereServerHost : IAsyncDisposable
             return false;
         }
 
-        if (Config.BlockDevMode && hello.DevModeEnabled)
+        bool isAdmin = PlayerIdentityRules.MatchesAdminEntry(Config.AdminPlayerIds, hello.PlayerId) ||
+            (!string.IsNullOrWhiteSpace(hello.PlayerId) && Database.GetPlayerRole(hello.PlayerId) >= PlayerRole.Admin);
+
+        if (Config.BlockDevMode && hello.DevModeEnabled && !isAdmin)
         {
-            bool isAdmin = PlayerIdentityRules.MatchesAdminEntry(Config.AdminPlayerIds, hello.PlayerId) ||
-                (!string.IsNullOrWhiteSpace(hello.PlayerId) && Database.GetPlayerRole(hello.PlayerId) >= PlayerRole.Admin);
-            if (!isAdmin)
-            {
-                RejectAndClose(session, RejectReason.DevModeBlocked, "服务器已禁止普通玩家开启开发者模式，请关闭开发者模式后重连。");
-                return false;
-            }
+            RejectAndClose(session, RejectReason.DevModeBlocked, "服务器已禁止普通玩家开启开发者模式，请关闭开发者模式后重连。");
+            return false;
         }
 
         if (_sessionsByPlayerId.Count >= Config.MaxPlayers)
@@ -408,9 +484,10 @@ public sealed class RimSphereServerHost : IAsyncDisposable
         }
 
         int allowedClientOptional = 0;
-        if (Config.EnforceModPolicy && Config.RequiredMods.Count > 0)
+        var requiredToCheck = Config.EnforceModPolicy ? Config.RequiredMods : [];
+        if (requiredToCheck.Count > 0 || Config.ModPolicy.BlockedModIds.Count > 0)
         {
-            ModCompatibilityReport report = ModPolicyEvaluator.Evaluate(Config.RequiredMods, hello.ActiveMods, Config.ModPolicy);
+            ModCompatibilityReport report = ModPolicyEvaluator.Evaluate(requiredToCheck, hello.ActiveMods, Config.ModPolicy, isAdmin);
             if (!report.IsCompatible)
             {
                 _log($"[RimSphere.Server] Rejected '{hello.DisplayName}' ({session.Connection.RemoteEndpoint}): ModMismatch - {report.Summary}");
@@ -418,7 +495,8 @@ public sealed class RimSphereServerHost : IAsyncDisposable
                 {
                     Reason = RejectReason.ModMismatch,
                     Detail = report.Summary,
-                    ServerRequiredMods = Config.RequiredMods
+                    ServerRequiredMods = requiredToCheck,
+                    BlockedModIds = Config.ModPolicy.BlockedModIds.ToList()
                 });
                 session.Connection.CloseAfterFlush();
                 return false;
@@ -445,6 +523,7 @@ public sealed class RimSphereServerHost : IAsyncDisposable
         session.Role = auth.Role;
         session.Mode = hello.RequestedMode;
         session.Reputation = auth.Reputation;
+        session.ActiveMods = hello.ActiveMods.ToList();
         // Login already broadcasts the player list. The first heartbeat is a probe
         // with no measured RTT yet, not a reason for a second room-wide broadcast.
         session.LastPingBroadcastMs = Environment.TickCount64;

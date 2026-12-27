@@ -40,6 +40,9 @@ public static class ReplicaHostSampler
         public int Deferred, Routed, Coordinates, SwitchedCost, SwitchedError, SwitchedTurn, SwitchedBlock, Recovered;
         public float MaxPredictionError;
         public readonly Dictionary<int, bool> LastDoorStates = new();
+        public readonly Dictionary<int, (int CellX, int CellZ, byte Angle, int WarmupBucket)> LastCombatAims = new();
+        public readonly Dictionary<int, int> LastFireSizes = new();
+        public float NextFireSyncRealtime;
         public readonly HashSet<string> FriendlyViewers = new(StringComparer.OrdinalIgnoreCase);
         public readonly HashSet<string> HostileFoggedViewers = new(StringComparer.OrdinalIgnoreCase);
         public int ViewerCount;
@@ -76,6 +79,9 @@ public static class ReplicaHostSampler
             Walks.Clear();
             UnsupportedPaths.Clear();
             LastDoorStates.Clear();
+            LastCombatAims.Clear();
+            LastFireSizes.Clear();
+            NextFireSyncRealtime = 0f;
             NextEnvSyncRealtime = 0f;
             LastPanelCapture = 0f;
             Requested = false;
@@ -303,6 +309,8 @@ public static class ReplicaHostSampler
             return;
         }
 
+        int spawnedIntVal = thing is Fire spawnFire ? EncodeFireSize(spawnFire) : s.WildPlants.SpawnValue(thing);
+        if (thing is Fire) s.LastFireSizes[thing.thingIDNumber] = spawnedIntVal;
         s.PendingEvents.Add(new MapDeltaEvent
         {
             Kind = MapDeltaEventKind.ThingSpawned,
@@ -312,7 +320,7 @@ public static class ReplicaHostSampler
             CellX = (ushort)Math.Clamp(thing.Position.x, 0, 65535),
             CellZ = (ushort)Math.Clamp(thing.Position.z, 0, 65535),
             Rotation = thing.Rotation.AsByte,
-            IntValue = s.WildPlants.SpawnValue(thing),
+            IntValue = spawnedIntVal,
             Flags = BuildThingFlags(thing),
             Label = PlanAttributionTracker.GetThingAuthor(thing.thingIDNumber)
         });
@@ -331,6 +339,8 @@ public static class ReplicaHostSampler
             s.UnsupportedPaths.Remove(thing.thingIDNumber);
         }
         s.LastDoorStates.Remove(thing.thingIDNumber);
+        s.LastCombatAims.Remove(thing.thingIDNumber);
+        s.LastFireSizes.Remove(thing.thingIDNumber);
         s.ChangedForbids.Remove(thing.thingIDNumber);
         PlanAttributionTracker.RemoveThing(thing.thingIDNumber);
 
@@ -574,6 +584,8 @@ public static class ReplicaHostSampler
                     byte moodBucket = (byte)(moodPct / 5);
                     bool moving = p.pather?.Moving == true;
                     byte flags = BuildPawnFlags(p, moving);
+                    if (session.ViewerCount > session.HostileFoggedViewers.Count)
+                        SamplePawnAim(session, sessionMap, p);
                     int pathSig = moving ? (p.pather!.Destination.Cell.x | (p.pather.Destination.Cell.z << 16)) : 0;
                     bool pathChanged = session.SelectionRoutes.Capture(p, pathSig, flags, batch.HostFrameMs, session.PendingEvents);
                     bool known = session.LastSentPawns.TryGetValue(p.thingIDNumber, out var last);
@@ -587,7 +599,7 @@ public static class ReplicaHostSampler
                         try
                         {
                             if (session.UsingViews) interval = session.Views.IntervalMs(qx >> 6, qz >> 6, flags);
-                            if (interval > 0 && (p.stances?.FullBodyBusy != false || p.IsFighting())) interval = 0;
+                            if (interval > 0 && (p.stances?.FullBodyBusy != false || p.IsFighting() || p.stances?.curStance is Stance_Busy)) interval = 0;
                             if (interval == 0 && includeWalkRoutes)
                                 route = CaptureWalkRoute(p, sessionMap, drawPos, qx >> 6, qz >> 6);
                         }
@@ -685,6 +697,31 @@ public static class ReplicaHostSampler
                             ThingId = door.thingIDNumber,
                             Flags = BuildThingFlags(door)
                         });
+                    }
+                }
+            }
+
+            // 2b. Fire size change polling (~2.5Hz only when fires exist and size changes meaningfully).
+            if (now >= session.NextFireSyncRealtime)
+            {
+                session.NextFireSyncRealtime = now + 0.4f;
+                var fires = sessionMap.listerThings?.ThingsOfDef(ThingDefOf.Fire);
+                if (fires is { Count: > 0 })
+                {
+                    for (int i = 0; i < fires.Count; i++)
+                    {
+                        if (fires[i] is not Fire { Spawned: true } f) continue;
+                        int sz = EncodeFireSize(f);
+                        if (!session.LastFireSizes.TryGetValue(f.thingIDNumber, out int prevSz) || Math.Abs(sz - prevSz) >= 15)
+                        {
+                            session.LastFireSizes[f.thingIDNumber] = sz;
+                            session.PendingEvents.Add(new MapDeltaEvent
+                            {
+                                Kind = MapDeltaEventKind.ThingUpdated,
+                                ThingId = f.thingIDNumber,
+                                IntValue = sz
+                            });
+                        }
                     }
                 }
             }
@@ -871,6 +908,8 @@ public static class ReplicaHostSampler
         {
             if (t == null || !t.Spawned || t is Pawn || ShouldSkipThing(t)) continue;
 
+            int snapStack = t is Fire snapFire ? EncodeFireSize(snapFire) : session.WildPlants.SpawnValue(t);
+            if (t is Fire) session.LastFireSizes[t.thingIDNumber] = snapStack;
             snap.Things.Add(new CompactThingRecord
             {
                 ThingId = t.thingIDNumber,
@@ -879,7 +918,7 @@ public static class ReplicaHostSampler
                 CellX = (ushort)t.Position.x,
                 CellZ = (ushort)t.Position.z,
                 Rotation = t.Rotation.AsByte,
-                StackCount = session.WildPlants.SpawnValue(t),
+                StackCount = snapStack,
                 HitPoints = t.def.useHitPoints ? t.HitPoints : -1,
                 Flags = BuildThingFlags(t),
                 FactionTag = ComputeFactionTag(t.Faction),
@@ -1053,6 +1092,60 @@ public static class ReplicaHostSampler
             foreach (var session in SessionsByKey.Values)
                 if (session.ViewerCount > session.HostileFoggedViewers.Count && session.Map is { Disposed: false })
                     session.Letters.Capture(__0);
+        }
+    }
+
+    private static int EncodeFireSize(Fire f) =>
+        Math.Clamp((int)MathF.Round(f.fireSize * 100f), 10, 200);
+
+    private static void SamplePawnAim(StreamSession session, Map map, Pawn p)
+    {
+        int id = p.thingIDNumber;
+        if (p.Dead || p.Downed)
+        {
+            if (session.LastCombatAims.Remove(id))
+                ReplicaEffectSampler.EmitStopAim(map, p);
+            return;
+        }
+        bool hasTarget = false;
+        Vector3 targetPos = default;
+        IntVec3 targetCell = default;
+        int warmup = 0;
+        if (p.stances?.curStance is Stance_Busy busy && busy.focusTarg.IsValid && !busy.neverAimWeapon)
+        {
+            targetPos = busy.focusTarg.CenterVector3;
+            targetCell = busy.focusTarg.Cell;
+            warmup = busy is Stance_Warmup ? Math.Clamp(busy.ticksLeft, 1, 255) : 0;
+            hasTarget = true;
+        }
+        else if (p.CurJob?.def == JobDefOf.AttackMelee && p.CurJob.targetA.IsValid &&
+                 p.Position.AdjacentTo8WayOrInside(p.CurJob.targetA.Cell))
+        {
+            targetPos = p.CurJob.targetA.CenterVector3;
+            targetCell = p.CurJob.targetA.Cell;
+            hasTarget = true;
+        }
+        if (hasTarget && targetCell.InBounds(map) && !targetCell.Fogged(map))
+        {
+            Vector3 dir = targetPos - p.DrawPos;
+            if (dir.x * dir.x + dir.z * dir.z >= 0.0001f)
+            {
+                float angle = dir.AngleFlat();
+                byte angleByte = (byte)(Mathf.RoundToInt(Mathf.Repeat(angle, 360f) * (256f / 360f)) & 255);
+                int warmupBucket = warmup > 0 ? Math.Max(1, (warmup + 14) / 15) : 0;
+                if (!session.LastCombatAims.TryGetValue(id, out var prevAim) ||
+                    prevAim.CellX != targetCell.x || prevAim.CellZ != targetCell.z ||
+                    Math.Abs((sbyte)(angleByte - prevAim.Angle)) >= 4 ||
+                    (warmup > 0 && prevAim.WarmupBucket == 0) || warmupBucket > prevAim.WarmupBucket)
+                {
+                    session.LastCombatAims[id] = (targetCell.x, targetCell.z, angleByte, warmupBucket);
+                    ReplicaEffectSampler.EmitAim(map, p, targetCell, angle, warmup);
+                }
+            }
+        }
+        else if (session.LastCombatAims.Remove(id))
+        {
+            ReplicaEffectSampler.EmitStopAim(map, p);
         }
     }
 

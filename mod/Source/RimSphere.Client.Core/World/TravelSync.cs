@@ -122,7 +122,7 @@ internal static partial class TravelSync
         var seen = new HashSet<int>();
         void Add(TravelKind kind, int id, string label, PlanetTile tile, IEnumerable<Pawn> pawns,
             Building_PassengerShuttle? ship, PlanetTile destination, string inspect = "",
-            TransportersArrivalAction? arrival = null, float progress = 0f, int cell = -1)
+            TransportersArrivalAction? arrival = null, float progress = 0f, int cell = -1, bool forceLocked = false)
         {
             if (!tile.Valid || result.Groups.Count >= TravelStatePacket.MaxGroups) return;
             var row = new TravelGroupDto
@@ -157,6 +157,7 @@ internal static partial class TravelSync
                 look.DisplayName = UI.ChatInbox.PlainText(look.DisplayName, 150);
                 row.Pawns.Add(look);
             }
+            if (forceLocked) row.Locked = true;
             stamp.Add(row.Locked);
             row.Version = stamp.ToHashCode();
             result.Groups.Add(row);
@@ -204,6 +205,59 @@ internal static partial class TravelSync
                             landed.TransporterComp.innerContainer.OfType<Pawn>(), landed, map.Tile, "正在降落",
                             progress: 1, cell: RemoteCommandPacket.PackCell(item.Position.x, item.Position.z));
                 }
+            }
+        }
+
+        // Colonists staying on any other loaded host map (e.g. home base while viewing an attack map)
+        // are absent from the streamed map's pawn list. Expose them as read-only off-map portrait groups
+        // so the top colonist bar never hides them.
+        if (Find.Maps != null)
+        {
+            foreach (Map otherMap in Find.Maps)
+            {
+                if (otherMap == null || otherMap == map || otherMap.Disposed || ReplicaClientManager.IsReplicaMap(otherMap))
+                    continue;
+                var otherPawns = new List<Pawn>();
+                if (otherMap.mapPawns?.FreeColonistsSpawned != null)
+                {
+                    foreach (Pawn p in otherMap.mapPawns.FreeColonistsSpawned)
+                        if (p != null && !p.Dead && p.Faction == Faction.OfPlayer && p.IsColonist && p.HostFaction == null)
+                            otherPawns.Add(p);
+                }
+                if (otherMap.listerThings != null)
+                {
+                    foreach (Thing t in otherMap.listerThings.ThingsInGroup(ThingRequestGroup.Transporter))
+                    {
+                        if (t.Faction != Faction.OfPlayer || !t.Spawned || t.TryGetComp<CompTransporter>() is not { } comp) continue;
+                        foreach (Pawn p in comp.innerContainer.OfType<Pawn>())
+                            if (p != null && !p.Dead && p.Faction == Faction.OfPlayer && p.IsColonist && p.HostFaction == null)
+                                otherPawns.Add(p);
+                    }
+                    if (ModsConfig.OdysseyActive)
+                    {
+                        foreach (var name in new[] { "PassengerShuttleLeaving", "PassengerShuttleIncoming" })
+                        {
+                            var def = DefDatabase<ThingDef>.GetNamedSilentFail(name);
+                            if (def == null) continue;
+                            foreach (var item in otherMap.listerThings.ThingsOfDef(def))
+                            {
+                                if (item is PassengerShuttleLeaving leaving && leaving.Contents?.GetShuttle()?.Faction == Faction.OfPlayer)
+                                    foreach (Pawn p in leaving.Contents.innerContainer.OfType<Pawn>())
+                                        if (p != null && !p.Dead && p.Faction == Faction.OfPlayer && p.IsColonist && p.HostFaction == null)
+                                            otherPawns.Add(p);
+                                if (item is PassengerShuttleIncoming incoming && incoming.Shuttle is { } landed && landed.Faction == Faction.OfPlayer)
+                                    foreach (Pawn p in landed.TransporterComp.innerContainer.OfType<Pawn>())
+                                        if (p != null && !p.Dead && p.Faction == Faction.OfPlayer && p.IsColonist && p.HostFaction == null)
+                                            otherPawns.Add(p);
+                            }
+                        }
+                    }
+                }
+                if (otherPawns.Count == 0) continue;
+                string otherLabel = UI.ColonyName.Read(otherMap);
+                int offMapId = 1_000_000_000 + (Math.Abs(otherMap.uniqueID) % 1_000_000_000);
+                Add(TravelKind.Boarded, offMapId, otherLabel, otherMap.Tile, otherPawns, null, PlanetTile.Invalid,
+                    inspect: $"位于另一张地图「{otherLabel}」", forceLocked: true);
             }
         }
         return result;

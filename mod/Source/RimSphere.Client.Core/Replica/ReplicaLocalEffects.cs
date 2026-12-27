@@ -32,9 +32,12 @@ internal static class ReplicaLocalEffects
     internal static void Receive(MapDeltaEvent ev, int tick, double frame, double arrival)
     {
         long now = Environment.TickCount64;
-        if (now - arrival > ReplicaCueBudget.MaxDelayMs || pending.Count >= ReplicaCueBudget.PerWindow * 4 ||
+        int maxDelay = ev.Kind == MapDeltaEventKind.PawnEffect
+            ? ReplicaCueBudget.EffectMaxDelayMs : ReplicaCueBudget.MaxDelayMs;
+        if (now - arrival > maxDelay ||
+            pending.Count >= (ReplicaCueBudget.PerWindow + ReplicaCueBudget.EffectPerWindow) * 4 ||
             !limit.Accept(ev, now, tick)) return;
-        pending.Enqueue((ev, frame, now + ReplicaCueBudget.MaxDelayMs));
+        pending.Enqueue((ev, frame, now + maxDelay));
     }
 
     private static void End(Sustainer s)
@@ -186,8 +189,18 @@ internal static class ReplicaLocalEffects
                 pawn.Drawer.renderer.SetAnimation(null);
             return;
         }
-        if (!audible) return;
         float angle = ev.Rotation * (360f / 256f);
+        if (cue == ReplicaCue.Aim)
+        {
+            int warmup = int.TryParse(ev.Label, out int w) ? Math.Clamp(w, 0, 600) : 0;
+            ReplicaWeaponVisuals.SetAim(pawn, state, angle, cell, warmup);
+            return;
+        }
+        if (cue == ReplicaCue.StopAim)
+        {
+            ReplicaWeaponVisuals.ClearAim(state.RemoteThingId);
+            return;
+        }
         if (cue is ReplicaCue.Fire or ReplicaCue.Swing)
             ReplicaWeaponVisuals.Attack(pawn, state, angle, cue == ReplicaCue.Swing);
         if (cue is ReplicaCue.Swing or ReplicaCue.Hit)

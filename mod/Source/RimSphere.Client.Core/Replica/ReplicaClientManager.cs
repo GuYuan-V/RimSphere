@@ -142,6 +142,7 @@ public static partial class ReplicaClientManager
     internal static string ViewportStatus => _viewport?.Status ?? "未启用，使用全图更新";
     private static readonly Dictionary<int, Thing> RemoteIdToLocal = new();
     private static readonly Dictionary<Thing, int> LocalToRemoteId = new(ReferenceEqualityComparer.Instance);
+    private static readonly HashSet<int> PendingSnapshotDespawns = new();
     private static readonly Dictionary<int, PuppetVisualState> PuppetsByRemoteId = new();
     private static readonly Dictionary<Pawn, PuppetVisualState> PuppetsByLocalPawn = new(ReferenceEqualityComparer.Instance);
     internal static ReplicaCombatTimeline CombatTimeline { get; private set; } = new();
@@ -410,6 +411,7 @@ public static partial class ReplicaClientManager
         PendingPawns.Clear();
         RemoteIdToLocal.Clear();
         LocalToRemoteId.Clear();
+        PendingSnapshotDespawns.Clear();
         PuppetsByRemoteId.Clear();
         PuppetsByLocalPawn.Clear();
         CombatTimeline = new();
@@ -709,17 +711,36 @@ public static partial class ReplicaClientManager
             }
         });
 
+        // Build combat-essential things (buildings, fires, items) first, then blueprints/frames,
+        // and decorative wild plants/filth last so structures & fires appear in the first frames.
+        var priorityThings = new List<CompactThingRecord>();
+        var blueprintThings = new List<CompactThingRecord>();
+        var backgroundThings = new List<CompactThingRecord>();
         foreach (var t in snap.Things)
         {
-            if ((t.Flags & 0x04) != 0) continue;
+            if ((t.Flags & 0x04) != 0)
+            {
+                blueprintThings.Add(t);
+                continue;
+            }
+            ThingDef? def = DefDatabase<ThingDef>.GetNamedSilentFail(snap.ResolveDef(t.DefIdx));
+            if (def != null && def.category is ThingCategory.Plant or ThingCategory.Filth)
+                backgroundThings.Add(t);
+            else
+                priorityThings.Add(t);
+        }
+        foreach (var t in priorityThings)
+        {
             var captured = t;
             ProgressiveBuildQueue.Enqueue(() => SpawnReplicaThing(map, snap, captured));
         }
-
-        // Queue blueprints & frames AFTER solid things so nothing spawned later wipes a blueprint.
-        foreach (var t in snap.Things)
+        foreach (var t in blueprintThings)
         {
-            if ((t.Flags & 0x04) == 0) continue;
+            var captured = t;
+            ProgressiveBuildQueue.Enqueue(() => SpawnReplicaThing(map, snap, captured));
+        }
+        foreach (var t in backgroundThings)
+        {
             var captured = t;
             ProgressiveBuildQueue.Enqueue(() => SpawnReplicaThing(map, snap, captured));
         }
@@ -927,10 +948,9 @@ public static partial class ReplicaClientManager
                     continue;
                 }
                 if (ev.Kind == MapDeltaEventKind.PawnDespawned) PendingPawns.Remove(ev.ThingId);
-                if (_buildingThings && ev.Kind != MapDeltaEventKind.PawnDespawned)
-                    ProgressiveBuildQueue.Enqueue(() => ApplyDeltaEvent(map, ev));
-                else
-                    ApplyDeltaEvent(map, ev);
+                if (_buildingThings && ev.Kind == MapDeltaEventKind.ThingDespawned && !RemoteIdToLocal.ContainsKey(ev.ThingId))
+                    PendingSnapshotDespawns.Add(ev.ThingId);
+                ApplyDeltaEvent(map, ev);
             }
         }
 
@@ -978,6 +998,7 @@ public static partial class ReplicaClientManager
         ReplicaReadouts.ApplyOrders(puppet);
         pawn.Rotation = new Rot4(pd.Rotation);
         if (pawn.Position != cell) pawn.Position = cell;
+        ReplicaPawnSync.ApplyDownedFlag(pawn, (pd.Flags & 0x02) != 0);
         if (pawn.needs?.mood is { } mood && MathF.Abs(mood.CurLevelPercentage - pd.MoodPercent / 100f) >= 0.03f)
             mood.CurLevel = Math.Clamp(pd.MoodPercent / 100f, 0.01f, 1f);
     }
@@ -1183,7 +1204,7 @@ public static partial class ReplicaClientManager
             if (LoadingDeltas.Count > 1) CompactLoadingDeltas();
             while (LoadingDeltas.TryDequeue(out var batch))
                 ApplyDeltaBatch(batch);
-            if (!_buildingThings) TravelPortraits.Tick();
+            TravelPortraits.Tick();
         }
 
         // Keep multiple movement samples even when the transport drains a burst in one frame.
@@ -1250,7 +1271,11 @@ public static partial class ReplicaClientManager
     {
         if (!IsReplicaMap(map)) return;
         ReplicaWorkProgress.Draw(map);
-        if (map == ActiveMap && map == Find.CurrentMap) ReplicaShotRenderer.Draw(map, CombatTimeline);
+        if (map == ActiveMap && map == Find.CurrentMap)
+        {
+            ReplicaShotRenderer.Draw(map, CombatTimeline);
+            ReplicaWeaponVisuals.DrawAimOverlays(map);
+        }
     }
 
     private static void DestroyContainedPawns(IThingHolder holder)
@@ -1391,6 +1416,7 @@ public static partial class ReplicaClientManager
 
     private static void SpawnReplicaThing(Map map, MapSnapshotData snap, CompactThingRecord rec)
     {
+        if (PendingSnapshotDespawns.Remove(rec.ThingId) || RemoteIdToLocal.ContainsKey(rec.ThingId)) return;
         ThingDef? def = DefDatabase<ThingDef>.GetNamedSilentFail(snap.ResolveDef(rec.DefIdx));
         if (def == null) return;
 
@@ -1473,9 +1499,15 @@ public static partial class ReplicaClientManager
 
         Thing thing = ThingMaker.MakeThing(def, stuff);
         ReplicaItemSync.ApplyQuality(thing, flags);
+        float? fireSizeToApply = null;
+        if (thing is Fire spawnFire)
+        {
+            fireSizeToApply = Math.Clamp((stackCount >= 10 ? stackCount : 50) / 100f, 0.1f, 1.75f);
+            spawnFire.fireSize = fireSizeToApply.Value;
+        }
         // Set growth before the first terrain section is printed. Plants otherwise
         // keep the game's 15% seedling default until a later crop update.
-        if (thing is Plant plant && ReplicaPlantState.TryUnpack(stackCount, out var growth, out var sown))
+        else if (thing is Plant plant && ReplicaPlantState.TryUnpack(stackCount, out var growth, out var sown))
         {
             plant.sown = sown;
             plant.Growth = growth;
@@ -1491,6 +1523,8 @@ public static partial class ReplicaClientManager
             ReplicaForbidState.Apply(thing, (flags & 1) != 0);
         if (!ReplicaItemSync.TrySpawnExact(map, thing, cell, rot))
             GenSpawn.Spawn(thing, cell, map, new Rot4(rot), WipeMode.Vanish, respawningAfterLoad: true);
+        if (fireSizeToApply.HasValue && thing is Fire spawnedFire)
+            spawnedFire.fireSize = fireSizeToApply.Value;
         if (thing is Building_Door door) ApplyDoor(door, flags);
         if (thing is ThingWithComps)
             ReplicaForbidState.Apply(thing, (flags & 1) != 0);
@@ -1593,6 +1627,7 @@ public static partial class ReplicaClientManager
         RegisterReplicaThing(look.ThingId, pawn);
         PuppetsByRemoteId[look.ThingId] = pState;
         PuppetsByLocalPawn[pawn] = pState;
+        if (state != null) ReplicaPawnSync.ApplyDownedFlag(pawn, (state.Flags & 0x02) != 0);
         ReplicaReadouts.Bind(pState);
         if (look.FactionTag == 1 && Find.UIRoot is UIRoot_Play play)
             play.mapUI?.colonistBar?.MarkColonistsDirty();
@@ -1773,6 +1808,11 @@ public static partial class ReplicaClientManager
                 case MapDeltaEventKind.ThingUpdated:
                     if (RemoteIdToLocal.TryGetValue(ev.ThingId, out var upd))
                     {
+                        if (upd is Fire updFire && ev.IntValue >= 10)
+                        {
+                            updFire.fireSize = Math.Clamp(ev.IntValue / 100f, 0.1f, 1.75f);
+                            break;
+                        }
                         if (upd is Building_Door changedDoor) ApplyDoor(changedDoor, ev.Flags);
                         ReplicaForbidState.Apply(upd, (ev.Flags & 1) != 0);
                     }

@@ -30,7 +30,7 @@ internal sealed class ReplicaEffectSampler
 
     private void Add(MapDeltaEvent ev)
     {
-        if (pending.Count >= ReplicaCueBudget.PerWindow * 2) return;
+        if (pending.Count >= (ReplicaCueBudget.PerWindow + ReplicaCueBudget.EffectPerWindow) * 2) return;
         ev.IntValue = Find.TickManager.TicksGame;
         if (limit.Accept(ev, Environment.TickCount64, ev.IntValue)) pending.Add(ev);
     }
@@ -66,6 +66,31 @@ internal sealed class ReplicaEffectSampler
     {
         if (direction.x * direction.x + direction.z * direction.z < .00001f) return;
         Emit(pawn, cue, direction.AngleFlat());
+    }
+
+    internal static void EmitAim(Map map, Pawn pawn, IntVec3 targetCell, float angle, int warmupTicks)
+    {
+        if (!ReplicaHostSampler.IsSamplingAny || !float.IsFinite(angle) || !pawn.Spawned ||
+            !targetCell.InBounds(map) || ReplicaHostSampler.PresentationFor(map) is not { } sampler) return;
+        sampler.Add(new()
+        {
+            Kind = MapDeltaEventKind.PawnEffect, Flags = (byte)ReplicaCue.Aim, ThingId = pawn.thingIDNumber,
+            CellX = (ushort)targetCell.x, CellZ = (ushort)targetCell.z,
+            Rotation = (byte)(Mathf.RoundToInt(Mathf.Repeat(angle, 360) * (256f / 360f)) & 255),
+            Label = warmupTicks > 0 ? warmupTicks.ToString() : string.Empty
+        });
+    }
+
+    internal static void EmitStopAim(Map map, Pawn pawn)
+    {
+        if (!ReplicaHostSampler.IsSamplingAny || ReplicaHostSampler.PresentationFor(map) is not { } sampler) return;
+        var pos = pawn.Position;
+        if (!pos.InBounds(map)) return;
+        sampler.Add(new()
+        {
+            Kind = MapDeltaEventKind.PawnEffect, Flags = (byte)ReplicaCue.StopAim, ThingId = pawn.thingIDNumber,
+            CellX = (ushort)pos.x, CellZ = (ushort)pos.z
+        });
     }
 
     private static void Emit(Pawn pawn, ReplicaCue cue, float angle = 0, string animation = "")

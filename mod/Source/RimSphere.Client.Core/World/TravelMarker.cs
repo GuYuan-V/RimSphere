@@ -117,6 +117,12 @@ internal static partial class TravelSync
     {
         if (g.Kind == TravelKind.Boarded && ReplicaClientManager.TryResolveRemoteThing(g.Id, out var thing) && thing.Spawned)
             CameraJumper.TryJumpAndSelect(thing);
+        else if (g.Kind == TravelKind.Boarded && g.ShuttleDef.Length == 0 && SharedWorldSync.ValidTile(g.TileId, g.LayerId))
+        {
+            var tile = new PlanetTile(g.TileId, g.LayerId);
+            CameraJumper.TryJump(tile);
+            Find.WorldSelector.SelectedTile = tile;
+        }
         else if (Markers.TryGetValue((g.Kind, g.Id), out var marker) && marker.Spawned)
         {
             CameraJumper.TryJumpAndSelect(marker);
@@ -256,6 +262,75 @@ internal static partial class TravelSync
         string action = g.Kind == TravelKind.Boarded ? "LaunchFromMap" : "LaunchFromCaravan";
         if (ReplicaClientManager.ActiveMap is not { } map || target != map.Tile)
         {
+            var objects = Find.WorldObjects?.ObjectsAt(target)?.ToList();
+            if (objects != null && objects.Count > 0)
+            {
+                bool hasLaunchPerm = ReplicaClientManager.CurrentPermissions.HasFlag(ColonyPermissionFlags.RequestGravshipLaunch);
+                var settlement = objects.OfType<Settlement>().FirstOrDefault(s => s.Faction != Faction.OfPlayer);
+                if (settlement != null)
+                {
+                    if (!hasLaunchPerm)
+                    {
+                        Reject("需要房主在「权限」中开启「飞船发射与穿梭机进攻/访问据点」权限。");
+                        return;
+                    }
+                    var options = new List<FloatMenuOption>();
+                    bool hostile = settlement.Faction == null || settlement.Faction.HostileTo(Faction.OfPlayer);
+                    void AttackWithConfirm(string mode)
+                    {
+                        if (hostile) { Send(g, action, target, arrivalMode: mode); return; }
+                        Find.WindowStack.Add(Dialog_MessageBox.CreateConfirmation(
+                            $"向中立/友好据点「{settlement.Label}」发起进攻将导致与对方派系开战。确认发射吗？",
+                            () => Send(g, action, target, arrivalMode: mode)));
+                    }
+                    options.Add(new FloatMenuOption($"进攻并在边缘降落（{settlement.Label}）", () => AttackWithConfirm("AttackEdge")));
+                    options.Add(new FloatMenuOption($"进攻并在中心空降（{settlement.Label}）", () => AttackWithConfirm("AttackCenter")));
+                    if (settlement.Visitable && settlement.Faction != null && !settlement.Faction.HostileTo(Faction.OfPlayer))
+                    {
+                        options.Add(new FloatMenuOption($"访问据点（{settlement.Label}）", () => Send(g, action, target, arrivalMode: "VisitSettlement")));
+                        if (settlement.CanTradeNow && !settlement.Faction.def.permanentEnemy)
+                            options.Add(new FloatMenuOption($"前往交易（{settlement.Label}）", () => Send(g, action, target, arrivalMode: "TradeSettlement")));
+                    }
+                    Find.WindowStack.Add(new FloatMenu(options));
+                    return;
+                }
+                var site = objects.OfType<Site>().FirstOrDefault();
+                if (site != null)
+                {
+                    if (!hasLaunchPerm)
+                    {
+                        Reject("需要房主在「权限」中开启「飞船发射与穿梭机进攻/访问据点」权限。");
+                        return;
+                    }
+                    var options = new List<FloatMenuOption>
+                    {
+                        new($"在边缘降落（{site.Label}）", () => Send(g, action, target, arrivalMode: "SiteEdge")),
+                        new($"在中心空降（{site.Label}）", () => Send(g, action, target, arrivalMode: "SiteCenter"))
+                    };
+                    Find.WindowStack.Add(new FloatMenu(options));
+                    return;
+                }
+                if (ModsConfig.OdysseyActive)
+                {
+                    var spaceParent = objects.OfType<MapParent>().FirstOrDefault(mp =>
+                        mp.def.validLaunchTarget && mp is not LiveReplicaMapParent);
+                    if (spaceParent != null)
+                    {
+                        if (!hasLaunchPerm)
+                        {
+                            Reject("需要房主在「权限」中开启「飞船发射与穿梭机进攻/访问据点」权限。");
+                            return;
+                        }
+                        if (target.LayerDef == PlanetLayerDefOf.Orbit)
+                            Find.WindowStack.Add(Dialog_MessageBox.CreateConfirmation(
+                                $"确认发射穿梭机前往轨道地点「{spaceParent.Label}」吗？请注意真空防护。",
+                                () => Send(g, action, target, arrivalMode: "VisitSpace")));
+                        else
+                            Send(g, action, target, arrivalMode: "VisitSpace");
+                        return;
+                    }
+                }
+            }
             Send(g, action, target);
             return;
         }
@@ -302,13 +377,13 @@ internal static partial class TravelSync
     }
 
     private static void Send(TravelGroupDto g, string action, PlanetTile? tile = null, int cell = -1,
-        byte rotation = 0, int passenger = -1)
+        byte rotation = 0, int passenger = -1, string arrivalMode = "")
     {
         if (!CurrentGroup(g)) { Reject("队伍已变化，请重新选择。"); return; }
         Dispatch(new RemoteCommandPacket
         {
             SettlementKey = ReplicaClientManager.ActiveSettlementKey, Kind = RemoteCommandKind.EditTravel,
-            DefName = g.Kind.ToString(), Label = action, ClickedThingIds = [g.Id],
+            DefName = g.Kind.ToString(), StuffDefName = arrivalMode, Label = action, ClickedThingIds = [g.Id],
             IntValue = tile?.tileId ?? passenger, Rotation = rotation,
             PackedCells = [tile?.Layer.LayerID ?? 0, g.Version, cell, g.TileId, g.LayerId]
         });

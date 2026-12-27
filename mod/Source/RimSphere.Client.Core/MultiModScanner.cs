@@ -129,7 +129,8 @@ public static class MultiModScanner
     public static bool TryBackupAndAlignCoreMods(
         IReadOnlyList<ModDescriptor> serverRequiredMods,
         out List<ModDescriptor> missingNotInstalled,
-        out string error)
+        out string error,
+        IEnumerable<string>? blockedModIds = null)
     {
         missingNotInstalled = new List<ModDescriptor>();
         error = string.Empty;
@@ -137,11 +138,16 @@ public static class MultiModScanner
         try
         {
             var policy = BuildEffectivePolicy();
+            if (blockedModIds != null)
+            {
+                foreach (string id in blockedModIds)
+                    if (!string.IsNullOrWhiteSpace(id)) policy.BlockedModIds.Add(id.Trim().ToLowerInvariant());
+            }
             var installedById = ModLister.AllInstalledMods
                 .GroupBy(m => m.PackageId.ToLowerInvariant())
                 .ToDictionary(g => g.Key, g => g.First(), StringComparer.OrdinalIgnoreCase);
 
-            foreach (var req in serverRequiredMods.Where(m => !ModPolicyEvaluator.IsClientOptional(m, policy)))
+            foreach (var req in serverRequiredMods.Where(m => !ModPolicyEvaluator.IsClientOptional(m, policy) && !policy.IsBlocked(m.PackageId)))
             {
                 if (!installedById.ContainsKey(req.NormalizedId))
                     missingNotInstalled.Add(req);
@@ -163,7 +169,7 @@ public static class MultiModScanner
                 File.Copy(configPath, Path.Combine(backupDir, $"ModsConfig_{stamp}.xml"), overwrite: true);
             }
 
-            // 2. Build aligned list preserving player's ClientOptional UI/localization mods.
+            // 2. Build aligned list preserving player's ClientOptional UI/localization mods while stripping blocked mods.
             var currentActive = CaptureActiveMods(policy);
             List<string> targetIds = ModPolicyEvaluator.BuildAlignedModList(serverRequiredMods, currentActive, policy);
 

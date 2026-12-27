@@ -122,18 +122,26 @@ public sealed class TravelStatePacket : IPacket
         return p;
     }
 
+    public static bool IsValidArrivalMode(string mode) => mode is ""
+        or "AttackEdge" or "AttackCenter"
+        or "VisitSettlement" or "TradeSettlement"
+        or "SiteEdge" or "SiteCenter"
+        or "VisitSpace";
+
     public static bool ValidOrder(RemoteCommandPacket cmd) =>
         cmd.Kind == RemoteCommandKind.EditTravel && cmd.RequestId.Length is > 0 and <= 80 &&
         cmd.ClickedThingIds.Count == 1 && cmd.ClickedThingIds[0] >= 0 && cmd.PawnIds.Count == 0 &&
         cmd.PackedCells.Count == 5 && cmd.PackedCells[0] >= 0 && cmd.PackedCells[3] >= 0 &&
-        cmd.PackedCells[4] >= 0 && cmd.Rotation <= 3 && cmd.DefName is "Boarded" or "Caravan" && cmd.Label switch
+        cmd.PackedCells[4] >= 0 && cmd.Rotation <= 3 && cmd.StuffDefName.Length <= 32 &&
+        cmd.DefName is "Boarded" or "Caravan" && cmd.Label switch
         {
-            "Move" or "LaunchFromCaravan" => cmd.DefName == "Caravan" && cmd.IntValue >= 0,
-            "LaunchFromMap" => cmd.DefName == "Boarded" && cmd.IntValue >= 0,
-            "Board" => cmd.DefName == "Boarded" && cmd.IntValue > 0 && cmd.PackedCells[2] == -1,
-            "RefuelFromCargo" => cmd.IntValue == -1 || cmd.IntValue > 0,
-            "Stop" => cmd.DefName == "Caravan" && cmd.IntValue == -1,
-            "Unload" => cmd.DefName == "Boarded" && cmd.IntValue == -1,
+            "Move" => cmd.DefName == "Caravan" && cmd.IntValue >= 0 && cmd.StuffDefName.Length == 0,
+            "LaunchFromCaravan" => cmd.DefName == "Caravan" && cmd.IntValue >= 0 && IsValidArrivalMode(cmd.StuffDefName),
+            "LaunchFromMap" => cmd.DefName == "Boarded" && cmd.IntValue >= 0 && IsValidArrivalMode(cmd.StuffDefName),
+            "Board" => cmd.DefName == "Boarded" && cmd.IntValue > 0 && cmd.PackedCells[2] == -1 && cmd.StuffDefName.Length == 0,
+            "RefuelFromCargo" => (cmd.IntValue == -1 || cmd.IntValue > 0) && cmd.StuffDefName.Length == 0,
+            "Stop" => cmd.DefName == "Caravan" && cmd.IntValue == -1 && cmd.StuffDefName.Length == 0,
+            "Unload" => cmd.DefName == "Boarded" && cmd.IntValue == -1 && cmd.StuffDefName.Length == 0,
             _ => false
         };
 }

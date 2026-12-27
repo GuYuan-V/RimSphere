@@ -46,10 +46,37 @@ public sealed class ModDescriptor
 /// Defines which mods are required identically vs allowed to vary per client
 /// (e.g., Chinese translation packs, pure UI/HUD/camera mods, audio/texture packs).
 /// </summary>
+public sealed class ServerLiveConfigDto
+{
+    public string ServerName { get; set; } = string.Empty;
+    public string ServerDescription { get; set; } = string.Empty;
+    public int MaxPlayers { get; set; } = 32;
+    public bool HasPassword { get; set; }
+    public bool ChangePassword { get; set; }
+    public string Password { get; set; } = string.Empty;
+    public bool EnableLanDiscovery { get; set; } = true;
+    public bool BlockDevMode { get; set; }
+    public bool EnforceModPolicy { get; set; } = true;
+    public bool RequireCoreLoadOrderMatch { get; set; } = true;
+    public bool AutoAllowClientOptionalMods { get; set; } = true;
+    public bool ExemptAdminsFromBlockedMods { get; set; } = true;
+    public List<string> BlockedModIds { get; set; } = new();
+    public List<string> ClientOptionalAllowlist { get; set; } = new();
+    public int CoopJoinRejectCooldownSeconds { get; set; } = 30;
+    public int NewColonyProtectionHours { get; set; } = 24;
+    public int WarPrepMinutes { get; set; } = 15;
+}
+
 public sealed class ModPolicyConfig
 {
     public bool RequireCoreLoadOrderMatch { get; set; } = true;
     public bool AutoAllowClientOptionalMods { get; set; } = true;
+    public bool ExemptAdminsFromBlockedMods { get; set; } = true;
+
+    /// <summary>
+    /// PackageIds (lowercase) explicitly banned for clients (e.g. cheat/god-mode mods like palpha.godhands).
+    /// </summary>
+    public HashSet<string> BlockedModIds { get; set; } = new(StringComparer.OrdinalIgnoreCase);
 
     /// <summary>
     /// PackageIds (lowercase) explicitly allowed to differ between server and clients.
@@ -84,6 +111,9 @@ public sealed class ModPolicyConfig
         "_cn"
     };
 
+    public bool IsBlocked(string packageId) =>
+        !string.IsNullOrWhiteSpace(packageId) && BlockedModIds.Contains(packageId.Trim());
+
     public bool IsAllowlisted(string packageId)
     {
         if (string.IsNullOrWhiteSpace(packageId)) return false;
@@ -108,6 +138,7 @@ public sealed class ModCompatibilityReport
     public bool IsCompatible { get; set; }
     public List<ModDescriptor> MissingCoreMods { get; set; } = new();
     public List<ModDescriptor> ExtraCoreMods { get; set; } = new();
+    public List<ModDescriptor> BlockedMods { get; set; } = new();
     public List<(ModDescriptor Host, ModDescriptor Local)> DifferentMods { get; } = new();
     public bool CoreOrderMismatch { get; set; }
     public List<ModDescriptor> AllowedClientOnlyMods { get; set; } = new();
@@ -125,16 +156,44 @@ public static class ModPolicyEvaluator
         return policy.AutoAllowClientOptionalMods && mod.Category == ModCategory.ClientOptional;
     }
 
+    public static ModCompatibilityReport Evaluate(
+        IReadOnlyList<ModDescriptor> serverMods,
+        IReadOnlyList<ModDescriptor> clientMods,
+        ModPolicyConfig policy) => Evaluate(serverMods, clientMods, policy, isAdmin: false);
+
     /// <summary>
-    /// Evaluates whether a client's active mod list is compatible with the server's required core mods.
-    /// Pure client UI/localization mods are transparently permitted without triggering mismatch errors.
+    /// Evaluates whether a client's active mod list is compatible with the server's required core mods
+    /// and blocked-mod blacklist. Pure client UI/localization mods are transparently permitted unless blocked.
     /// </summary>
     public static ModCompatibilityReport Evaluate(
         IReadOnlyList<ModDescriptor> serverMods,
         IReadOnlyList<ModDescriptor> clientMods,
-        ModPolicyConfig policy)
+        ModPolicyConfig policy,
+        bool isAdmin)
     {
         var report = new ModCompatibilityReport();
+
+        if (!(isAdmin && policy.ExemptAdminsFromBlockedMods) && policy.BlockedModIds.Count > 0)
+        {
+            foreach (var mod in clientMods.OrderBy(m => m.LoadOrderIndex))
+            {
+                if (policy.IsBlocked(mod.PackageId))
+                    report.BlockedMods.Add(mod);
+            }
+        }
+
+        if (serverMods.Count == 0)
+        {
+            foreach (var mod in clientMods.OrderBy(m => m.LoadOrderIndex))
+                if (IsClientOptional(mod, policy) && !policy.IsBlocked(mod.PackageId))
+                    report.AllowedClientOnlyMods.Add(mod);
+
+            report.IsCompatible = report.BlockedMods.Count == 0;
+            report.Summary = report.IsCompatible
+                ? "模组检查通过。"
+                : $"已禁用模组 {report.BlockedMods.Count} 个（{string.Join("、", report.BlockedMods.Take(5).Select(m => $"{m.Name}({m.PackageId})"))}），请关闭后重连。";
+            return report;
+        }
 
         var requiredServerCore = serverMods
             .Where(m => !IsClientOptional(m, policy))
@@ -187,7 +246,8 @@ public static class ModPolicyEvaluator
             }
         }
 
-        report.IsCompatible = report.MissingCoreMods.Count == 0
+        report.IsCompatible = report.BlockedMods.Count == 0
+                              && report.MissingCoreMods.Count == 0
                               && report.ExtraCoreMods.Count == 0
                               && report.DifferentMods.Count == 0
                               && !report.CoreOrderMismatch;
@@ -201,11 +261,13 @@ public static class ModPolicyEvaluator
         else
         {
             var parts = new List<string>();
+            if (report.BlockedMods.Count > 0)
+                parts.Add($"已禁用模组 {report.BlockedMods.Count} 个（{string.Join("、", report.BlockedMods.Take(5).Select(m => $"{m.Name}({m.PackageId})"))}）");
             if (report.MissingCoreMods.Count > 0) parts.Add($"缺少 {report.MissingCoreMods.Count} 个");
             if (report.ExtraCoreMods.Count > 0) parts.Add($"多出 {report.ExtraCoreMods.Count} 个");
             if (report.DifferentMods.Count > 0) parts.Add($"版本或内容不同 {report.DifferentMods.Count} 个");
             if (report.CoreOrderMismatch) parts.Add("加载顺序不同或重复启用");
-            report.Summary = "影响玩法的模组不一致，" + string.Join("，", parts) + "。";
+            report.Summary = "模组策略校验未通过：" + string.Join("，", parts) + "。";
         }
 
         return report;
@@ -213,7 +275,7 @@ public static class ModPolicyEvaluator
 
     /// <summary>
     /// Builds a target active mod list that aligns all server CoreContent mods in exact server order
-    /// while preserving the player's own allowed client-only UI/localization mods at the end.
+    /// while preserving the player's own allowed non-blocked client-only UI/localization mods at the end.
     /// </summary>
     public static List<string> BuildAlignedModList(
         IReadOnlyList<ModDescriptor> serverMods,
@@ -223,16 +285,28 @@ public static class ModPolicyEvaluator
         var aligned = new List<string>();
         var seen = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
 
-        foreach (var mod in serverMods.Where(m => !IsClientOptional(m, policy)).OrderBy(m => m.LoadOrderIndex))
+        if (serverMods.Count == 0)
+        {
+            foreach (var mod in currentClientMods.OrderBy(m => m.LoadOrderIndex))
+            {
+                if (!policy.IsBlocked(mod.PackageId) && seen.Add(mod.NormalizedId))
+                    aligned.Add(mod.NormalizedId);
+            }
+            if (seen.Add("rimsphere.multiplayer"))
+                aligned.Add("rimsphere.multiplayer");
+            return aligned;
+        }
+
+        foreach (var mod in serverMods.Where(m => !IsClientOptional(m, policy) && !policy.IsBlocked(m.PackageId)).OrderBy(m => m.LoadOrderIndex))
         {
             if (seen.Add(mod.NormalizedId))
                 aligned.Add(mod.NormalizedId);
         }
 
-        // Keep rimsphere itself and any user's allowed client-only UI/translation mods.
+        // Keep rimsphere itself and any user's allowed non-blocked client-only UI/translation mods.
         foreach (var mod in currentClientMods.OrderBy(m => m.LoadOrderIndex))
         {
-            if (IsClientOptional(mod, policy) && seen.Add(mod.NormalizedId))
+            if (IsClientOptional(mod, policy) && !policy.IsBlocked(mod.PackageId) && seen.Add(mod.NormalizedId))
                 aligned.Add(mod.NormalizedId);
         }
 

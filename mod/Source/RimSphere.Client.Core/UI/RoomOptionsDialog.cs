@@ -1,3 +1,4 @@
+using RimSphere.Protocol;
 using RimSphere.Transport;
 using RimWorld;
 using UnityEngine;
@@ -5,16 +6,25 @@ using Verse;
 
 namespace RimSphere.Client.UI;
 
-// All three hosting paths share the same visibility controls. Steam exposure
-// always requires a fresh opt-in; only local discovery is saved in server.json.
+// All three hosting paths share the same visibility and mod-policy controls.
+// Steam exposure always requires a fresh opt-in; local settings persist in server.json.
 internal sealed class RoomOptionsDialog : Window
 {
+    private enum Tab { Basic, Mods }
+
     private readonly Action<string>? _started;
     private readonly bool _autoConnect, _newWorld;
-    private string _name, _description, _port, _address = "";
-    private bool _lan, _steam, _blockDevMode;
+    private Tab _tab = Tab.Basic;
+    private string _name, _description, _port, _maxPlayers, _password, _address = "";
+    private bool _lan, _steam, _blockDevMode, _enforceModPolicy, _exemptAdmins, _changePassword;
+    private readonly List<string> _blockedMods;
+    private readonly List<string> _optionalMods;
+    private string _banInput = "";
+    private string _allowInput = "";
+    private Vector2 _banScroll, _allowScroll;
+
     private bool Existing => _started == null;
-    public override Vector2 InitialSize => new(580f, Existing ? 344f : 524f);
+    public override Vector2 InitialSize => Existing ? new(580f, 344f) : new(680f, 620f);
 
     internal static void Host(Action<string> started, bool autoConnect = true, bool newWorld = false)
     {
@@ -42,8 +52,14 @@ internal sealed class RoomOptionsDialog : Window
         _name = options.Name;
         _description = options.Description;
         _port = options.Port.ToString();
+        _maxPlayers = options.MaxPlayers.ToString();
+        _password = options.Password ?? "";
         _lan = options.Lan;
         _blockDevMode = options.BlockDevMode;
+        _enforceModPolicy = options.EnforceModPolicy;
+        _exemptAdmins = options.ExemptAdminsFromBlockedMods;
+        _blockedMods = new List<string>(options.BlockedModIds ?? []);
+        _optionalMods = new List<string>(options.ClientOptionalAllowlist ?? []);
         _started = started;
         _autoConnect = autoConnect;
         _newWorld = newWorld;
@@ -57,37 +73,35 @@ internal sealed class RoomOptionsDialog : Window
 
     public override void DoWindowContents(Rect rect)
     {
-        var list = new Listing_Standard();
-        list.Begin(rect);
         Text.Font = GameFont.Medium;
-        list.Label(Existing ? "在 Steam 公开服务器" : "开启服务端");
+        Widgets.Label(new Rect(0, 0, rect.width, 32f), Existing ? "在 Steam 公开服务器" : "开启服务端 — 房间与模组设置");
         Text.Font = GameFont.Small;
-        list.GapLine();
+
         if (Existing)
         {
+            var list = new Listing_Standard();
+            list.Begin(new Rect(0, 38f, rect.width, rect.height - 86f));
+            list.GapLine();
             list.Label(_name.Truncate(rect.width));
             list.Label(_description.Truncate(rect.width));
-        }
-        else
-        {
-            _name = list.TextEntryLabeled("服务器名称", _name);
-            _description = list.TextEntryLabeled("服务器介绍", _description);
-            _port = list.TextEntryLabeled("游戏端口", _port);
-            list.GapLine();
-            list.CheckboxLabeled("在局域网服务器列表中显示", ref _lan);
-            list.CheckboxLabeled("禁止普通玩家使用开发者模式（防独立服刷物资）", ref _blockDevMode);
-            if (_autoConnect) list.CheckboxLabeled("在 Steam 公网列表中显示本次房间", ref _steam);
-        }
-        list.Gap(8f);
-        if (_steam)
-        {
+            list.Gap(8f);
             _address = list.TextEntryLabeled("公网域名或 IP 和端口", _address);
             list.Label("例如 play.example.com:25670。其他玩家能看到名称、介绍和填写的地址。请确认该地址可以从外网连接。");
+            list.End();
         }
         else
-            list.Label(_lan ? "同一局域网的玩家可以搜索到房间。外网玩家可以使用地址直连。"
-                : "房间不出现在服务器列表中。知道地址的玩家仍可直连。");
-        list.End();
+        {
+            Rect tabRow = new(0, 36f, rect.width, 30f);
+            if (Widgets.ButtonText(tabRow.LeftHalf().ContractedBy(2f, 0f), _tab == Tab.Basic ? "【基础房间设置】" : "基础房间设置"))
+                _tab = Tab.Basic;
+            if (Widgets.ButtonText(tabRow.RightHalf().ContractedBy(2f, 0f), _tab == Tab.Mods ? $"【模组管控与策略 ({_blockedMods.Count})】" : $"模组管控与策略 ({_blockedMods.Count})"))
+                _tab = Tab.Mods;
+
+            Rect body = new(0, 74f, rect.width, rect.height - 124f);
+            if (_tab == Tab.Basic) DrawBasicTab(body);
+            else DrawModsTab(body);
+        }
+
         if (Widgets.ButtonText(new Rect(0, rect.height - 38f, 126f, 36f), "取消")) Close();
         if (!Widgets.ButtonText(new Rect(rect.width - 184f, rect.height - 38f, 184f, 36f),
                 Existing ? "公开到 Steam" : "开启服务端")) return;
@@ -107,12 +121,174 @@ internal sealed class RoomOptionsDialog : Window
         { Reject("介绍最多 160 个字符，不要使用尖括号。"); return; }
         if (!int.TryParse(_port, out int port) || port is < 1 or > 65535)
         { Reject("端口范围为 1 到 65535。"); return; }
-        var choice = new RimSphereRuntime.HostOptions(_name.Trim(), _description.Trim(), port, _lan, _steam ? _address.Trim() : null, _blockDevMode);
+        if (!int.TryParse(_maxPlayers, out int maxPlayers) || maxPlayers is < 1 or > 256)
+        { Reject("最大人数范围为 1 到 256。"); return; }
+
+        var choice = new RimSphereRuntime.HostOptions(
+            _name.Trim(),
+            _description.Trim(),
+            port,
+            _lan,
+            _steam ? _address.Trim() : null,
+            _blockDevMode,
+            maxPlayers,
+            _password,
+            _changePassword,
+            _enforceModPolicy,
+            _exemptAdmins,
+            _blockedMods,
+            _optionalMods);
         if (!RimSphereRuntime.LaunchConfigured(out string msg, _autoConnect, _newWorld, choice))
         { Reject(msg); return; }
         Close();
         _started!(RimSphereRuntime.GetHostLocalConnectAddress());
         Messages.Message(msg, MessageTypeDefOf.NeutralEvent, false);
+    }
+
+    private void DrawBasicTab(Rect rect)
+    {
+        var list = new Listing_Standard();
+        list.Begin(rect);
+        _name = list.TextEntryLabeled("服务器名称", _name);
+        _description = list.TextEntryLabeled("服务器介绍", _description);
+        _port = list.TextEntryLabeled("游戏端口", _port);
+        _maxPlayers = list.TextEntryLabeled("最大人数 (1-256)", _maxPlayers);
+        bool hasPwd = _password.Length > 0;
+        list.CheckboxLabeled(hasPwd ? "修改房间密码（当前已设置密码）" : "设置房间密码（当前无密码）", ref _changePassword);
+        if (_changePassword)
+        {
+            Rect pwdRow = list.GetRect(28f);
+            Widgets.Label(pwdRow.LeftPart(0.32f), "新密码（留空则清除）");
+            _password = GUI.PasswordField(pwdRow.RightPart(0.66f), _password, '*');
+        }
+        list.GapLine();
+        list.CheckboxLabeled("在局域网服务器列表中显示", ref _lan);
+        list.CheckboxLabeled("禁止普通玩家使用开发者模式（防独立服刷物资）", ref _blockDevMode);
+        list.CheckboxLabeled("强制核对核心模组一致（开启后按房主当前核心模组清单校验）", ref _enforceModPolicy);
+        if (_autoConnect) list.CheckboxLabeled("在 Steam 公网列表中显示本次房间", ref _steam);
+        list.Gap(8f);
+        if (_steam)
+        {
+            _address = list.TextEntryLabeled("公网域名或 IP 和端口", _address);
+            list.Label("例如 play.example.com:25670。其他玩家能看到名称、介绍和填写的地址。");
+        }
+        else
+        {
+            list.Label(_lan ? "同一局域网的玩家可以搜索到房间。外网玩家可以使用地址直连。"
+                : "房间不出现在服务器列表中。知道地址的玩家仍可直连。");
+        }
+        list.End();
+    }
+
+    private void DrawModsTab(Rect rect)
+    {
+        float y = rect.y;
+        Widgets.CheckboxLabeled(new Rect(rect.x, y, rect.width * 0.48f, 24f), "强制核对核心模组", ref _enforceModPolicy);
+        Widgets.CheckboxLabeled(new Rect(rect.x + rect.width * 0.50f, y, rect.width * 0.50f, 24f), "管理员豁免禁用模组检查", ref _exemptAdmins);
+        y += 28f;
+
+        GUI.color = new Color(1f, 0.72f, 0.72f);
+        Widgets.Label(new Rect(rect.x, y, rect.width, 22f), "禁用客户端模组（命中后拒绝普通玩家加入，如神之手/修改器类 Mod）：");
+        GUI.color = Color.white;
+        y += 24f;
+
+        Rect quickRow = new(rect.x, y, rect.width, 26f);
+        if (Widgets.ButtonText(new Rect(quickRow.x, y, 168f, 26f), "+ 禁用神之手 (godhands)"))
+            AddUnique(_blockedMods, "palpha.godhands");
+        if (Widgets.ButtonText(new Rect(quickRow.x + 174f, y, 198f, 26f), "+ 禁用角色编辑器 (CEditor)"))
+            AddUnique(_blockedMods, "void.charactereditor");
+        if (Widgets.ButtonText(new Rect(quickRow.x + 378f, y, rect.width - 378f, 26f), "从当前启用模组选择..."))
+            OpenModPickerMenu(_blockedMods);
+        y += 30f;
+
+        Rect banAddRow = new(rect.x, y, rect.width, 26f);
+        _banInput = Widgets.TextField(banAddRow.LeftPart(0.80f), _banInput);
+        if (Widgets.ButtonText(banAddRow.RightPart(0.18f), "添加禁用") && !string.IsNullOrWhiteSpace(_banInput))
+        {
+            AddUnique(_blockedMods, _banInput);
+            _banInput = "";
+        }
+        y += 30f;
+
+        float listH = Math.Max(110f, (rect.yMax - y - 106f) * 0.55f);
+        DrawEditableList(new Rect(rect.x, y, rect.width, listH), _blockedMods, ref _banScroll, "当前未禁用任何客户端模组。");
+        y += listH + 10f;
+
+        GUI.color = new Color(0.68f, 0.92f, 0.80f);
+        Widgets.Label(new Rect(rect.x, y, rect.width, 22f), "允许客户端可选模组白名单（纯 UI/汉化/镜头等允许与服务端不同）：");
+        GUI.color = Color.white;
+        y += 24f;
+
+        Rect allowAddRow = new(rect.x, y, rect.width, 26f);
+        _allowInput = Widgets.TextField(allowAddRow.LeftPart(0.62f), _allowInput);
+        if (Widgets.ButtonText(new Rect(allowAddRow.x + allowAddRow.width * 0.64f, y, allowAddRow.width * 0.16f, 26f), "添加允许") &&
+            !string.IsNullOrWhiteSpace(_allowInput))
+        {
+            AddUnique(_optionalMods, _allowInput);
+            _allowInput = "";
+        }
+        if (Widgets.ButtonText(new Rect(allowAddRow.x + allowAddRow.width * 0.82f, y, allowAddRow.width * 0.18f, 26f), "从启用添加"))
+            OpenModPickerMenu(_optionalMods);
+        y += 30f;
+
+        float allowH = Math.Max(90f, rect.yMax - y);
+        DrawEditableList(new Rect(rect.x, y, rect.width, allowH), _optionalMods, ref _allowScroll, "暂无额外白名单模组。");
+    }
+
+    internal static void AddUnique(List<string> target, string rawId)
+    {
+        string id = (rawId ?? string.Empty).Trim().ToLowerInvariant();
+        if (id.Length == 0) return;
+        if (!target.Any(x => string.Equals(x, id, StringComparison.OrdinalIgnoreCase)))
+        {
+            target.Add(id);
+            target.Sort(StringComparer.OrdinalIgnoreCase);
+        }
+    }
+
+    internal static void OpenModPickerMenu(List<string> target)
+    {
+        var opts = new List<FloatMenuOption>();
+        foreach (var mod in ModsConfig.ActiveModsInLoadOrder)
+        {
+            if (mod == null || mod.Official) continue;
+            string pid = (mod.PackageId ?? "").Trim().ToLowerInvariant();
+            if (pid.Length == 0 || pid == "rimsphere.multiplayer") continue;
+            string label = $"{mod.Name} ({pid})";
+            if (target.Any(x => string.Equals(x, pid, StringComparison.OrdinalIgnoreCase)))
+                opts.Add(new FloatMenuOption(label + " [已添加]", null));
+            else
+                opts.Add(new FloatMenuOption(label, () => AddUnique(target, pid)));
+        }
+        if (opts.Count == 0) opts.Add(new FloatMenuOption("没有可选的第三方启用模组", null));
+        Find.WindowStack?.Add(new FloatMenu(opts));
+    }
+
+    internal static void DrawEditableList(Rect area, List<string> items, ref Vector2 scroll, string emptyText)
+    {
+        Widgets.DrawMenuSection(area);
+        Rect inner = area.ContractedBy(4f);
+        if (items.Count == 0)
+        {
+            GUI.color = new Color(0.75f, 0.78f, 0.82f);
+            Widgets.Label(inner, emptyText);
+            GUI.color = Color.white;
+            return;
+        }
+        Rect view = new(0, 0, inner.width - 16f, Math.Max(inner.height, items.Count * 24f));
+        Widgets.BeginScrollView(inner, ref scroll, view);
+        for (int i = 0; i < items.Count; i++)
+        {
+            string pkg = items[i];
+            Rect row = new(0, i * 24f, view.width, 22f);
+            Widgets.Label(row.LeftPart(0.84f), pkg.Truncate(row.width * 0.84f));
+            if (Widgets.ButtonText(row.RightPart(0.14f), "移除"))
+            {
+                items.RemoveAt(i);
+                break;
+            }
+        }
+        Widgets.EndScrollView();
     }
 
     private static void Reject(string message) => Messages.Message(message, MessageTypeDefOf.RejectInput, false);

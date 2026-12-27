@@ -262,9 +262,9 @@ internal static class ReplicaVisualEffects
         {
             if (__3 == null || !InView(__3)) return;
             float size = __3 is Fire fire ? fire.fireSize : __3.TryGetComp<CompFireOverlayBase>()?.FireSize ?? 1f;
-            if (size > 0 && UnityData.IsInMainThread && !scene!.ParticlesFailed && scene.Flames.Count < 24 &&
+            if (size > 0 && UnityData.IsInMainThread && !scene!.ParticlesFailed && scene.Flames.Count < 48 &&
                 (__3 is Fire || __3.def?.defName == "Campfire"))
-                scene.Flames.Add((__0, Math.Min(size, 1.2f), __3.thingIDNumber));
+                scene.Flames.Add((__0, Math.Min(size, 1.75f), __3.thingIDNumber));
             double frame = (ReplicaClientManager.VisualTicks + Math.Abs((long)(__3.thingIDNumber ^ 0x80fd52))) / 15d;
             var pattern = GenRadial.RadialPattern;
             int i = (int)frame % pattern.Length;
@@ -286,6 +286,8 @@ internal static class ReplicaVisualEffects
             {
                 foreach (var (position, size, id) in scene.Flames)
                 {
+                    if (size > 0.5f)
+                        Draw(___drawBatch, FleckDefOf.FireGlow, position, id ^ 0x51a7, size * 1.45f, 120, 0.15f);
                     Draw(___drawBatch, FleckDefOf.Smoke, position, id, size * 1.6f, 610, 0.5f);
                     Draw(___drawBatch, FleckDefOf.MicroSparks, position, id, size, 180, 1.2f);
                 }

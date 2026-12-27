@@ -433,10 +433,10 @@ public static class RimSphereRuntime
                 Welcomed = false;
                 LastStatusMessage = $"连接被拒绝：{reject.Detail}";
                 RimSphereLog.Warn("CLIENT", $"连接被拒绝 [{reject.Reason}]：{reject.Detail}");
-                if (reject.Reason == RejectReason.ModMismatch && reject.ServerRequiredMods.Count > 0)
+                if (reject.Reason == RejectReason.ModMismatch && (reject.ServerRequiredMods.Count > 0 || reject.BlockedModIds.Count > 0))
                 {
                     ServerRequiredMods = reject.ServerRequiredMods;
-                    Find.WindowStack.Add(new UI.Dialog_ModMismatch(reject.Detail, reject.ServerRequiredMods));
+                    Find.WindowStack.Add(new UI.Dialog_ModMismatch(reject.Detail, reject.ServerRequiredMods, reject.BlockedModIds));
                 }
                 else
                 {
@@ -465,6 +465,15 @@ public static class RimSphereRuntime
                 break;
 
             case ServerNoticePacket notice:
+                if (string.Equals(notice.Code, "DEVMODE_POLICY", StringComparison.OrdinalIgnoreCase))
+                {
+                    ServerBlockDevMode = notice.Message == "1";
+                    UI.CoopAccess.UpdateTools();
+                    string devMsg = ServerBlockDevMode ? "服务器已禁止普通玩家使用开发者模式。" : "服务器已允许玩家使用开发者模式。";
+                    AddSystemChat($"[POLICY] {devMsg}");
+                    Messages.Message(devMsg, MessageTypeDefOf.NeutralEvent, false);
+                    break;
+                }
                 AddSystemChat($"[{notice.Code}] {notice.Message}");
                 if (string.Equals(notice.Code, "HOST_LEFT_COLONY", StringComparison.OrdinalIgnoreCase) ||
                     string.Equals(notice.Code, "HOST_MAP_CHANGED", StringComparison.OrdinalIgnoreCase) ||
@@ -537,6 +546,7 @@ public static class RimSphereRuntime
                 break;
 
             case AdminResponsePacket adminResp:
+                if (UI.ServerSettingsDialog.TryHandleResponse(adminResp)) break;
                 AddSystemChat($"[管理回执 {(adminResp.Ok ? "OK" : "ERR")}] {adminResp.Output}");
                 break;
 
@@ -789,7 +799,30 @@ public static class RimSphereRuntime
         return candidates.FirstOrDefault(File.Exists);
     }
 
-    internal sealed record HostOptions(string Name, string Description, int Port, bool Lan, string? SteamAddress, bool BlockDevMode = false);
+    internal sealed record HostOptions(
+        string Name,
+        string Description,
+        int Port,
+        bool Lan,
+        string? SteamAddress,
+        bool BlockDevMode = false,
+        int MaxPlayers = 32,
+        string? Password = null,
+        bool ChangePassword = false,
+        bool EnforceModPolicy = true,
+        bool ExemptAdminsFromBlockedMods = true,
+        List<string>? BlockedModIds = null,
+        List<string>? ClientOptionalAllowlist = null);
+
+    private static List<string> ReadStringList(JsonObject? obj, string key)
+    {
+        if (obj?[key] is not JsonArray arr) return new();
+        return arr.Select(n => n?.GetValue<string>()?.Trim().ToLowerInvariant() ?? string.Empty)
+            .Where(s => s.Length > 0)
+            .Distinct(StringComparer.OrdinalIgnoreCase)
+            .OrderBy(s => s, StringComparer.OrdinalIgnoreCase)
+            .ToList();
+    }
 
     private static JsonObject ReadConfig(string path)
     {
@@ -803,11 +836,24 @@ public static class RimSphereRuntime
     {
         string dir = Path.GetDirectoryName(FindLocalServerDll()) ?? RimSphereMod.Instance.Content.RootDir;
         var root = ReadConfig(Path.Combine(dir, "server.json"));
-        return new(root["ServerName"]?.GetValue<string>() ?? "星环共境",
+        var modPolicy = root["ModPolicy"] as JsonObject;
+        var allowList = ReadStringList(modPolicy, "ClientOptionalAllowlist");
+        if (allowList.Count == 0 && modPolicy?["ClientOptionalAllowlist"] == null)
+            allowList = new ModPolicyConfig().ClientOptionalAllowlist.OrderBy(x => x, StringComparer.OrdinalIgnoreCase).ToList();
+        return new(
+            root["ServerName"]?.GetValue<string>() ?? "星环共境",
             root["ServerDescription"]?.GetValue<string>() ?? "",
             root["Port"]?.GetValue<int>() ?? ProtocolConstants.DefaultPort,
-            root["EnableLanDiscovery"]?.GetValue<bool>() ?? true, null,
-            root["BlockDevMode"]?.GetValue<bool>() ?? false);
+            root["EnableLanDiscovery"]?.GetValue<bool>() ?? true,
+            null,
+            root["BlockDevMode"]?.GetValue<bool>() ?? false,
+            Math.Clamp(root["MaxPlayers"]?.GetValue<int>() ?? 32, 1, 256),
+            root["Password"]?.GetValue<string>() ?? "",
+            ChangePassword: false,
+            root["EnforceModPolicy"]?.GetValue<bool>() ?? true,
+            modPolicy?["ExemptAdminsFromBlockedMods"]?.GetValue<bool>() ?? true,
+            ReadStringList(modPolicy, "BlockedModIds"),
+            allowList);
     }
 
     public static bool TryLaunchLocalDedicatedServer(out string status, bool autoConnectHost = true, bool startNewWorldAfterConnect = false)
@@ -848,8 +894,18 @@ public static class RimSphereRuntime
                 root["ServerName"] = options.Name;
                 root["ServerDescription"] = options.Description;
                 root["Port"] = options.Port;
+                root["MaxPlayers"] = Math.Clamp(options.MaxPlayers, 1, 256);
+                if (options.ChangePassword) root["Password"] = options.Password ?? "";
                 root["EnableLanDiscovery"] = options.Lan;
                 root["BlockDevMode"] = options.BlockDevMode;
+                root["EnforceModPolicy"] = options.EnforceModPolicy;
+                var policyObj = root["ModPolicy"] as JsonObject ?? new JsonObject(new JsonNodeOptions { PropertyNameCaseInsensitive = true });
+                policyObj["ExemptAdminsFromBlockedMods"] = options.ExemptAdminsFromBlockedMods;
+                if (options.BlockedModIds != null)
+                    policyObj["BlockedModIds"] = JsonSerializer.SerializeToNode(options.BlockedModIds.Where(s => !string.IsNullOrWhiteSpace(s)).Select(s => s.Trim().ToLowerInvariant()).Distinct(StringComparer.OrdinalIgnoreCase).ToList());
+                if (options.ClientOptionalAllowlist != null)
+                    policyObj["ClientOptionalAllowlist"] = JsonSerializer.SerializeToNode(options.ClientOptionalAllowlist.Where(s => !string.IsNullOrWhiteSpace(s)).Select(s => s.Trim().ToLowerInvariant()).Distinct(StringComparer.OrdinalIgnoreCase).ToList());
+                root["ModPolicy"] = policyObj;
             }
 
             if (root["BindAddress"] is JsonValue bindVal && bindVal.TryGetValue<string>(out string? bindStr) && !string.IsNullOrWhiteSpace(bindStr))

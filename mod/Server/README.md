@@ -44,7 +44,11 @@ cd RimSphere-Server
 
 拥有殖民地的玩家可在批准时选择「仅观看」或分别开放小人、建造和后勤。玩家加入后，点在线列表中该玩家旁边的「权限」可随时调整。开发者工具需要单独允许，再次加入后需重新授权。若希望整个服务器拒绝已开启开发者模式的玩家登录并禁止授权，可在停服后把 `BlockDevMode` 改为 `true`。客户端工具控制适用于正常使用本模组的玩家，游戏内远程操作另由服务端检查权限。
 
-## 管理和更新
+## 管理和更新（CLI 与 GUI 版本说明）
+
+- **命令行版本（CLI）**：通过编辑解压目录下的 `server.json` 进行配置，也支持在控制台实时输入 `/config get`、`/config set <json>`、`/modban list|add|remove <packageId>`、`/modallow list|add|remove <packageId>`、`/devmode on|off` 即时生效并自动写回 `server.json`。
+- **图形界面版本（GUI）**：Windows（`RimSphere.ServerGui.exe`）与 Linux（`RimSphere.ServerGui`）双击或执行启动脚本即可可视化启停服务端、管理禁用模组（内置神之手 `palpha.godhands` 与角色编辑器 `void.charactereditor` 快捷禁用）、编辑可选白名单/管理员、查看在线玩家并踢人、执行控制台命令。Linux GUI 需要桌面环境（X11/Wayland）及常见的 fontconfig/libICE/libSM/libX11 等库。
+- **游戏内设置**：管理员连接服务器后，可在星环面板「总览」或「多 Mod 兼容状态」页点击 **「服务器设置」** 实时修改房间配置与模组禁用列表。
 
 在控制台输入 `/help` 查看指令。`/players` 可查看玩家 ID 和角色，`/status` 显示在线状态，`/quit` 正常停服。Linux 后台运行时，可通过系统发出 SIGTERM 正常停服。
 

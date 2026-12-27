@@ -116,6 +116,14 @@ internal static partial class ReplicaPawnSync
 
     private static readonly ConditionalWeakTable<Pawn, Binding> Fallen = new();
 
+    internal static void ApplyDownedFlag(Pawn pawn, bool downed)
+    {
+        if (pawn.Dead || pawn.health == null || pawn.Downed == downed) return;
+        HealthState(pawn.health) = downed ? PawnHealthState.Down : PawnHealthState.Mobile;
+        pawn.health.hediffSet?.DirtyCache();
+        Dirty(pawn);
+    }
+
     internal static void ApplyCorpseContents(Pawn pawn, ReplicaPawnDetails row)
     {
         if (!pawn.Dead) return;

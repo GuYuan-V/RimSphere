@@ -57,6 +57,9 @@ public sealed class ServerConfig
 
     public HashSet<string> AdminPlayerIds { get; set; } = new(StringComparer.OrdinalIgnoreCase);
 
+    [System.Text.Json.Serialization.JsonIgnore]
+    public string ConfigFilePath { get; set; } = string.Empty;
+
     private static readonly JsonSerializerOptions JsonOpts = new()
     {
         WriteIndented = true,
@@ -65,18 +68,47 @@ public sealed class ServerConfig
 
     public static ServerConfig LoadOrCreate(string path)
     {
-        if (File.Exists(path))
+        string full = Path.GetFullPath(path);
+        if (File.Exists(full))
         {
-            string json = File.ReadAllText(path);
-            return JsonSerializer.Deserialize<ServerConfig>(json, JsonOpts) ?? new ServerConfig();
+            string json = File.ReadAllText(full);
+            var loaded = JsonSerializer.Deserialize<ServerConfig>(json, JsonOpts) ?? new ServerConfig();
+            loaded.ConfigFilePath = full;
+            return loaded;
         }
 
-        var cfg = new ServerConfig();
-        string? dir = Path.GetDirectoryName(path);
+        var cfg = new ServerConfig { ConfigFilePath = full };
+        string? dir = Path.GetDirectoryName(full);
         if (!string.IsNullOrEmpty(dir)) Directory.CreateDirectory(dir);
-        File.WriteAllText(path, JsonSerializer.Serialize(cfg, JsonOpts));
+        File.WriteAllText(full, JsonSerializer.Serialize(cfg, JsonOpts));
         return cfg;
     }
+
+    public bool SaveIfBound()
+    {
+        if (string.IsNullOrWhiteSpace(ConfigFilePath)) return false;
+        Save(ConfigFilePath);
+        return true;
+    }
+
+    public ServerLiveConfigDto ToLiveDto() => new()
+    {
+        ServerName = ServerName,
+        ServerDescription = ServerDescription,
+        MaxPlayers = MaxPlayers,
+        HasPassword = !string.IsNullOrEmpty(Password),
+        EnableLanDiscovery = EnableLanDiscovery,
+        BlockDevMode = BlockDevMode,
+        EnforceModPolicy = EnforceModPolicy,
+        RequireCoreLoadOrderMatch = ModPolicy.RequireCoreLoadOrderMatch,
+        AutoAllowClientOptionalMods = ModPolicy.AutoAllowClientOptionalMods,
+        ExemptAdminsFromBlockedMods = ModPolicy.ExemptAdminsFromBlockedMods,
+        BlockedModIds = ModPolicy.BlockedModIds.OrderBy(x => x, StringComparer.OrdinalIgnoreCase).ToList(),
+        ClientOptionalAllowlist = ModPolicy.ClientOptionalAllowlist.OrderBy(x => x, StringComparer.OrdinalIgnoreCase).ToList(),
+        CoopJoinRejectCooldownSeconds = CoopJoinRejectCooldownSeconds,
+        NewColonyProtectionHours = NewColonyProtectionHours,
+        WarPrepMinutes = WarPrepMinutes
+    };
 
     public void Save(string path)
     {
