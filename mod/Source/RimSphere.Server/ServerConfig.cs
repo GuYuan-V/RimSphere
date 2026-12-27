@@ -21,9 +21,15 @@ public sealed class ServerConfig
     public string PublicDirectoryUrl { get; set; } = ProtocolConstants.DefaultPublicDirectoryUrl;
     public bool EnablePublicDirectoryHost { get; set; } = false;
     public int PublicDirectoryPort { get; set; } = ProtocolConstants.DefaultDirectoryPort;
+    public bool EnableWebPanel { get; set; } = false;
+    public string WebPanelBindAddress { get; set; } = "0.0.0.0";
+    public int WebPanelPort { get; set; } = ProtocolConstants.DefaultWebPanelPort;
+    public string WebPanelUsername { get; set; } = "admin";
+    public string WebPanelPassword { get; set; } = string.Empty;
     public bool EnableMotionPreview { get; set; } = true;
     public int LanDiscoveryPort { get; set; } = 25671;
-    public bool BlockDevMode { get; set; } = false;
+    public bool BlockDevMode { get; set; } = true;
+    public bool WorldInitialized { get; set; } = false;
     public bool EnforceModPolicy { get; set; } = true;
     public int NewColonyProtectionHours { get; set; } = 24;
     public int WarPrepMinutes { get; set; } = 15;
@@ -96,7 +102,10 @@ public sealed class ServerConfig
         return true;
     }
 
-    public ServerLiveConfigDto ToLiveDto(IReadOnlyList<KnownPlayerRefDto>? knownPlayers = null) => new()
+    public ServerLiveConfigDto ToLiveDto(
+        IReadOnlyList<KnownPlayerRefDto>? knownPlayers = null,
+        bool? worldInitialized = null,
+        string? worldSummary = null) => new()
     {
         ServerName = ServerName,
         ServerDescription = ServerDescription,
@@ -125,7 +134,11 @@ public sealed class ServerConfig
         CoopJoinRejectCooldownSeconds = CoopJoinRejectCooldownSeconds,
         NewColonyProtectionHours = NewColonyProtectionHours,
         WarPrepMinutes = WarPrepMinutes,
-        RequiredModsCount = RequiredMods?.Count ?? 0
+        RequiredModsCount = RequiredMods?.Count ?? 0,
+        WorldInitialized = worldInitialized ?? WorldInitialized,
+        WorldSummary = worldSummary ?? (WorldInitialized
+            ? $"种子 {WorldParams?.SeedString} · 覆盖 {(WorldParams?.PlanetCoverage ?? 0.3f):P0}"
+            : "未初始化（等待首位玩家创世）")
     };
 
     public void Save(string path)

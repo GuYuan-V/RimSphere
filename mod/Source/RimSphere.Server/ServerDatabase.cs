@@ -234,13 +234,13 @@ public sealed class ServerDatabase : IDisposable
         long now = DateTimeOffset.UtcNow.ToUnixTimeSeconds();
         string cleanName = SanitizeName(displayName);
         if (cleanName.Length is < 1 or > 32)
-            return new AuthResult(false, RejectReason.InvalidName, "Display name must be 1-32 characters.", "", "", PlayerRole.Player, 100, false);
+            return new AuthResult(false, RejectReason.InvalidName, "玩家昵称长度须为 1~32 个字符。", "", "", PlayerRole.Player, 100, false);
 
         lock (_dbLock)
         {
             bool isNewPlayer = string.IsNullOrWhiteSpace(requestedPlayerId);
             if (!isNewPlayer && !PlayerIdentityRules.IsValidRequestedPlayerId(requestedPlayerId))
-                return new AuthResult(false, RejectReason.InvalidName, "Invalid PlayerId format.", "", "", PlayerRole.Player, 100, false);
+                return new AuthResult(false, RejectReason.InvalidName, "玩家 ID 格式无效。", "", "", PlayerRole.Player, 100, false);
             string playerId = isNewPlayer ? "p_" + Guid.NewGuid().ToString("N")[..12] : requestedPlayerId.Trim();
 
             using var select = _conn.CreateCommand();
@@ -310,7 +310,7 @@ public sealed class ServerDatabase : IDisposable
 
             if (banUntil > now || banUntil == -1)
             {
-                string detail = string.IsNullOrEmpty(banReason) ? "You are banned from this server." : $"Banned: {banReason}";
+                string detail = string.IsNullOrEmpty(banReason) ? "你已被此服务器封禁。" : $"你已被此服务器封禁：{banReason}";
                 return new AuthResult(false, RejectReason.Banned, detail, playerId, "", storedRole, rep, false);
             }
 
@@ -1746,6 +1746,44 @@ public sealed class ServerDatabase : IDisposable
                 result.Add((reader.GetString(0), reader.GetString(1)));
         }
         return result;
+    }
+
+    public int ResetAllWorldData(string actorId)
+    {
+        lock (_dbLock)
+        {
+            using var tx = _conn.BeginTransaction();
+            int clearedSettlements = 0;
+            using (var cnt = _conn.CreateCommand())
+            {
+                cnt.Transaction = tx;
+                cnt.CommandText = "SELECT COUNT(*) FROM settlements";
+                clearedSettlements = Convert.ToInt32(cnt.ExecuteScalar() ?? 0L);
+            }
+
+            foreach (string table in new[]
+                     {
+                         "settlements", "diplomacy", "exchange_offers",
+                         "revoked_pawns", "prisoner_ransoms", "escrow_transfers", "pawn_registry"
+                     })
+            {
+                using var del = _conn.CreateCommand();
+                del.Transaction = tx;
+                del.CommandText = $"DELETE FROM {table}";
+                del.ExecuteNonQuery();
+            }
+
+            using (var resetPlayers = _conn.CreateCommand())
+            {
+                resetPlayers.Transaction = tx;
+                resetPlayers.CommandText = "UPDATE players SET last_save_guid = '', last_ticks_game = 0";
+                resetPlayers.ExecuteNonQuery();
+            }
+
+            WriteAuditLocked("WARN", "WORLD_RESET", actorId, $"Reset all world data ({clearedSettlements} settlements cleared).", tx);
+            tx.Commit();
+            return clearedSettlements;
+        }
     }
 
     private long CountPlayersLocked()

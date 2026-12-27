@@ -17,6 +17,7 @@ internal sealed class ServerSettingsDialog : Window
     private static readonly JsonSerializerOptions JsonOpts = new() { PropertyNameCaseInsensitive = true };
     private static readonly HashSet<string> PendingGetIds = new(StringComparer.Ordinal);
     private static readonly HashSet<string> PendingSetIds = new(StringComparer.Ordinal);
+    private static readonly HashSet<string> PendingResetIds = new(StringComparer.Ordinal);
 
     private Tab _tab = Tab.Basic;
     private bool _loading = true;
@@ -36,7 +37,9 @@ internal sealed class ServerSettingsDialog : Window
     private bool _enableDirHost;
     private string _dirPort = ProtocolConstants.DefaultDirectoryPort.ToString();
     private Vector2 _basicScroll;
-    private float _basicContentH = 560f;
+    private float _basicContentH = 620f;
+    private string _worldSummary = "未初始化（等待首位玩家创世）";
+    private float _resetConfirmUntil;
     private bool _blockDevMode;
     private bool _enforceModPolicy = true;
     private bool _requireLoadOrder = true;
@@ -103,6 +106,17 @@ internal sealed class ServerSettingsDialog : Window
             else Messages.Message(resp.Output, resp.Ok ? MessageTypeDefOf.PositiveEvent : MessageTypeDefOf.RejectInput, false);
             return true;
         }
+        if (PendingResetIds.Remove(resp.RequestId))
+        {
+            var dlg = Find.WindowStack?.WindowOfType<ServerSettingsDialog>();
+            if (dlg != null)
+            {
+                dlg._status = resp.Output;
+                if (resp.Ok) dlg.RequestLoad();
+            }
+            Messages.Message(resp.Output, resp.Ok ? MessageTypeDefOf.PositiveEvent : MessageTypeDefOf.RejectInput, false);
+            return true;
+        }
         return false;
     }
 
@@ -151,6 +165,9 @@ internal sealed class ServerSettingsDialog : Window
             _knownPlayers = dto.KnownPlayers ?? new();
             _optionalMods = (dto.ClientOptionalAllowlist ?? []).OrderBy(x => x, StringComparer.OrdinalIgnoreCase).ToList();
             _serverRequiredModsCount = dto.RequiredModsCount;
+            _worldSummary = string.IsNullOrWhiteSpace(dto.WorldSummary)
+                ? (dto.WorldInitialized ? "已初始化" : "未初始化（等待首位玩家创世）")
+                : dto.WorldSummary;
             _updateRequiredMods = false;
             _pendingRequiredMods = new();
             _status = "已加载最新配置。";
@@ -238,21 +255,45 @@ internal sealed class ServerSettingsDialog : Window
             _newPassword = GUI.PasswordField(pwdRow.RightPart(0.66f), _newPassword, '*');
         }
         list.GapLine();
-        list.CheckboxLabeled("局域网广播发现（仅同局域网/组网）", ref _lanDiscovery);
-        list.CheckboxLabeled("公开到公网服务器列表（免 SRV）", ref _advertisePublic);
-        _publicAddress = list.TextEntryLabeled("公网域名或 IP（可省端口）", _publicAddress);
-        _publicDirectoryUrl = list.TextEntryLabeled("公网目录地址（可留空）", _publicDirectoryUrl);
-        list.CheckboxLabeled("本机兼任公网目录中心服务", ref _enableDirHost);
-        _dirPort = list.TextEntryLabeled("目录服务 HTTP 端口", _dirPort);
+        list.CheckboxLabeled("局域网发现", ref _lanDiscovery);
+        list.CheckboxLabeled("公开到公网服务器列表", ref _advertisePublic);
+        _publicAddress = list.TextEntryLabeled("公网地址", _publicAddress);
+        _publicDirectoryUrl = list.TextEntryLabeled("公网目录地址", _publicDirectoryUrl);
+        list.CheckboxLabeled("本机同时运行目录服务", ref _enableDirHost);
+        _dirPort = list.TextEntryLabeled("目录服务端口", _dirPort);
         list.GapLine();
         list.CheckboxLabeled("禁止普通玩家使用开发者模式", ref _blockDevMode);
         list.CheckboxLabeled("核对核心模组一致", ref _enforceModPolicy);
         list.CheckboxLabeled("要求加载顺序一致", ref _requireLoadOrder);
-        list.CheckboxLabeled("自动放行纯 UI / 汉化模组", ref _autoAllowOptional);
+        list.CheckboxLabeled("放行纯 UI / 汉化模组", ref _autoAllowOptional);
         list.GapLine();
         _coopCooldown = list.TextEntryLabeled("共管申请被拒冷却（秒）", _coopCooldown);
         _newColonyProt = list.TextEntryLabeled("新殖民地保护期（小时）", _newColonyProt);
         _warPrep = list.TextEntryLabeled("宣战备战倒计时（分钟）", _warPrep);
+        list.GapLine();
+        list.Label($"当前世界：{_worldSummary}");
+        if (RimSphereRuntime.LocalRole >= PlayerRole.SuperAdmin)
+        {
+            bool armed = _resetConfirmUntil > Time.realtimeSinceStartup;
+            GUI.color = armed ? new Color(1f, 0.45f, 0.45f) : new Color(1f, 0.72f, 0.65f);
+            if (list.ButtonText(armed ? "确认清空世界存档？（再次点击执行）" : "清空世界存档"))
+            {
+                if (!armed)
+                {
+                    _resetConfirmUntil = Time.realtimeSinceStartup + 5f;
+                    _status = "再次点击「确认清空世界存档？」将清空所有殖民地与世界参数（保留玩家账号与权限）。";
+                }
+                else
+                {
+                    _resetConfirmUntil = 0f;
+                    string reqId = "world_rst_" + Guid.NewGuid().ToString("N")[..10];
+                    PendingResetIds.Add(reqId);
+                    _status = "正在清空服务器世界存档...";
+                    RimSphereRuntime.Transport.Send(new AdminCommandPacket { RequestId = reqId, CommandLine = "/reset-world confirm" });
+                }
+            }
+            GUI.color = Color.white;
+        }
         _basicContentH = list.CurHeight + 16f;
         list.End();
         Widgets.EndScrollView();
@@ -297,6 +338,13 @@ internal sealed class ServerSettingsDialog : Window
             _status = "已标记清空必装清单，点击「保存」提交。";
         }
         y += 32f;
+        if (_serverRequiredModsCount == 0 && !_updateRequiredMods)
+        {
+            GUI.color = new Color(1f, 0.82f, 0.48f);
+            Widgets.Label(new Rect(rect.x, y, rect.width, 22f), "提示：未锁定核心模组时，玩家可携带修改/编辑器模组进入。建议同步核心模组或添加禁用模组。".Truncate(rect.width));
+            GUI.color = Color.white;
+            y += 22f;
+        }
 
         GUI.color = new Color(1f, 0.72f, 0.72f);
         Widgets.Label(new Rect(rect.x, y, rect.width, 22f), "禁用模组");

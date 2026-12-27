@@ -3,7 +3,7 @@
   <name>星环共境 / RimSphere</name>
   <author>RimSphere Team</author>
   <packageId>rimsphere.multiplayer</packageId>
-  <modVersion>6.29.0</modVersion>
+  <modVersion>6.30.0</modVersion>
   <supportedVersions>
     <li>1.7</li>
   </supportedVersions>

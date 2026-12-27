@@ -28,7 +28,7 @@ public sealed class AdminCommandProcessor
         string cmd = parts[0].ToLowerInvariant();
         return cmd switch
         {
-            "help" => (true, "Commands: /status, /players, /kick <id>, /ban <id> [mins] [reason], /unban <id>, /mute <id> [mins], /role <id> <player|mod|admin|superadmin>, /reset-token <id>, /audit [n], /prune <days>, /transfer-abort <txId>, /announce <msg>, /config get|set <json>, /modban list|add|remove [pkgId], /modallow list|add|remove [pkgId], /devmode on|off"),
+            "help" => (true, "Commands: /status, /players, /kick <id>, /ban <id> [mins] [reason], /unban <id>, /mute <id> [mins], /role <id> <player|mod|admin|superadmin>, /reset-token <id>, /reset-world confirm, /audit [n], /prune <days>, /transfer-abort <txId>, /announce <msg>, /config get|set <json>, /modban list|add|remove [pkgId], /modallow list|add|remove [pkgId], /devmode on|off"),
             "status" => (true, _host.FormatStatusSummary()),
             "players" => HandlePlayers(),
             "kick" => Require(callerRole, PlayerRole.Moderator, () => HandleKick(parts, callerId)),
@@ -37,6 +37,7 @@ public sealed class AdminCommandProcessor
             "mute" => Require(callerRole, PlayerRole.Moderator, () => HandleMute(parts)),
             "role" => Require(callerRole, PlayerRole.SuperAdmin, () => HandleRole(parts)),
             "reset-token" => Require(callerRole, PlayerRole.Admin, () => HandleResetToken(parts)),
+            "reset-world" => Require(callerRole, PlayerRole.SuperAdmin, () => HandleResetWorld(parts, callerId)),
             "audit" => Require(callerRole, PlayerRole.Admin, () => HandleAudit(parts)),
             "prune" => Require(callerRole, PlayerRole.Admin, () => HandlePrune(parts)),
             "transfer-abort" => Require(callerRole, PlayerRole.Admin, () => HandleTransferAbort(parts)),
@@ -127,6 +128,13 @@ public sealed class AdminCommandProcessor
             : (false, $"未找到玩家 '{parts[1]}'。");
     }
 
+    private (bool, string) HandleResetWorld(string[] parts, string callerId)
+    {
+        if (parts.Length < 2 || !parts[1].Equals("confirm", StringComparison.OrdinalIgnoreCase))
+            return (false, "警告：此操作将清空所有殖民地、外交、交易所与世界参数（保留玩家账号与权限）。确认请执行：/reset-world confirm");
+        return _host.ResetWorldAndSaveData(callerId);
+    }
+
     private (bool, string) HandleAudit(string[] parts)
     {
         int limit = parts.Length >= 2 && int.TryParse(parts[1], out int n) ? n : 15;
@@ -168,7 +176,7 @@ public sealed class AdminCommandProcessor
         if (parts.Length < 2) return (false, "Usage: /config get | /config set <json>");
         string sub = parts[1].ToLowerInvariant();
         if (sub == "get")
-            return (true, JsonSerializer.Serialize(_host.Config.ToLiveDto(_host.GetKnownPlayersSnapshot()), JsonOpts));
+            return (true, JsonSerializer.Serialize(_host.Config.ToLiveDto(_host.GetKnownPlayersSnapshot(), _host.IsWorldInitialized, _host.FormatWorldSummary()), JsonOpts));
         if (sub == "set")
         {
             int idx = trimmed.IndexOf("set", StringComparison.OrdinalIgnoreCase);

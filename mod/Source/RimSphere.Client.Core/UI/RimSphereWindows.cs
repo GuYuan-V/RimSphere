@@ -104,6 +104,7 @@ public sealed class Dialog_JoinRimSphere : Window
 {
     private string _playerName;
     private string _address;
+    private string _directoryUrl;
     private string _password = string.Empty;
     private PlayMode _mode = PlayMode.Independent;
     private List<LanServerBeacon> _lanBeacons = new();
@@ -118,7 +119,7 @@ public sealed class Dialog_JoinRimSphere : Window
     private LocalTestRoom? _desk;
     private bool _useDesk;
 
-    public override Vector2 InitialSize => new(620f, 600f);
+    public override Vector2 InitialSize => new(620f, 640f);
 
     public Dialog_JoinRimSphere()
     {
@@ -127,7 +128,8 @@ public sealed class Dialog_JoinRimSphere : Window
         absorbInputAroundWindow = true;
         RimSphereMod.Settings.SyncSteamDefaults(writeIfChanged: false);
         _playerName = RimSphereMod.Settings.PlayerName;
-        _address = RimSphereMod.Settings.LastServerAddress;
+        _address = RimSphereRuntime.FormatEditableAddress(RimSphereMod.Settings.LastServerAddress);
+        _directoryUrl = RimSphereMod.Settings.PublicDirectoryUrl ?? string.Empty;
         _mode = RimSphereRuntime.ActiveMode;
         _desk = LocalTestRoom.Find(GenFilePaths.SaveDataFolderPath);
         if (_desk != null && !RimSphereRuntime.LocalServerRunning)
@@ -143,9 +145,19 @@ public sealed class Dialog_JoinRimSphere : Window
         _password = string.Empty;
     }
 
+    private void SaveDirectoryUrl()
+    {
+        string trimmed = (_directoryUrl ?? string.Empty).Trim();
+        _directoryUrl = trimmed;
+        RimSphereMod.Settings.PublicDirectoryUrl = trimmed;
+        if (trimmed.Length > 0) RimSphereMod.Settings.SearchPublicDirectory = true;
+        RimSphereMod.Settings.Write();
+    }
+
     private void RefreshRooms()
     {
         if (_search != null) return;
+        SaveDirectoryUrl();
         _desk = LocalTestRoom.Find(GenFilePaths.SaveDataFolderPath);
         if (_desk == null) _useDesk = false;
         _resultsScroll = Vector2.zero;
@@ -217,7 +229,7 @@ public sealed class Dialog_JoinRimSphere : Window
         bool busy = connected || RimSphereRuntime.IsConnecting;
         if (busy)
         {
-            list.Label($"当前地址  {RimSphereRuntime.Transport.Endpoint}");
+            list.Label($"当前地址  {RimSphereRuntime.DisplayEndpoint}");
             list.Label($"玩家  {RimSphereMod.Settings.PlayerName}    ·    " +
                 (RimSphereRuntime.ActiveMode == PlayMode.PureCoop ? "加入他人殖民地" : "单独开设殖民地"));
         }
@@ -284,6 +296,22 @@ public sealed class Dialog_JoinRimSphere : Window
         }
         if (Widgets.ButtonText(middleBtn, _search != null ? "正在搜索…" : "刷新服务器列表"))
             RefreshRooms();
+
+        if (_desk == null)
+        {
+            list.Gap(6f);
+            Rect dirRow = list.GetRect(26f);
+            Rect dirLabel = new(dirRow.x, dirRow.y, 76f, dirRow.height);
+            Rect dirBtn = new(dirRow.xMax - 92f, dirRow.y, 92f, dirRow.height);
+            Rect dirInput = new(dirLabel.xMax + 4f, dirRow.y, Math.Max(80f, dirBtn.x - dirLabel.xMax - 10f), dirRow.height);
+            Text.Anchor = TextAnchor.MiddleLeft;
+            Widgets.Label(dirLabel, "公网目录");
+            Text.Anchor = TextAnchor.UpperLeft;
+            _directoryUrl = Widgets.TextField(dirInput, _directoryUrl ?? string.Empty);
+            TooltipHandler.TipRegion(dirRow, "填写公网目录地址（例如 http://play.example.com:25672），留空则不拉取公网列表。");
+            if (Widgets.ButtonText(dirBtn, "应用并刷新"))
+                RefreshRooms();
+        }
 
         if (_useDesk && !RimSphereRuntime.LocalServerRunning)
         {
@@ -611,7 +639,7 @@ public sealed class RimSphereMainTabWindow : MainTabWindow
         if (_desk != null && !RimSphereRuntime.LocalServerRunning)
             _quickAddress = _desk.Address;
         else if (string.IsNullOrEmpty(_quickAddress))
-            _quickAddress = RimSphereMod.Settings.LastServerAddress;
+            _quickAddress = RimSphereRuntime.FormatEditableAddress(RimSphereMod.Settings.LastServerAddress);
     }
 
     // WindowStack handles the Accept binding before this window draws its text field.
@@ -1406,7 +1434,7 @@ public sealed class RimSphereMainTabWindow : MainTabWindow
         }
         else
         {
-            list.Label($"连接状态：{(RimSphereRuntime.IsConnected ? "在线 (" + RimSphereRuntime.Transport.Endpoint + ")" : "未连接")}");
+            list.Label($"连接状态：{(RimSphereRuntime.IsConnected ? "在线 (" + RimSphereRuntime.DisplayEndpoint + ")" : "未连接")}");
         }
 
         if (RimSphereRuntime.IsConnected && RimSphereRuntime.Players.Count <= 1)

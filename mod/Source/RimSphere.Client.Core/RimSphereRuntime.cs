@@ -72,10 +72,62 @@ public static class RimSphereRuntime
     public static PlayMode ActiveMode { get; private set; } = PlayMode.Independent;
     public static void SetActiveMode(PlayMode mode) => ActiveMode = mode;
     public static WorldParamsDto? ServerWorldParams { get; private set; }
+    public static bool ServerWorldNeedsSetup { get; private set; }
     public static List<ModDescriptor> ServerRequiredMods { get; private set; } = new();
     public static int AllowedClientOptionalMods { get; private set; }
     public static string LastStatusMessage { get; private set; } = string.Empty;
     public static bool PendingWorldCreationFlow { get; set; }
+
+    internal static string DisplayEndpoint =>
+        FormatDisplayEndpoint(ConnectionAddress.Length > 0 ? ConnectionAddress : Transport.Endpoint);
+
+    internal static string FormatDisplayEndpoint(string? address)
+    {
+        if (string.IsNullOrWhiteSpace(address)) return string.Empty;
+        if (!ServerAccounts.TryParseAddress(address, out string host, out int port))
+            return address.Trim();
+        return PublicDirectoryClient.FormatDisplayHost(host, port, preferDomainOnly: true);
+    }
+
+    internal static string FormatEditableAddress(string? address)
+    {
+        if (string.IsNullOrWhiteSpace(address)) return string.Empty;
+        if (!ServerAccounts.TryParseAddress(address, out string host, out int port))
+            return address.Trim();
+        return port == ProtocolConstants.DefaultPort ? host : ServerAccounts.Address(host, port);
+    }
+
+    internal static string FormatRoleName(PlayerRole role) => role switch
+    {
+        PlayerRole.SuperAdmin => "超级管理员",
+        PlayerRole.Admin => "管理员",
+        PlayerRole.Moderator => "协管",
+        _ => "普通玩家"
+    };
+
+    internal static string FormatRejectDetail(RejectPacket reject)
+    {
+        string raw = (reject.Detail ?? string.Empty).Trim();
+        return reject.Reason switch
+        {
+            RejectReason.WrongPassword => string.IsNullOrEmpty(raw) || raw.Contains("Incorrect server password", StringComparison.OrdinalIgnoreCase)
+                ? "房间密码错误，请检查密码后重试。"
+                : raw,
+            RejectReason.ServerFull => string.IsNullOrEmpty(raw) || raw.StartsWith("Server is full", StringComparison.OrdinalIgnoreCase)
+                ? "服务器人数已满，请稍后再试。"
+                : raw,
+            RejectReason.GameVersionMismatch => string.IsNullOrEmpty(raw) || raw.StartsWith("RimWorld version mismatch", StringComparison.OrdinalIgnoreCase)
+                ? $"RimWorld 游戏版本不匹配：{raw}"
+                : raw,
+            RejectReason.InvalidName => string.IsNullOrEmpty(raw) || raw.StartsWith("Display name", StringComparison.OrdinalIgnoreCase)
+                ? "玩家昵称格式无效（须为 1~32 个字符）。"
+                : raw,
+            RejectReason.Banned => string.IsNullOrEmpty(raw) || raw.StartsWith("You are banned", StringComparison.OrdinalIgnoreCase)
+                ? "你已被此服务器封禁。"
+                : raw,
+            _ => string.IsNullOrEmpty(raw) ? "服务器拒绝了连接。" : raw
+        };
+    }
 
     public static List<PlayerInfoDto> Players { get; private set; } = new();
     public static List<SettlementInfoDto> Settlements { get; private set; } = new();
@@ -135,7 +187,8 @@ public static class RimSphereRuntime
             var account = RimSphereMod.Settings.AccountFor(ConnectionAddress);
             RimSphereMod.Settings.SyncSteamDefaults(writeIfChanged: false);
             RimSphereMod.Settings.ApplyUserEditedName(playerName);
-            RimSphereMod.Settings.LastServerAddress = ConnectionAddress;
+            bool hidePortOnSave = port == ProtocolConstants.DefaultPort || PublicDirectoryClient.TryResolveCachedPort(host, out _);
+            RimSphereMod.Settings.LastServerAddress = hidePortOnSave ? host : ConnectionAddress;
             RimSphereMod.Settings.Write();
 
             bool allowSteam = !SteamIdentity.IsCoopLabProfile();
@@ -149,7 +202,7 @@ public static class RimSphereRuntime
             Welcomed = false;
             IsConnecting = true;
             ActiveMode = mode;
-            LastStatusMessage = "RimSphere_Status_Connecting".Translate(RimSphereMod.Settings.LastServerAddress);
+            LastStatusMessage = "RimSphere_Status_Connecting".Translate(DisplayEndpoint);
 
             var game = Current.Game;
             var gameComp = game?.GetComponent<RimSphereGameComponent>();
@@ -157,6 +210,7 @@ public static class RimSphereRuntime
             var hello = new HelloPacket
             {
                 SupportsRoomInfo = true,
+                SupportsWorldSetup = true,
                 SupportsMotionPreview = mode == PlayMode.PureCoop && RimSphereMod.Settings.EnableMotionPreview,
                 SupportsWalkRoutes = mode == PlayMode.PureCoop && RimSphereMod.Settings.EnableRoutePlayback,
                 ProtocolVersion = ProtocolConstants.ProtocolVersion,
@@ -241,6 +295,7 @@ public static class RimSphereRuntime
         LocalRole = PlayerRole.Player;
         ServerBlockDevMode = false;
         ServerWorldParams = null;
+        ServerWorldNeedsSetup = false;
         ServerRequiredMods = new();
         AllowedClientOptionalMods = 0;
         Players = new();
@@ -344,13 +399,14 @@ public static class RimSphereRuntime
         switch (ev.Kind)
         {
             case ClientTransportEventKind.Connected:
-                LastStatusMessage = $"已建立连接 {ev.Message}，正在握手校验多 Mod 与身份...";
-                RimSphereLog.Info("CLIENT", LastStatusMessage);
+                LastStatusMessage = $"已建立连接 {FormatDisplayEndpoint(ev.Message)}，正在握手校验多 Mod 与身份...";
+                RimSphereLog.Info("CLIENT", $"已建立连接 {ev.Message}，正在握手校验多 Mod 与身份...");
                 break;
 
             case ClientTransportEventKind.Disconnected:
                 // Manual teardown already cleared the session. Keep a rejection reason visible, too.
                 if (_manualDisconnect) break;
+                bool wasWelcomed = Welcomed;
                 ClearSession(sceneUnloaded: Current.ProgramState == ProgramState.Entry && Current.Game == null);
 
                 if (!_manualDisconnect && LocalServerRunning && _localAutoConnectRetriesRemaining > 0)
@@ -364,14 +420,18 @@ public static class RimSphereRuntime
 
                 LastStatusMessage = $"已断开连接：{ev.Message}";
                 RimSphereLog.Warn("CLIENT", LastStatusMessage);
-                if (!_manualDisconnect && RimSphereMod.Settings.AutoReconnectOnLoad && _reconnectAttempts < 5)
+                // Only auto-reconnect if a session had actually completed handshake before dropping;
+                // never loop forever on initial connection failures (e.g. proxy/wrong port/CF orange cloud).
+                if (wasWelcomed && !_manualDisconnect && RimSphereMod.Settings.AutoReconnectOnLoad && _reconnectAttempts < 5)
                 {
                     float delaySec = _reconnectAttempts switch { 0 => 5f, 1 => 15f, _ => 30f };
                     _reconnectAttempts++;
                     _nextAutoReconnectRealtime = UnityEngine.Time.realtimeSinceStartup + delaySec;
                     LastStatusMessage += $"（将在 {delaySec:0} 秒后自动重连 #{_reconnectAttempts}）";
                 }
-                if (Current.ProgramState == ProgramState.Playing)
+                if (!wasWelcomed)
+                    Messages.Message(LastStatusMessage, MessageTypeDefOf.RejectInput, false);
+                else if (Current.ProgramState == ProgramState.Playing)
                     Messages.Message(LastStatusMessage, MessageTypeDefOf.NeutralEvent, false);
                 break;
 
@@ -405,6 +465,7 @@ public static class RimSphereRuntime
                 LocalRole = welcome.Role;
                 UI.CoopAccess.UpdateTools();
                 ServerWorldParams = welcome.WorldParams;
+                ServerWorldNeedsSetup = welcome.WorldNeedsSetup;
                 ServerRequiredMods = welcome.ServerRequiredMods;
                 AllowedClientOptionalMods = welcome.AllowedClientOptionalModCount;
 
@@ -427,8 +488,12 @@ public static class RimSphereRuntime
                 }
 
                 LastStatusMessage = $"已连接到「{ServerName}」";
-                RimSphereLog.Info("CLIENT", $"握手成功：{ServerName}（角色={LocalRole}，放行纯客户端Mod={AllowedClientOptionalMods}）");
-                AddSystemChat($"已连接服务器「{ServerName}」（角色权限：{LocalRole}，已放行客户端纯 UI/汉化 Mod：{AllowedClientOptionalMods} 个）");
+                string roleName = FormatRoleName(LocalRole);
+                RimSphereLog.Info("CLIENT", $"握手成功：{ServerName}（角色={LocalRole}，放行纯客户端Mod={AllowedClientOptionalMods}，待创世={ServerWorldNeedsSetup}）");
+                string devNote = ServerBlockDevMode && LocalRole >= PlayerRole.Admin
+                    ? "，已禁止普通玩家使用开发者模式（你当前为管理员）"
+                    : ServerBlockDevMode ? "，已禁止使用开发者模式" : "";
+                AddSystemChat($"已连接服务器「{ServerName}」（身份：{roleName}{devNote}，已放行纯 UI/汉化 Mod：{AllowedClientOptionalMods} 个）");
 
                 if (Current.ProgramState == ProgramState.Playing)
                 {
@@ -445,12 +510,13 @@ public static class RimSphereRuntime
                 PendingWorldCreationFlow = false;
                 IsConnecting = false;
                 Welcomed = false;
-                LastStatusMessage = $"连接被拒绝：{reject.Detail}";
-                RimSphereLog.Warn("CLIENT", $"连接被拒绝 [{reject.Reason}]：{reject.Detail}");
+                string friendlyReject = FormatRejectDetail(reject);
+                LastStatusMessage = $"连接被拒绝：{friendlyReject}";
+                RimSphereLog.Warn("CLIENT", $"连接被拒绝 [{reject.Reason}]：{friendlyReject}");
                 if (reject.Reason == RejectReason.ModMismatch && (reject.ServerRequiredMods.Count > 0 || reject.BlockedModIds.Count > 0))
                 {
                     ServerRequiredMods = reject.ServerRequiredMods;
-                    Find.WindowStack.Add(new UI.Dialog_ModMismatch(reject.Detail, reject.ServerRequiredMods, reject.BlockedModIds));
+                    Find.WindowStack.Add(new UI.Dialog_ModMismatch(friendlyReject, reject.ServerRequiredMods, reject.BlockedModIds));
                 }
                 else
                 {
@@ -486,6 +552,28 @@ public static class RimSphereRuntime
                     string devMsg = ServerBlockDevMode ? "服务器已禁止普通玩家使用开发者模式。" : "服务器已允许玩家使用开发者模式。";
                     AddSystemChat($"[POLICY] {devMsg}");
                     Messages.Message(devMsg, MessageTypeDefOf.NeutralEvent, false);
+                    break;
+                }
+                if (string.Equals(notice.Code, "WORLD_LOCKED", StringComparison.OrdinalIgnoreCase))
+                {
+                    try
+                    {
+                        var locked = JsonSerializer.Deserialize<WorldParamsDto>(notice.Message);
+                        if (locked != null)
+                        {
+                            ServerWorldParams = locked;
+                            ServerWorldNeedsSetup = false;
+                            AddSystemChat("服务器世界参数已由首位玩家初始化并锁定。");
+                        }
+                    }
+                    catch { }
+                    break;
+                }
+                if (string.Equals(notice.Code, "WORLD_RESET", StringComparison.OrdinalIgnoreCase))
+                {
+                    ServerWorldNeedsSetup = true;
+                    AddSystemChat($"[系统] {notice.Message}");
+                    Messages.Message(notice.Message, MessageTypeDefOf.ThreatBig, false);
                     break;
                 }
                 AddSystemChat($"[{notice.Code}] {notice.Message}");
@@ -773,6 +861,17 @@ public static class RimSphereRuntime
         _registeredName = UI.ColonyName.Read(home, map);
         _registeredTileId = home.Tile.tileId;
         _registeredLayerId = home.Tile.Layer?.LayerID ?? 0;
+        WorldParamsDto? worldSetup = null;
+        if (ServerWorldNeedsSetup)
+        {
+            worldSetup = World.SharedWorldSync.Capture(world.info);
+            worldSetup.StorytellerDefName = Current.Game?.storyteller?.def?.defName ?? string.Empty;
+            worldSetup.DifficultyDefName = Current.Game?.storyteller?.difficultyDef?.defName ?? string.Empty;
+            worldSetup.DefaultMapSize = map?.Size.x ?? Find.GameInitData?.mapSize ?? 250;
+            ServerWorldParams = worldSetup;
+            ServerWorldNeedsSetup = false;
+            RimSphereLog.Info("CLIENT", $"已上传首位玩家世界参数：种子={worldSetup.SeedString}，叙事者={worldSetup.StorytellerDefName}，地图={worldSetup.DefaultMapSize}");
+        }
         Transport.Send(new SettlementRegisterPacket
         {
             SettlementKey = key,
@@ -780,7 +879,8 @@ public static class RimSphereRuntime
             TileId = _registeredTileId,
             LayerId = _registeredLayerId,
             CoopOpen = comp?.CoopOpen ?? RimSphereMod.Settings.AllowCoopJoinDefault,
-            MapChanged = mapChanged
+            MapChanged = mapChanged,
+            WorldSetup = worldSetup
         });
 
         SendColonyHeartbeatIfReady();
@@ -827,8 +927,16 @@ public static class RimSphereRuntime
         Find.WindowStack?.TryRemove(typeof(UI.Dialog_JoinRimSphere), doCloseSound: false);
         if (Find.WindowStack != null && !Find.WindowStack.IsOpen<Page_SelectScenario>())
             Find.WindowStack.Add(new Page_SelectScenario());
-        RimSphereLog.Info("CLIENT", "进入联机创世流程：选择开局剧本后将自动跳过叙事者与世界参数设置，直达星球着陆点选择。");
-        Messages.Message("已连接星环服务器：只需选择开局剧本，星球与叙事者将自动按服务器配置生成，直达选择着陆点。", MessageTypeDefOf.PositiveEvent, false);
+        if (ServerWorldNeedsSetup)
+        {
+            RimSphereLog.Info("CLIENT", "服务器尚未初始化世界，进入首位玩家创世流程：可自由设置剧本、叙事者、星球与地图大小。");
+            Messages.Message("你是首个进入本服的玩家：请设置剧本、叙事者、星球与地图大小，开局后将作为全服统一世界。", MessageTypeDefOf.PositiveEvent, false);
+        }
+        else
+        {
+            RimSphereLog.Info("CLIENT", "进入联机创世流程：选择开局剧本后将自动跳过叙事者与世界参数设置，直达星球着陆点选择。");
+            Messages.Message("已连接星环服务器：只需选择开局剧本，星球与叙事者将自动按服务器配置生成，直达选择着陆点。", MessageTypeDefOf.PositiveEvent, false);
+        }
     }
 
     private static string? FindLocalServerDll()
@@ -858,7 +966,12 @@ public static class RimSphereRuntime
         bool ExemptAdminsFromBlockedMods = true,
         List<string>? BlockedModIds = null,
         List<string>? ClientOptionalAllowlist = null,
-        Dictionary<string, List<string>>? ScopedBlockedMods = null);
+        Dictionary<string, List<string>>? ScopedBlockedMods = null,
+        bool AdvertiseToPublicDirectory = false,
+        string PublicAddress = "",
+        string PublicDirectoryUrl = "",
+        bool EnablePublicDirectoryHost = false,
+        int PublicDirectoryPort = ProtocolConstants.DefaultDirectoryPort);
 
     private static Dictionary<string, List<string>> ReadScopedBlockedMods(JsonObject? obj)
     {
@@ -910,7 +1023,7 @@ public static class RimSphereRuntime
             root["Port"]?.GetValue<int>() ?? ProtocolConstants.DefaultPort,
             root["EnableLanDiscovery"]?.GetValue<bool>() ?? true,
             null,
-            root["BlockDevMode"]?.GetValue<bool>() ?? false,
+            root["BlockDevMode"]?.GetValue<bool>() ?? true,
             Math.Clamp(root["MaxPlayers"]?.GetValue<int>() ?? 32, 1, 256),
             root["Password"]?.GetValue<string>() ?? "",
             ChangePassword: false,
@@ -918,7 +1031,12 @@ public static class RimSphereRuntime
             modPolicy?["ExemptAdminsFromBlockedMods"]?.GetValue<bool>() ?? true,
             ReadStringList(modPolicy, "BlockedModIds"),
             allowList,
-            ReadScopedBlockedMods(modPolicy));
+            ReadScopedBlockedMods(modPolicy),
+            root["AdvertiseToPublicDirectory"]?.GetValue<bool>() ?? false,
+            root["PublicAddress"]?.GetValue<string>() ?? "",
+            root["PublicDirectoryUrl"]?.GetValue<string>() ?? "",
+            root["EnablePublicDirectoryHost"]?.GetValue<bool>() ?? false,
+            root["PublicDirectoryPort"]?.GetValue<int>() is >= 1 and <= 65535 and int dp ? dp : ProtocolConstants.DefaultDirectoryPort);
     }
 
     public static bool TryLaunchLocalDedicatedServer(out string status, bool autoConnectHost = true, bool startNewWorldAfterConnect = false)
@@ -962,6 +1080,11 @@ public static class RimSphereRuntime
                 root["MaxPlayers"] = Math.Clamp(options.MaxPlayers, 1, 256);
                 if (options.ChangePassword) root["Password"] = options.Password ?? "";
                 root["EnableLanDiscovery"] = options.Lan;
+                root["AdvertiseToPublicDirectory"] = options.AdvertiseToPublicDirectory;
+                root["PublicAddress"] = options.PublicAddress ?? "";
+                root["PublicDirectoryUrl"] = options.PublicDirectoryUrl ?? "";
+                root["EnablePublicDirectoryHost"] = options.EnablePublicDirectoryHost;
+                root["PublicDirectoryPort"] = options.PublicDirectoryPort is >= 1 and <= 65535 ? options.PublicDirectoryPort : ProtocolConstants.DefaultDirectoryPort;
                 root["BlockDevMode"] = options.BlockDevMode;
                 root["EnforceModPolicy"] = options.EnforceModPolicy;
                 var policyObj = root["ModPolicy"] as JsonObject ?? new JsonObject(new JsonNodeOptions { PropertyNameCaseInsensitive = true });

@@ -60,6 +60,7 @@ public sealed partial class RimSphereSettings : ModSettings
         Scribe_Values.Look(ref SearchSteamRooms, "searchSteamRooms", true);
         Scribe_Values.Look(ref SearchPublicDirectory, "searchPublicDirectory", true);
         Scribe_Values.Look(ref PublicDirectoryUrl, "publicDirectoryUrl", RimSphere.Protocol.ProtocolConstants.DefaultPublicDirectoryUrl);
+        PublicDirectoryUrl ??= string.Empty;
         Scribe_Values.Look(ref ShowPlayerSelections, "showPlayerSelections", true);
         Scribe_Values.Look(ref ShareWorldPointers, "shareWorldPointers", true);
         Scribe_Values.Look(ref ShowChatPopups, "showChatPopups", true);
@@ -165,7 +166,7 @@ public sealed class RimSphereMod : Mod
         LongEventHandler.ExecuteWhenFinished(Client.Compat.ModContentIndex.Begin);
         LongEventHandler.ExecuteWhenFinished(() => Settings.SyncSteamDefaults(writeIfChanged: true));
         AppDomain.CurrentDomain.ProcessExit += (_, _) => RimSphereRuntime.StopLocalDedicatedServer();
-        RimSphereLog.Info("CLIENT", $"星环共境 v6.29 loaded (RimWorld {VersionControl.CurrentVersionStringWithRev}, Protocol v{RimSphere.Protocol.ProtocolConstants.ProtocolVersion})");
+        RimSphereLog.Info("CLIENT", $"星环共境 v6.30 loaded (RimWorld {VersionControl.CurrentVersionStringWithRev}, Protocol v{RimSphere.Protocol.ProtocolConstants.ProtocolVersion})");
     }
 
     private static void DiscoverExternalCompatModules()

@@ -91,6 +91,7 @@ public sealed class RimSphereServerHost : IAsyncDisposable
     private LanDiscoveryResponder? _lanResponder;
     private ReplicaDatagramServer? _motion;
     private PublicDirectoryServer? _directoryServer;
+    private WebAdminServer? _webAdminServer;
     private Task? _directoryHeartbeatTask;
     private readonly string _directoryToken = Convert.ToHexString(System.Security.Cryptography.RandomNumberGenerator.GetBytes(16));
     private readonly SemaphoreSlim _directorySignal = new(0, 1);
@@ -98,6 +99,14 @@ public sealed class RimSphereServerHost : IAsyncDisposable
     private int _lastAdvertisedPort;
     private string _lastAdvertisedUrl = string.Empty;
     private bool _lastDirectoryWarned;
+    private readonly DateTimeOffset _startedAtUtc = DateTimeOffset.UtcNow;
+    private long _historicalWireSent;
+    private long _historicalWireRecv;
+    private readonly object _chatLock = new();
+    private readonly List<ServerChatRecord> _chatRing = new();
+    private long _chatSeq;
+    private readonly object _logLock = new();
+    private readonly List<string> _logRing = new();
 
     public ServerConfig Config { get; }
     public ServerDatabase Database { get; }
@@ -105,6 +114,7 @@ public sealed class RimSphereServerHost : IAsyncDisposable
     public AdminCommandProcessor Admin { get; }
     public int BoundPort { get; private set; }
     public int BoundDirectoryPort => _directoryServer?.BoundPort ?? 0;
+    public int BoundWebPanelPort => _webAdminServer?.BoundPort ?? 0;
     public bool IsAdvertisingPublic => Config.AdvertiseToPublicDirectory &&
         PublicDirectoryClient.TryNormalizePublicEndpoint(Config.PublicAddress, BoundPort > 0 ? BoundPort : Config.Port, out _, out _);
 
@@ -112,7 +122,17 @@ public sealed class RimSphereServerHost : IAsyncDisposable
     {
         Config = config;
         _sessionOnlySettlements = sessionOnlySettlements;
-        _log = log ?? Console.WriteLine;
+        Action<string> sink = log ?? Console.WriteLine;
+        _log = msg =>
+        {
+            string line = $"[{DateTime.Now:HH:mm:ss}] {msg}";
+            lock (_logLock)
+            {
+                _logRing.Add(line);
+                if (_logRing.Count > 300) _logRing.RemoveAt(0);
+            }
+            sink(msg);
+        };
         Database = new ServerDatabase(config.DatabasePath);
         Admin = new AdminCommandProcessor(this);
 
@@ -156,6 +176,7 @@ public sealed class RimSphereServerHost : IAsyncDisposable
             catch (Exception ex) { _log($"[RimSphere.Server] 移动快传不可用，沿用原连接 ({ex.GetType().Name})。"); }
         }
         EnsureDirectoryServerState();
+        EnsureWebPanelState();
         _directoryHeartbeatTask = Task.Run(() => RunDirectoryHeartbeatLoopAsync(_cts.Token));
         _acceptTask = Task.Run(() => AcceptLoopAsync(_cts.Token));
         _log($"[RimSphere.Server] Listening on {Config.BindAddress}:{BoundPort} (MaxPlayers={Config.MaxPlayers}, RequiredMods={Config.RequiredMods.Count})");
@@ -198,6 +219,176 @@ public sealed class RimSphereServerHost : IAsyncDisposable
         {
             _log($"[RimSphere.Directory] Failed to start HTTP directory on port {wantPort}: {ex.Message}");
         }
+    }
+
+    private void EnsureWebPanelState()
+    {
+        if (!Config.EnableWebPanel)
+        {
+            if (_webAdminServer != null)
+            {
+                var old = _webAdminServer;
+                _webAdminServer = null;
+                _ = Task.Run(async () => { try { await old.DisposeAsync().ConfigureAwait(false); } catch { } });
+            }
+            return;
+        }
+
+        if (string.IsNullOrWhiteSpace(Config.WebPanelUsername))
+            Config.WebPanelUsername = "admin";
+        if (string.IsNullOrWhiteSpace(Config.WebPanelPassword))
+        {
+            const string alphabet = "ABCDEFGHJKLMNPQRSTUVWXYZabcdefghijkmnopqrstuvwxyz23456789";
+            Span<byte> raw = stackalloc byte[12];
+            System.Security.Cryptography.RandomNumberGenerator.Fill(raw);
+            var chars = new char[12];
+            for (int i = 0; i < chars.Length; i++) chars[i] = alphabet[raw[i] % alphabet.Length];
+            Config.WebPanelPassword = new string(chars);
+            Config.SaveIfBound();
+            _log($"[RimSphere.WebPanel] 已自动生成管理面板初始密码：{Config.WebPanelPassword}（用户名：{Config.WebPanelUsername}），请妥善保存或前往 server.json 修改。");
+        }
+
+        int wantPort = Config.WebPanelPort is >= 0 and <= 65535 ? Config.WebPanelPort : ProtocolConstants.DefaultWebPanelPort;
+        if (wantPort != 0 && (wantPort == BoundPort || (BoundDirectoryPort > 0 && wantPort == BoundDirectoryPort)))
+        {
+            _log($"[RimSphere.WebPanel] Web 管理面板端口 {wantPort} 与游戏/目录端口冲突，已跳过启动。");
+            return;
+        }
+        if (_webAdminServer != null && _webAdminServer.BoundPort == wantPort)
+            return;
+        if (_webAdminServer != null)
+        {
+            var old = _webAdminServer;
+            _webAdminServer = null;
+            _ = Task.Run(async () => { try { await old.DisposeAsync().ConfigureAwait(false); } catch { } });
+        }
+        try
+        {
+            var web = new WebAdminServer(this, Config.WebPanelBindAddress, wantPort, _log);
+            web.Start();
+            _webAdminServer = web;
+        }
+        catch (Exception ex)
+        {
+            _log($"[RimSphere.WebPanel] 启动管理面板失败（端口 {wantPort}）：{ex.Message}");
+        }
+    }
+
+    public List<ServerChatRecord> GetRecentChat(long afterSeq = 0)
+    {
+        lock (_chatLock)
+            return afterSeq <= 0 ? _chatRing.ToList() : _chatRing.Where(c => c.Seq > afterSeq).ToList();
+    }
+
+    public List<string> GetRecentLogs(int maxLines = 200)
+    {
+        lock (_logLock)
+            return _logRing.Count <= maxLines ? _logRing.ToList() : _logRing.Skip(_logRing.Count - maxLines).ToList();
+    }
+
+    private void RecordChat(string channel, string senderId, string senderName, string targetName, string text, long unixTime)
+    {
+        lock (_chatLock)
+        {
+            _chatSeq++;
+            _chatRing.Add(new ServerChatRecord
+            {
+                Seq = _chatSeq,
+                UnixTime = unixTime,
+                Channel = channel,
+                SenderId = senderId,
+                SenderName = senderName,
+                TargetName = targetName,
+                Text = text
+            });
+            if (_chatRing.Count > 200) _chatRing.RemoveAt(0);
+        }
+    }
+
+    public bool SendServerChat(string text, string senderName = "服务器", bool asAnnouncement = false)
+    {
+        string clean = (text ?? string.Empty).Trim();
+        if (clean.Length == 0) return false;
+        if (clean.Length > 500) clean = clean[..500];
+        long now = DateTimeOffset.UtcNow.ToUnixTimeSeconds();
+        if (asAnnouncement)
+            BroadcastSystemNotice("ANNOUNCE", clean, isWarning: false);
+        var msg = new ChatBroadcastPacket
+        {
+            ChatChannel = asAnnouncement ? ChatChannel.System : ChatChannel.Global,
+            SenderId = "SERVER",
+            SenderName = string.IsNullOrWhiteSpace(senderName) ? "服务器" : senderName.Trim(),
+            TargetPlayerId = string.Empty,
+            Text = clean,
+            UnixTime = now
+        };
+        EncodedFrame frame = FrameCodec.Encode(msg);
+        foreach (var peer in _sessionsByPlayerId.Values)
+            peer.Connection.TryEnqueueEncoded(frame);
+        RecordChat(asAnnouncement ? "公告" : "全服", "SERVER", msg.SenderName, "", clean, now);
+        return true;
+    }
+
+    public ServerMetricsSnapshot GetMetricsSnapshot()
+    {
+        var settlements = Database.GetAllSettlements();
+        var proc = System.Diagnostics.Process.GetCurrentProcess();
+        long liveSent = 0, liveRecv = 0;
+        double sentBps = 0, recvBps = 0;
+        var playerDtos = new List<ServerPlayerTelemetryDto>();
+        foreach (var s in _sessionsByPlayerId.Values.OrderBy(x => x.DisplayName, StringComparer.OrdinalIgnoreCase))
+        {
+            var snap = s.Connection.Telemetry.GetSnapshot();
+            liveSent += snap.TotalWireSent;
+            liveRecv += snap.TotalWireReceived;
+            sentBps += snap.SentBytesPerSec;
+            recvBps += snap.RecvBytesPerSec;
+            playerDtos.Add(new ServerPlayerTelemetryDto
+            {
+                PlayerId = s.PlayerId,
+                DisplayName = s.DisplayName,
+                Role = s.Role.ToString(),
+                Mode = s.Mode.ToString(),
+                PingMs = s.PingMs,
+                ActiveColonyKey = s.ActiveSettlementKey,
+                SentBytesPerSec = snap.SentBytesPerSec,
+                RecvBytesPerSec = snap.RecvBytesPerSec,
+                TotalWireSent = snap.TotalWireSent,
+                TotalWireReceived = snap.TotalWireReceived,
+                ModCount = s.ActiveMods.Count,
+                RemoteEndpoint = s.Connection.RemoteEndpoint
+            });
+        }
+        int viewers = 0;
+        foreach (var stl in settlements)
+            viewers += ReplicaRouter.GetViewers(stl.SettlementKey).Count;
+        return new ServerMetricsSnapshot
+        {
+            ServerName = Config.ServerName,
+            ServerDescription = Config.ServerDescription,
+            GamePort = BoundPort,
+            DirectoryPort = BoundDirectoryPort,
+            WebPanelPort = BoundWebPanelPort,
+            AdvertisingPublic = IsAdvertisingPublic,
+            PublicAddress = Config.PublicAddress,
+            UptimeSeconds = Math.Max(0, (long)(DateTimeOffset.UtcNow - _startedAtUtc).TotalSeconds),
+            MemoryMb = Math.Round(proc.WorkingSet64 / (1024.0 * 1024.0), 1),
+            ThreadCount = proc.Threads.Count,
+            OnlinePlayers = playerDtos.Count,
+            MaxPlayers = Config.MaxPlayers,
+            SettlementCount = settlements.Count,
+            ActiveReplicaViewers = viewers,
+            TotalSentBytesPerSec = sentBps,
+            TotalRecvBytesPerSec = recvBps,
+            TotalWireSent = Interlocked.Read(ref _historicalWireSent) + liveSent,
+            TotalWireReceived = Interlocked.Read(ref _historicalWireRecv) + liveRecv,
+            WorldInitialized = IsWorldInitialized,
+            WorldSummary = FormatWorldSummary(),
+            RequiredModsCount = Config.RequiredMods?.Count ?? 0,
+            BlockedModsCount = Config.ModPolicy.BlockedModIds.Count + Config.ModPolicy.ScopedBlockedMods.Count,
+            Players = playerDtos,
+            Settlements = settlements
+        };
     }
 
     private void TriggerDirectoryRefresh()
@@ -362,6 +553,202 @@ public sealed class RimSphereServerHost : IAsyncDisposable
         foreach (var session in _sessionsByPlayerId.Values)
             session.Connection.TryEnqueueEncoded(frame);
     }
+
+    public bool IsWorldInitialized => Config.WorldInitialized || Database.GetAllSettlements().Count > 0;
+
+    public string FormatWorldSummary()
+    {
+        if (!IsWorldInitialized)
+            return "未初始化（等待首位玩家创世）";
+        var wp = Config.WorldParams ?? new WorldParamsDto();
+        var parts = new List<string>
+        {
+            $"种子 {(string.IsNullOrWhiteSpace(wp.SeedString) ? "rimsphere" : wp.SeedString)}",
+            $"覆盖 {wp.PlanetCoverage:P0}"
+        };
+        if (!string.IsNullOrWhiteSpace(wp.StorytellerDefName))
+            parts.Add($"叙事者 {wp.StorytellerDefName}");
+        if (!string.IsNullOrWhiteSpace(wp.DifficultyDefName))
+            parts.Add($"难度 {wp.DifficultyDefName}");
+        if (wp.DefaultMapSize > 0)
+            parts.Add($"地图 {wp.DefaultMapSize}x{wp.DefaultMapSize}");
+        return string.Join(" · ", parts);
+    }
+
+    public List<ModDescriptor> GetOnlinePlayerModsSnapshot()
+    {
+        var map = new Dictionary<string, ModDescriptor>(StringComparer.OrdinalIgnoreCase);
+        void Merge(ModDescriptor? m)
+        {
+            if (m == null || string.IsNullOrWhiteSpace(m.PackageId)) return;
+            string key = m.NormalizedId;
+            if (!map.TryGetValue(key, out var existing))
+            {
+                map[key] = new ModDescriptor
+                {
+                    PackageId = m.PackageId,
+                    Name = m.Name,
+                    Version = m.Version,
+                    WorkshopId = m.WorkshopId,
+                    Category = m.Category,
+                    LoadOrderIndex = m.LoadOrderIndex
+                };
+            }
+            else
+            {
+                if (string.IsNullOrWhiteSpace(existing.Name) && !string.IsNullOrWhiteSpace(m.Name))
+                    existing.Name = m.Name;
+                if (existing.WorkshopId == 0 && m.WorkshopId > 0)
+                    existing.WorkshopId = m.WorkshopId;
+                if (existing.Category == ModCategory.ClientOptional && m.Category != ModCategory.ClientOptional)
+                    existing.Category = m.Category;
+            }
+        }
+        foreach (var req in Config.RequiredMods ?? []) Merge(req);
+        foreach (var session in _sessionsByPlayerId.Values)
+            foreach (var mod in session.ActiveMods)
+                Merge(mod);
+        return map.Values
+            .OrderBy(m => m.LoadOrderIndex)
+            .ThenBy(m => string.IsNullOrWhiteSpace(m.Name) ? m.PackageId : m.Name, StringComparer.OrdinalIgnoreCase)
+            .ToList();
+    }
+
+    public List<ModDescriptor> GetPlayerCoreMods(string? playerId = null)
+    {
+        IEnumerable<ModDescriptor> source;
+        if (!string.IsNullOrWhiteSpace(playerId) && _sessionsByPlayerId.TryGetValue(playerId, out var target))
+            source = target.ActiveMods;
+        else
+            source = GetOnlinePlayerModsSnapshot();
+        return source
+            .Where(m => m != null && !string.IsNullOrWhiteSpace(m.PackageId) &&
+                        !ModPolicyEvaluator.IsClientOptional(m, Config.ModPolicy) &&
+                        !Config.ModPolicy.IsBlocked(m.PackageId))
+            .DistinctBy(m => m.NormalizedId)
+            .OrderBy(m => m.LoadOrderIndex)
+            .ToList();
+    }
+
+    public (bool Ok, string Message) SetPlayerAdminRole(string playerId, bool isAdmin, string actorId)
+    {
+        string id = (playerId ?? string.Empty).Trim();
+        if (id.Length == 0) return (false, "玩家 ID 不能为空。");
+        if (isAdmin)
+        {
+            Config.AdminPlayerIds.Add(id);
+        }
+        else
+        {
+            var toRemove = Config.AdminPlayerIds
+                .Where(entry => string.Equals(entry, id, StringComparison.OrdinalIgnoreCase) ||
+                                PlayerIdentityRules.MatchesAdminEntry(new HashSet<string>(StringComparer.OrdinalIgnoreCase) { entry }, id))
+                .ToList();
+            foreach (var r in toRemove) Config.AdminPlayerIds.Remove(r);
+        }
+
+        var nextRole = isAdmin ? PlayerRole.SuperAdmin : PlayerRole.Player;
+        Database.SetRole(id, nextRole);
+        if (_sessionsByPlayerId.TryGetValue(id, out var live))
+        {
+            live.Role = nextRole;
+            live.Connection.TryEnqueue(new ServerNoticePacket
+            {
+                Code = "ROLE_CHANGED",
+                Message = isAdmin ? "你已被设为服务器管理员，请重新连接以刷新管理权限。" : "你的服务器管理员权限已被撤销。",
+                IsWarning = !isAdmin
+            });
+            BroadcastPlayerList();
+        }
+        bool saved = Config.SaveIfBound();
+        Database.WriteAudit("INFO", "ADMIN_ROLE", actorId, $"{(isAdmin ? "grant" : "revoke")} admin for {id} (saved={saved}).");
+        return (true, isAdmin
+            ? $"已将 {id} 设为管理员{(saved ? "（已保存）" : "")}。"
+            : $"已撤销 {id} 的管理员权限{(saved ? "（已保存）" : "")}。");
+    }
+
+    public (bool Ok, string Message) ResetWorldAndSaveData(string actorId)
+    {
+        int cleared;
+        lock (_streamChanges)
+        {
+            foreach (var session in _sessionsByPlayerId.Values)
+            {
+                if (session.WorldPointerVisible) BroadcastWorldPointer(session, new WorldPointerPacket());
+                session.PendingCoopKey = string.Empty;
+                session.ApprovedCoopKey = string.Empty;
+                session.SilentInspectKeys.Clear();
+                session.LeaveCoop();
+                session.Hosting = null;
+                session.ActiveSettlementKey = string.Empty;
+            }
+            foreach (string key in _settlementOwners.Keys.ToList())
+            {
+                foreach (string viewer in ReplicaRouter.GetViewers(key).ToList())
+                    StopViewing(key, viewer);
+            }
+            _settlementOwners.Clear();
+            _activeBattles.Clear();
+
+            cleared = Database.ResetAllWorldData(actorId);
+            Config.WorldInitialized = false;
+            Config.WorldParams = new WorldParamsDto();
+            Config.SaveIfBound();
+
+            var emptySettlements = FrameCodec.Encode(new SettlementListPacket());
+            var emptyDip = FrameCodec.Encode(new DiplomacyStatePacket());
+            var emptyEx = FrameCodec.Encode(new ExchangeListPacket());
+            var notice = FrameCodec.Encode(new ServerNoticePacket
+            {
+                Code = "WORLD_RESET",
+                Message = "管理员已清空服务器世界与殖民地存档，请返回主菜单重新创世。",
+                IsWarning = true
+            });
+            foreach (var session in _sessionsByPlayerId.Values)
+            {
+                session.Connection.TryEnqueueEncoded(emptySettlements);
+                session.Connection.TryEnqueueEncoded(emptyDip);
+                session.Connection.TryEnqueueEncoded(emptyEx);
+                session.Connection.TryEnqueueEncoded(notice);
+            }
+        }
+        BroadcastPlayerList();
+        return (true, $"已清空服务器世界与存档（清理 {cleared} 个殖民地），下次首位玩家进入时将重新设置叙事者与星球。");
+    }
+
+    private static WorldParamsDto SanitizeWorldSetup(WorldParamsDto src)
+    {
+        return new WorldParamsDto
+        {
+            WorldName = string.IsNullOrWhiteSpace(src.WorldName) ? "RimSphere" : src.WorldName.Trim()[..Math.Min(src.WorldName.Trim().Length, 64)],
+            SeedString = string.IsNullOrWhiteSpace(src.SeedString) ? "rimsphere" : src.SeedString.Trim()[..Math.Min(src.SeedString.Trim().Length, 64)],
+            PlanetCoverage = float.IsFinite(src.PlanetCoverage) ? Math.Clamp(src.PlanetCoverage, 0.05f, 1f) : 0.3f,
+            Rainfall = Math.Clamp(src.Rainfall, 0, 6),
+            Temperature = Math.Clamp(src.Temperature, 0, 6),
+            Population = Math.Clamp(src.Population, 0, 6),
+            LandmarkDensity = Math.Clamp(src.LandmarkDensity, 0, 6),
+            Pollution = float.IsFinite(src.Pollution) ? Math.Clamp(src.Pollution, 0f, 1f) : 0f,
+            FactionDefs = (src.FactionDefs ?? []).Where(s => !string.IsNullOrWhiteSpace(s)).Take(256).ToList(),
+            ActiveDlcIds = (src.ActiveDlcIds ?? []).Where(s => !string.IsNullOrWhiteSpace(s)).Take(64).ToList(),
+            StorytellerDefName = (src.StorytellerDefName ?? string.Empty).Trim(),
+            DifficultyDefName = (src.DifficultyDefName ?? string.Empty).Trim(),
+            DefaultMapSize = src.DefaultMapSize is >= 50 and <= 500 ? src.DefaultMapSize : 0
+        };
+    }
+
+    private static WorldParamsDto StripWorldExtras(WorldParamsDto src) => new()
+    {
+        WorldName = src.WorldName,
+        SeedString = src.SeedString,
+        PlanetCoverage = src.PlanetCoverage,
+        Rainfall = src.Rainfall,
+        Temperature = src.Temperature,
+        Population = src.Population,
+        LandmarkDensity = src.LandmarkDensity,
+        Pollution = src.Pollution,
+        FactionDefs = src.FactionDefs?.ToList() ?? new(),
+        ActiveDlcIds = src.ActiveDlcIds?.ToList() ?? new()
+    };
 
     public List<KnownPlayerRefDto> GetKnownPlayersSnapshot()
     {
@@ -626,7 +1013,7 @@ public sealed class RimSphereServerHost : IAsyncDisposable
                 {
                     if (packet is not HelloPacket hello)
                     {
-                        RejectAndClose(session, RejectReason.ProtocolMismatch, "Expected Hello packet first.");
+                        RejectAndClose(session, RejectReason.ProtocolMismatch, "握手协议异常：首个数据包必须为 Hello。");
                         break;
                     }
 
@@ -665,6 +1052,9 @@ public sealed class RimSphereServerHost : IAsyncDisposable
                 BroadcastPlayerList();
                 _log($"[RimSphere.Server] Player '{session.DisplayName}' ({session.PlayerId}) disconnected.");
             }
+            var endStats = session.Connection.Telemetry.GetSnapshot();
+            Interlocked.Add(ref _historicalWireSent, endStats.TotalWireSent);
+            Interlocked.Add(ref _historicalWireRecv, endStats.TotalWireReceived);
             await session.Connection.DisposeAsync().ConfigureAwait(false);
         }
     }
@@ -682,14 +1072,14 @@ public sealed class RimSphereServerHost : IAsyncDisposable
             !hello.GameVersion.StartsWith(Config.RequiredGameVersionPrefix, StringComparison.OrdinalIgnoreCase))
         {
             RejectAndClose(session, RejectReason.GameVersionMismatch,
-                $"RimWorld version mismatch: server requires {Config.RequiredGameVersionPrefix}.x, got '{hello.GameVersion}'.");
+                $"RimWorld 游戏版本不匹配：服务器要求 {Config.RequiredGameVersionPrefix}.x，当前客户端为 {hello.GameVersion}。");
             return false;
         }
 
         if (!string.IsNullOrEmpty(Config.Password) &&
             !string.Equals(Config.Password, hello.Password, StringComparison.Ordinal))
         {
-            RejectAndClose(session, RejectReason.WrongPassword, "Incorrect server password.");
+            RejectAndClose(session, RejectReason.WrongPassword, "房间密码错误，请检查密码后重试。");
             return false;
         }
 
@@ -709,7 +1099,7 @@ public sealed class RimSphereServerHost : IAsyncDisposable
 
         if (_sessionsByPlayerId.Count >= Config.MaxPlayers)
         {
-            RejectAndClose(session, RejectReason.ServerFull, $"Server is full ({Config.MaxPlayers} players).");
+            RejectAndClose(session, RejectReason.ServerFull, $"服务器人数已满（上限 {Config.MaxPlayers} 人），请稍后再试。");
             return false;
         }
 
@@ -758,6 +1148,14 @@ public sealed class RimSphereServerHost : IAsyncDisposable
                 effectiveRole = deskRole;
             }
         }
+        else if (auth.Role >= PlayerRole.SuperAdmin &&
+                 Config.AdminPlayerIds.Count == 0 &&
+                 !string.IsNullOrWhiteSpace(auth.PlayerId))
+        {
+            // Keep server.json and ServerGui Admin list synchronized with auto-promoted first SuperAdmin.
+            Config.AdminPlayerIds.Add(auth.PlayerId);
+            Config.SaveIfBound();
+        }
 
         session.PlayerId = auth.PlayerId;
         session.DisplayName = hello.DisplayName.Trim();
@@ -792,6 +1190,8 @@ public sealed class RimSphereServerHost : IAsyncDisposable
         session.SupportsMotion = ticket.Length != 0;
         session.SupportsRoomInfo = hello.SupportsRoomInfo;
         session.SupportsWalkRoutes = hello.SupportsWalkRoutes;
+        bool worldNeedsSetup = hello.SupportsWorldSetup && !IsWorldInitialized && hello.RequestedMode == PlayMode.Independent;
+        WorldParamsDto welcomeWorld = hello.SupportsWorldSetup ? Config.WorldParams : StripWorldExtras(Config.WorldParams);
         session.Connection.TryEnqueue(new WelcomePacket
         {
             MotionTicket = ticket,
@@ -802,10 +1202,11 @@ public sealed class RimSphereServerHost : IAsyncDisposable
             SupportsWorldPointer = hello.SupportsRoomInfo,
             SupportsTravel = hello.SupportsRoomInfo,
             ServerBlockDevMode = Config.BlockDevMode,
+            WorldNeedsSetup = worldNeedsSetup,
             AssignedPlayerId = auth.PlayerId,
             IssuedAuthToken = auth.IssuedToken,
             Role = effectiveRole,
-            WorldParams = Config.WorldParams,
+            WorldParams = welcomeWorld,
             ServerRequiredMods = Config.RequiredMods,
             AllowedClientOptionalModCount = allowedClientOptional,
             ServerUnixTime = DateTimeOffset.UtcNow.ToUnixTimeSeconds()
@@ -1093,6 +1494,19 @@ public sealed class RimSphereServerHost : IAsyncDisposable
         lock (_streamChanges)
         {
             if (!_sessionsByPlayerId.TryGetValue(session.PlayerId, out var current) || current != session) return;
+            bool worldJustLocked = false;
+            WorldParamsDto? lockedWorld = null;
+            if (!IsWorldInitialized && reg.WorldSetup != null)
+            {
+                lockedWorld = SanitizeWorldSetup(reg.WorldSetup);
+                Config.WorldParams = lockedWorld;
+                Config.WorldInitialized = true;
+                Config.SaveIfBound();
+                worldJustLocked = true;
+                Database.WriteAudit("INFO", "WORLD_INIT", session.PlayerId,
+                    $"Initialized server world: seed='{lockedWorld.SeedString}', coverage={lockedWorld.PlanetCoverage:P0}, storyteller='{lockedWorld.StorytellerDefName}', difficulty='{lockedWorld.DifficultyDefName}', mapSize={lockedWorld.DefaultMapSize}.");
+                _log($"[RimSphere.Server] 世界参数已由首位玩家「{session.DisplayName}」初始化并锁定：{FormatWorldSummary()}");
+            }
             var row = Database.UpsertSettlement(session.PlayerId, session.DisplayName, reg, Config.NewColonyProtectionHours);
             // An existing key may belong to a different player. Upsert returns
             // the original row in that case rather than transferring ownership.
@@ -1150,6 +1564,17 @@ public sealed class RimSphereServerHost : IAsyncDisposable
                         StartViewing(row.SettlementKey, battle.AttackerPlayerId);
             }
             BroadcastSettlementList();
+            if (worldJustLocked && lockedWorld != null)
+            {
+                var lockedFrame = FrameCodec.Encode(new ServerNoticePacket
+                {
+                    Code = "WORLD_LOCKED",
+                    Message = System.Text.Json.JsonSerializer.Serialize(lockedWorld),
+                    IsWarning = false
+                });
+                foreach (var peer in _sessionsByPlayerId.Values)
+                    peer.Connection.TryEnqueueEncoded(lockedFrame);
+            }
         }
     }
 
@@ -2425,8 +2850,13 @@ public sealed class RimSphereServerHost : IAsyncDisposable
         {
             if (string.IsNullOrWhiteSpace(chat.TargetPlayerId)) return;
             session.Connection.TryEnqueue(msg);
+            string targetName = chat.TargetPlayerId;
             if (_sessionsByPlayerId.TryGetValue(chat.TargetPlayerId, out var target) && target != session)
+            {
+                targetName = target.DisplayName;
                 target.Connection.TryEnqueue(msg);
+            }
+            RecordChat("私聊", session.PlayerId, session.DisplayName, targetName, text, msg.UnixTime);
             return;
         }
 
@@ -2437,6 +2867,7 @@ public sealed class RimSphereServerHost : IAsyncDisposable
                 Database.GetRelationBetween(session.PlayerId, peer.PlayerId) != DiplomacyRelation.Ally) continue;
             peer.Connection.TryEnqueueEncoded(frame);
         }
+        RecordChat(chat.ChatChannel == ChatChannel.Alliance ? "同盟" : "全服", session.PlayerId, session.DisplayName, "", text, msg.UnixTime);
     }
 
     private void HandleTransferPrepare(ClientSession session, TransferPreparePacket prep)
@@ -2513,6 +2944,7 @@ public sealed class RimSphereServerHost : IAsyncDisposable
         {
             foreach (var battle in _activeBattles.Values) battle.GraceCts?.Cancel();
         }
+        if (_webAdminServer != null) await _webAdminServer.DisposeAsync().ConfigureAwait(false);
         if (_directoryServer != null) await _directoryServer.DisposeAsync().ConfigureAwait(false);
         if (_lanResponder != null) await _lanResponder.DisposeAsync().ConfigureAwait(false);
         if (_motion != null) await _motion.DisposeAsync().ConfigureAwait(false);

@@ -32,10 +32,10 @@ public sealed class Round45PublicDirectoryTests
         var hb = new PublicDirectoryHeartbeatRequest
         {
             ServerToken = "tok_server_alpha_12345",
-            PublicHost = "rim.148516.xyz",
+            PublicHost = "play.example.com",
             GamePort = 25680,
             ServerName = "星环公网测试服",
-            ServerDescription = "免SRV域名直连",
+            ServerDescription = "域名直连测试",
             OnlinePlayers = 3,
             MaxPlayers = 32,
             PasswordProtected = false,
@@ -48,7 +48,7 @@ public sealed class Round45PublicDirectoryTests
         var hijack = new PublicDirectoryHeartbeatRequest
         {
             ServerToken = "tok_attacker_99999",
-            PublicHost = "rim.148516.xyz",
+            PublicHost = "play.example.com",
             GamePort = 25680,
             ServerName = "Fake",
             ProtocolVersion = ProtocolConstants.ProtocolVersion
@@ -62,11 +62,11 @@ public sealed class Round45PublicDirectoryTests
         Assert.Single(rooms);
         Assert.Contains("1 个服务器", status);
         var room = rooms[0];
-        Assert.Equal("rim.148516.xyz", room.HostAddress);
+        Assert.Equal("play.example.com", room.HostAddress);
         Assert.Equal(25680, room.TcpPort);
-        Assert.Equal("rim.148516.xyz", PublicDirectoryClient.FormatDisplayHost(room.HostAddress, room.TcpPort, preferDomainOnly: true));
-        Assert.True(PublicDirectoryClient.TryResolveCachedPort("rim.148516.xyz", out string resolved));
-        Assert.Equal("rim.148516.xyz:25680", resolved);
+        Assert.Equal("play.example.com", PublicDirectoryClient.FormatDisplayHost(room.HostAddress, room.TcpPort, preferDomainOnly: true));
+        Assert.True(PublicDirectoryClient.TryResolveCachedPort("play.example.com", out string resolved));
+        Assert.Equal("play.example.com:25680", resolved);
 
         // Private / local IP rejected by real directory server
         var priv = new PublicDirectoryHeartbeatRequest
@@ -102,7 +102,7 @@ public sealed class Round45PublicDirectoryTests
             EnablePublicDirectoryHost = true,
             PublicDirectoryPort = 0,
             AdvertiseToPublicDirectory = true,
-            PublicAddress = "rim.148516.xyz",
+            PublicAddress = "play.example.com",
             PublicDirectoryUrl = "",
             ServerName = "自托管目录服",
             ServerDescription = "进程内自登记"
@@ -121,7 +121,7 @@ public sealed class Round45PublicDirectoryTests
         }
 
         Assert.Single(rooms);
-        Assert.Equal("rim.148516.xyz", rooms[0].HostAddress);
+        Assert.Equal("play.example.com", rooms[0].HostAddress);
         Assert.Equal(server.BoundPort, rooms[0].TcpPort);
         Assert.Equal("自托管目录服", rooms[0].ServerName);
     }
@@ -133,7 +133,7 @@ public sealed class Round45PublicDirectoryTests
         {
             ServerName = "DirTest",
             AdvertiseToPublicDirectory = true,
-            PublicAddress = "rim.148516.xyz",
+            PublicAddress = "play.example.com",
             PublicDirectoryUrl = "http://list.example.com:25672",
             EnablePublicDirectoryHost = true,
             PublicDirectoryPort = 25699
@@ -142,7 +142,7 @@ public sealed class Round45PublicDirectoryTests
         Assert.True(ServerConfigExport.TryDeserialize(json, out var parsed, out string err), err);
         Assert.NotNull(parsed);
         Assert.True(parsed!.AdvertiseToPublicDirectory);
-        Assert.Equal("rim.148516.xyz", parsed.PublicAddress);
+        Assert.Equal("play.example.com", parsed.PublicAddress);
         Assert.Equal("http://list.example.com:25672", parsed.PublicDirectoryUrl);
         Assert.True(parsed.EnablePublicDirectoryHost);
         Assert.Equal(25699, parsed.PublicDirectoryPort);

@@ -25,6 +25,14 @@ public static class PublicRoomListing
     private static string TrimEndHighSurrogate(this string s) =>
         s.Length > 0 && char.IsHighSurrogate(s[^1]) ? s[..^1] : s;
 
+    public static bool IsFakeIp(IPAddress ip)
+    {
+        if (ip.IsIPv4MappedToIPv6) ip = ip.MapToIPv4();
+        if (ip.AddressFamily != AddressFamily.InterNetwork) return false;
+        var b = ip.GetAddressBytes();
+        return b[0] == 198 && b[1] is 18 or 19;
+    }
+
     public static bool IsPublic(IPAddress ip)
     {
         if (ip.IsIPv4MappedToIPv6) ip = ip.MapToIPv4();

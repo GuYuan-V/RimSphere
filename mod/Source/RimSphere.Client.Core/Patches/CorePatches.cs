@@ -74,6 +74,7 @@ public static class Patch_SkipStorytellerAndWorldParamsOnMultiplayer
     {
         if (!RimSphereRuntime.IsConnected ||
             RimSphereRuntime.ActiveMode != PlayMode.Independent ||
+            RimSphereRuntime.ServerWorldNeedsSetup ||
             RimSphereRuntime.ServerWorldParams == null ||
             originPage == null ||
             Current.Game == null)
@@ -83,10 +84,17 @@ public static class Patch_SkipStorytellerAndWorldParamsOnMultiplayer
 
         try
         {
-            // Assign default storyteller & difficulty (players can change anytime in-game).
-            StorytellerDef stDef = StorytellerDefOf.Cassandra
+            // Use storyteller & difficulty locked by the first player (fallback to Cassandra / Rough).
+            WorldParamsDto wpLocked = RimSphereRuntime.ServerWorldParams;
+            StorytellerDef stDef = (!string.IsNullOrWhiteSpace(wpLocked.StorytellerDefName)
+                    ? DefDatabase<StorytellerDef>.GetNamedSilentFail(wpLocked.StorytellerDefName)
+                    : null)
+                ?? StorytellerDefOf.Cassandra
                 ?? DefDatabase<StorytellerDef>.AllDefs.Where(d => d.listVisible).OrderBy(d => d.listOrder).First();
-            DifficultyDef diffDef = DifficultyDefOf.Rough
+            DifficultyDef diffDef = (!string.IsNullOrWhiteSpace(wpLocked.DifficultyDefName)
+                    ? DefDatabase<DifficultyDef>.GetNamedSilentFail(wpLocked.DifficultyDefName)
+                    : null)
+                ?? DifficultyDefOf.Rough
                 ?? DefDatabase<DifficultyDef>.AllDefsListForReading.First();
             Current.Game.storyteller = new Storyteller(stDef, diffDef);
 
@@ -152,6 +160,8 @@ public static class Patch_SkipStorytellerAndWorldParamsOnMultiplayer
         LongEventHandler.QueueLongEvent(() =>
         {
             Find.GameInitData.ResetWorldRelatedMapInitData();
+            if (wp.DefaultMapSize is >= 50 and <= 500)
+                Find.GameInitData.mapSize = wp.DefaultMapSize;
             Current.Game.World = WorldGenerator.GenerateWorld(
                 coverage,
                 seed,
@@ -190,7 +200,7 @@ public static class Patch_LockWorldParamsPreOpen
         try
         {
             WorldParamsDto? wp = RimSphereRuntime.ServerWorldParams;
-            if (!RimSphereRuntime.IsConnected || wp == null) return;
+            if (!RimSphereRuntime.IsConnected || RimSphereRuntime.ServerWorldNeedsSetup || wp == null) return;
 
             SeedField?.SetValue(__instance, wp.SeedString);
             CoverageField?.SetValue(__instance, wp.PlanetCoverage);
@@ -217,8 +227,37 @@ public static class Patch_LockWorldParamsBanner
             if (!RimSphereRuntime.IsConnected || RimSphereRuntime.ServerWorldParams == null) return;
             Rect banner = new Rect(rect.x, rect.y + 42f, rect.width, 24f);
             GUI.color = new Color(0.55f, 0.9f, 1f);
-            Widgets.Label(banner, "RimSphere_WorldParamsLocked".Translate());
+            Widgets.Label(banner, RimSphereRuntime.ServerWorldNeedsSetup
+                ? "首个玩家创世模式：你设置的星球、叙事者与地图大小将作为本服统一世界。"
+                : "RimSphere_WorldParamsLocked".Translate().ToString());
             GUI.color = Color.white;
+        }
+        catch
+        {
+        }
+    }
+}
+
+[HarmonyPatch(typeof(Dialog_AdvancedGameConfig), nameof(Dialog_AdvancedGameConfig.DoWindowContents))]
+public static class Patch_EnforceServerMapSizeAfterAdvancedConfig
+{
+    public static void Postfix()
+    {
+        try
+        {
+            if (!RimSphereRuntime.IsConnected ||
+                RimSphereRuntime.ServerWorldNeedsSetup ||
+                RimSphereRuntime.LocalRole >= PlayerRole.Admin ||
+                RimSphereRuntime.ServerWorldParams is not { DefaultMapSize: >= 50 and <= 500 } wp ||
+                Find.GameInitData == null)
+            {
+                return;
+            }
+            if (Find.GameInitData.mapSize != wp.DefaultMapSize)
+            {
+                Find.GameInitData.mapSize = wp.DefaultMapSize;
+                Messages.Message($"地图大小已由服务器锁定为 {wp.DefaultMapSize}x{wp.DefaultMapSize}。", MessageTypeDefOf.NeutralEvent, false);
+            }
         }
         catch
         {

@@ -26,6 +26,7 @@ public sealed class HelloPacket : IPacket
     public bool SupportsMotionPreview { get; set; }
     public bool SupportsWalkRoutes { get; set; }
     public bool SupportsRoomInfo { get; set; }
+    public bool SupportsWorldSetup { get; set; }
 
     public void Write(BinaryPackWriter w)
     {
@@ -40,11 +41,11 @@ public sealed class HelloPacket : IPacket
         w.WriteVarInt64(SaveTicksGame);
         w.WriteBool(DevModeEnabled);
         w.WriteList(ActiveMods, (bw, m) => m.Write(bw, ProtocolVersion >= 5));
-        if (ProtocolVersion >= 6 && (SupportsMotionPreview || SupportsRoomInfo))
+        if (ProtocolVersion >= 6 && (SupportsMotionPreview || SupportsRoomInfo || SupportsWorldSetup))
         {
             // New peers can request route hints over TCP without also enabling UDP.
             int format = SupportsMotionPreview ? (SupportsWalkRoutes ? 2 : 1) : (SupportsWalkRoutes ? 3 : 0);
-            w.WriteByte((byte)(format | (SupportsRoomInfo ? 0x80 : 0)));
+            w.WriteByte((byte)(format | (SupportsRoomInfo ? 0x80 : 0) | (SupportsWorldSetup ? 0x40 : 0)));
         }
     }
 
@@ -71,7 +72,8 @@ public sealed class HelloPacket : IPacket
         {
             byte format = r.ReadByte();
             p.SupportsRoomInfo = (format & 0x80) != 0;
-            format &= 0x7f;
+            p.SupportsWorldSetup = (format & 0x40) != 0;
+            format &= 0x3f;
             p.SupportsMotionPreview = format is 1 or 2;
             p.SupportsWalkRoutes = format == 2 || (p.SupportsRoomInfo && format == 3);
         }
@@ -99,6 +101,7 @@ public sealed class WelcomePacket : IPacket
     public bool SupportsWorldPointer { get; set; }
     public bool SupportsTravel { get; set; }
     public bool ServerBlockDevMode { get; set; }
+    public bool WorldNeedsSetup { get; set; }
 
     public void Write(BinaryPackWriter w)
     {
@@ -110,7 +113,12 @@ public sealed class WelcomePacket : IPacket
         w.WriteList(ServerRequiredMods, static (bw, m) => m.Write(bw));
         w.WriteVarInt32(AllowedClientOptionalModCount);
         w.WriteVarInt64(ServerUnixTime);
-        bool includeInfo = ServerCapacity > 0 || ServerDescription.Length > 0 || RequiresPassword || SupportsWorldPointer || SupportsTravel || ServerBlockDevMode;
+        bool hasWorldExtras = !string.IsNullOrEmpty(WorldParams.StorytellerDefName) ||
+                              !string.IsNullOrEmpty(WorldParams.DifficultyDefName) ||
+                              WorldParams.DefaultMapSize > 0;
+        bool includeInfo = ServerCapacity > 0 || ServerDescription.Length > 0 || RequiresPassword ||
+                           SupportsWorldPointer || SupportsTravel || ServerBlockDevMode ||
+                           WorldNeedsSetup || hasWorldExtras;
         if (MotionTicket.Length > 0 || includeInfo) w.WriteBytes(MotionTicket);
         if (includeInfo)
         {
@@ -119,8 +127,21 @@ public sealed class WelcomePacket : IPacket
             w.WriteBool(RequiresPassword);
             // Keep the existing Hello byte (including motion negotiation) unchanged.
             // Older room-info clients ignore the optional capability byte here.
-            if (SupportsWorldPointer || SupportsTravel || ServerBlockDevMode)
-                w.WriteByte((byte)((SupportsWorldPointer ? 1 : 0) | (SupportsTravel ? 2 : 0) | (ServerBlockDevMode ? 4 : 0)));
+            byte flags = (byte)((SupportsWorldPointer ? 1 : 0) |
+                                (SupportsTravel ? 2 : 0) |
+                                (ServerBlockDevMode ? 4 : 0) |
+                                (WorldNeedsSetup ? 8 : 0) |
+                                (hasWorldExtras ? 16 : 0));
+            if (flags != 0)
+            {
+                w.WriteByte(flags);
+                if (hasWorldExtras)
+                {
+                    w.WriteString(WorldParams.StorytellerDefName ?? string.Empty);
+                    w.WriteString(WorldParams.DifficultyDefName ?? string.Empty);
+                    w.WriteVarInt32(WorldParams.DefaultMapSize);
+                }
+            }
         }
     }
 
@@ -140,7 +161,7 @@ public sealed class WelcomePacket : IPacket
         for (int i = 0; i < modCount; i++) p.ServerRequiredMods.Add(ModDescriptor.Read(ref r));
         p.AllowedClientOptionalModCount = r.ReadVarInt32();
         p.ServerUnixTime = r.ReadVarInt64();
-        if (r.Remaining is > 0 and <= 1024)
+        if (r.Remaining is > 0 and <= 4096)
         {
             p.MotionTicket = r.ReadBytes();
             if (p.MotionTicket.Length > 64) throw new InvalidDataException("Invalid motion ticket");
@@ -149,12 +170,19 @@ public sealed class WelcomePacket : IPacket
                 p.ServerDescription = r.ReadString();
                 p.ServerCapacity = r.ReadVarInt32();
                 p.RequiresPassword = r.ReadBool();
-                if (r.Remaining == 1)
+                if (r.Remaining >= 1)
                 {
                     byte flags = r.ReadByte();
                     p.SupportsWorldPointer = (flags & 1) != 0;
                     p.SupportsTravel = (flags & 2) != 0;
                     p.ServerBlockDevMode = (flags & 4) != 0;
+                    p.WorldNeedsSetup = (flags & 8) != 0;
+                    if ((flags & 16) != 0 && r.Remaining > 0)
+                    {
+                        p.WorldParams.StorytellerDefName = r.ReadString();
+                        p.WorldParams.DifficultyDefName = r.ReadString();
+                        p.WorldParams.DefaultMapSize = r.ReadVarInt32();
+                    }
                 }
             }
         }
@@ -283,6 +311,7 @@ public sealed class SettlementRegisterPacket : IPacket
     public int LayerId { get; set; }
     public bool CoopOpen { get; set; }
     public bool MapChanged { get; set; }
+    public WorldParamsDto? WorldSetup { get; set; }
 
     public void Write(BinaryPackWriter w)
     {
@@ -291,18 +320,40 @@ public sealed class SettlementRegisterPacket : IPacket
         w.WriteVarInt32(TileId);
         w.WriteVarInt32(LayerId);
         w.WriteBool(CoopOpen);
-        if (MapChanged) w.WriteBool(true);
+        if (MapChanged || WorldSetup != null)
+        {
+            w.WriteBool(MapChanged);
+            if (WorldSetup != null)
+            {
+                WorldSetup.Write(w);
+                w.WriteString(WorldSetup.StorytellerDefName ?? string.Empty);
+                w.WriteString(WorldSetup.DifficultyDefName ?? string.Empty);
+                w.WriteVarInt32(WorldSetup.DefaultMapSize);
+            }
+        }
     }
 
-    public static SettlementRegisterPacket Read(ref BinaryPackReader r) => new()
+    public static SettlementRegisterPacket Read(ref BinaryPackReader r)
     {
-        SettlementKey = r.ReadString(),
-        SettlementName = r.ReadString(),
-        TileId = r.ReadVarInt32(),
-        LayerId = r.ReadVarInt32(),
-        CoopOpen = r.ReadBool(),
-        MapChanged = r.Remaining > 0 && r.ReadBool()
-    };
+        var p = new SettlementRegisterPacket
+        {
+            SettlementKey = r.ReadString(),
+            SettlementName = r.ReadString(),
+            TileId = r.ReadVarInt32(),
+            LayerId = r.ReadVarInt32(),
+            CoopOpen = r.ReadBool(),
+            MapChanged = r.Remaining > 0 && r.ReadBool()
+        };
+        if (r.Remaining > 0)
+        {
+            var setup = WorldParamsDto.Read(ref r);
+            setup.StorytellerDefName = r.ReadString();
+            setup.DifficultyDefName = r.ReadString();
+            setup.DefaultMapSize = r.ReadVarInt32();
+            p.WorldSetup = setup;
+        }
+        return p;
+    }
 }
 
 public sealed class SettlementListPacket : IPacket

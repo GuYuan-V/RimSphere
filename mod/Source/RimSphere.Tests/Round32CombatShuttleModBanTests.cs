@@ -197,6 +197,7 @@ public sealed class Round32CombatShuttleModBanTests
             cfg.DatabasePath = ":memory:";
             cfg.EnableLanDiscovery = false;
             cfg.EnableMotionPreview = false;
+            cfg.BlockDevMode = false;
             cfg.AdminPlayerIds.Add("steam_76561198000000001");
             cfg.Save(cfgPath);
 

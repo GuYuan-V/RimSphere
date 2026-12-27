@@ -82,6 +82,8 @@ public sealed class ServerLiveConfigDto
     public int RequiredModsCount { get; set; }
     public bool UpdateRequiredMods { get; set; }
     public List<ModDescriptor>? RequiredMods { get; set; }
+    public bool WorldInitialized { get; set; }
+    public string WorldSummary { get; set; } = string.Empty;
 }
 
 public sealed class ModPolicyConfig

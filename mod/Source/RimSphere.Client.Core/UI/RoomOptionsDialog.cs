@@ -17,6 +17,10 @@ internal sealed class RoomOptionsDialog : Window
     private Tab _tab = Tab.Basic;
     private string _name, _description, _port, _maxPlayers, _password, _address = "";
     private bool _lan, _steam, _blockDevMode, _enforceModPolicy, _exemptAdmins, _changePassword;
+    private bool _advertisePublic, _enableDirHost;
+    private string _publicAddress = "", _publicDirectoryUrl = "", _dirPort = ProtocolConstants.DefaultDirectoryPort.ToString();
+    private Vector2 _basicScroll;
+    private float _basicContentH = 560f;
     private readonly List<string> _blockedMods;
     private readonly Dictionary<string, HashSet<string>> _scopedTargets = new(StringComparer.OrdinalIgnoreCase);
     private readonly List<string> _optionalMods;
@@ -57,6 +61,11 @@ internal sealed class RoomOptionsDialog : Window
         _maxPlayers = options.MaxPlayers.ToString();
         _password = options.Password ?? "";
         _lan = options.Lan;
+        _advertisePublic = options.AdvertiseToPublicDirectory;
+        _publicAddress = options.PublicAddress ?? "";
+        _publicDirectoryUrl = options.PublicDirectoryUrl ?? "";
+        _enableDirHost = options.EnablePublicDirectoryHost;
+        _dirPort = (options.PublicDirectoryPort is >= 1 and <= 65535 ? options.PublicDirectoryPort : ProtocolConstants.DefaultDirectoryPort).ToString();
         _blockDevMode = options.BlockDevMode;
         _enforceModPolicy = options.EnforceModPolicy;
         _exemptAdmins = options.ExemptAdminsFromBlockedMods;
@@ -142,6 +151,10 @@ internal sealed class RoomOptionsDialog : Window
         { Reject("端口范围为 1 到 65535。"); return; }
         if (!int.TryParse(_maxPlayers, out int maxPlayers) || maxPlayers is < 1 or > 256)
         { Reject("最大人数范围为 1 到 256。"); return; }
+        if (!int.TryParse(_dirPort, out int dirPort) || dirPort is < 1 or > 65535)
+        { Reject("目录服务端口范围为 1 到 65535。"); return; }
+        if (_enableDirHost && dirPort == port)
+        { Reject("目录服务端口不能与游戏端口相同。"); return; }
 
         SplitBlockedMods(_blockedMods, _scopedTargets, out var globalBans, out var scopedBans);
         var choice = new RimSphereRuntime.HostOptions(
@@ -158,7 +171,12 @@ internal sealed class RoomOptionsDialog : Window
             _exemptAdmins,
             globalBans,
             _optionalMods,
-            scopedBans);
+            scopedBans,
+            _advertisePublic,
+            _publicAddress.Trim(),
+            _publicDirectoryUrl.Trim(),
+            _enableDirHost,
+            dirPort);
         if (!RimSphereRuntime.LaunchConfigured(out string msg, _autoConnect, _newWorld, choice))
         { Reject(msg); return; }
         Close();
@@ -168,8 +186,10 @@ internal sealed class RoomOptionsDialog : Window
 
     private void DrawBasicTab(Rect rect)
     {
+        Rect view = new(0, 0, rect.width - 18f, Math.Max(rect.height, _basicContentH));
+        Widgets.BeginScrollView(rect, ref _basicScroll, view);
         var list = new Listing_Standard();
-        list.Begin(rect);
+        list.Begin(view);
         _name = list.TextEntryLabeled("服务器名称", _name);
         _description = list.TextEntryLabeled("服务器介绍", _description);
         _port = list.TextEntryLabeled("游戏端口", _port);
@@ -183,7 +203,13 @@ internal sealed class RoomOptionsDialog : Window
             _password = GUI.PasswordField(pwdRow.RightPart(0.66f), _password, '*');
         }
         list.GapLine();
-        list.CheckboxLabeled("局域网广播发现（仅同局域网/组网）", ref _lan);
+        list.CheckboxLabeled("局域网发现", ref _lan);
+        list.CheckboxLabeled("公开到公网服务器列表", ref _advertisePublic);
+        _publicAddress = list.TextEntryLabeled("公网地址", _publicAddress);
+        _publicDirectoryUrl = list.TextEntryLabeled("公网目录地址", _publicDirectoryUrl);
+        list.CheckboxLabeled("本机同时运行目录服务", ref _enableDirHost);
+        _dirPort = list.TextEntryLabeled("目录服务端口", _dirPort);
+        list.GapLine();
         list.CheckboxLabeled("禁止普通玩家使用开发者模式", ref _blockDevMode);
         list.CheckboxLabeled("核对核心模组一致", ref _enforceModPolicy);
         if (_autoConnect) list.CheckboxLabeled("在 Steam 公开列表显示", ref _steam);
@@ -196,9 +222,11 @@ internal sealed class RoomOptionsDialog : Window
         else
         {
             list.Label(_lan ? "同一局域网的玩家可以搜索到房间。外网玩家可以使用地址直连。"
-                : "房间不出现在服务器列表中。知道地址的玩家仍可直连。");
+                : "房间不出现在局域网列表中。知道地址的玩家仍可直连。");
         }
+        _basicContentH = list.CurHeight + 16f;
         list.End();
+        Widgets.EndScrollView();
     }
 
     private void DrawModsTab(Rect rect)
@@ -268,6 +296,11 @@ internal sealed class RoomOptionsDialog : Window
             MaxPlayers = maxPlayers,
             Password = _password,
             EnableLanDiscovery = _lan,
+            AdvertiseToPublicDirectory = _advertisePublic,
+            PublicAddress = _publicAddress.Trim(),
+            PublicDirectoryUrl = _publicDirectoryUrl.Trim(),
+            EnablePublicDirectoryHost = _enableDirHost,
+            PublicDirectoryPort = int.TryParse(_dirPort, out int dp) && dp is >= 1 and <= 65535 ? dp : ProtocolConstants.DefaultDirectoryPort,
             BlockDevMode = _blockDevMode,
             EnforceModPolicy = _enforceModPolicy,
             ModPolicy = new ModPolicyConfig
@@ -292,6 +325,11 @@ internal sealed class RoomOptionsDialog : Window
             _changePassword = true;
         }
         _lan = cfg.EnableLanDiscovery;
+        _advertisePublic = cfg.AdvertiseToPublicDirectory;
+        _publicAddress = cfg.PublicAddress ?? "";
+        _publicDirectoryUrl = cfg.PublicDirectoryUrl ?? "";
+        _enableDirHost = cfg.EnablePublicDirectoryHost;
+        _dirPort = (cfg.PublicDirectoryPort is >= 1 and <= 65535 ? cfg.PublicDirectoryPort : ProtocolConstants.DefaultDirectoryPort).ToString();
         _blockDevMode = cfg.BlockDevMode;
         _enforceModPolicy = cfg.EnforceModPolicy;
         _exemptAdmins = cfg.ModPolicy.ExemptAdminsFromBlockedMods;

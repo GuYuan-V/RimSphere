@@ -21,6 +21,11 @@ public static class ServerConfigExport
         public string PublicDirectoryUrl { get; set; } = ProtocolConstants.DefaultPublicDirectoryUrl;
         public bool EnablePublicDirectoryHost { get; set; }
         public int PublicDirectoryPort { get; set; } = ProtocolConstants.DefaultDirectoryPort;
+        public bool EnableWebPanel { get; set; }
+        public string WebPanelBindAddress { get; set; } = "0.0.0.0";
+        public int WebPanelPort { get; set; } = ProtocolConstants.DefaultWebPanelPort;
+        public string WebPanelUsername { get; set; } = "admin";
+        public string WebPanelPassword { get; set; } = string.Empty;
         public bool EnableMotionPreview { get; set; } = true;
         public int LanDiscoveryPort { get; set; } = 25671;
         public bool BlockDevMode { get; set; }
@@ -39,6 +44,7 @@ public static class ServerConfigExport
         public int MaxBurstPackets { get; set; } = 400;
         public int CoopJoinRejectCooldownSeconds { get; set; } = 30;
 
+        public bool WorldInitialized { get; set; }
         public WorldParamsDto WorldParams { get; set; } = new()
         {
             WorldName = "RimSphere Prime",
@@ -134,6 +140,11 @@ public static class ServerConfigExport
             PublicDirectoryUrl = (src.PublicDirectoryUrl ?? string.Empty).Trim(),
             EnablePublicDirectoryHost = src.EnablePublicDirectoryHost,
             PublicDirectoryPort = src.PublicDirectoryPort is >= 1 and <= 65535 ? src.PublicDirectoryPort : ProtocolConstants.DefaultDirectoryPort,
+            EnableWebPanel = src.EnableWebPanel,
+            WebPanelBindAddress = string.IsNullOrWhiteSpace(src.WebPanelBindAddress) ? "0.0.0.0" : src.WebPanelBindAddress.Trim(),
+            WebPanelPort = src.WebPanelPort is >= 1 and <= 65535 ? src.WebPanelPort : ProtocolConstants.DefaultWebPanelPort,
+            WebPanelUsername = string.IsNullOrWhiteSpace(src.WebPanelUsername) ? "admin" : src.WebPanelUsername.Trim(),
+            WebPanelPassword = includePassword ? (src.WebPanelPassword ?? string.Empty) : string.Empty,
             EnableMotionPreview = src.EnableMotionPreview,
             LanDiscoveryPort = src.LanDiscoveryPort is >= 1 and <= 65535 ? src.LanDiscoveryPort : 25671,
             BlockDevMode = src.BlockDevMode,
@@ -151,6 +162,7 @@ public static class ServerConfigExport
             MaxPacketsPerSecond = src.MaxPacketsPerSecond,
             MaxBurstPackets = src.MaxBurstPackets,
             CoopJoinRejectCooldownSeconds = Math.Clamp(src.CoopJoinRejectCooldownSeconds, 0, 3600),
+            WorldInitialized = src.WorldInitialized,
             WorldParams = src.WorldParams ?? new WorldParamsDto(),
             RequiredMods = (src.RequiredMods ?? new List<ModDescriptor>()).Where(m => m != null && !string.IsNullOrWhiteSpace(m.PackageId)).ToList(),
             ModPolicy = CloneModPolicy(src.ModPolicy),
@@ -189,6 +201,10 @@ public static class ServerConfigExport
         cfg.PublicAddress = (cfg.PublicAddress ?? string.Empty).Trim();
         cfg.PublicDirectoryUrl = (cfg.PublicDirectoryUrl ?? string.Empty).Trim();
         cfg.PublicDirectoryPort = cfg.PublicDirectoryPort is >= 1 and <= 65535 ? cfg.PublicDirectoryPort : ProtocolConstants.DefaultDirectoryPort;
+        cfg.WebPanelBindAddress = string.IsNullOrWhiteSpace(cfg.WebPanelBindAddress) ? "0.0.0.0" : cfg.WebPanelBindAddress.Trim();
+        cfg.WebPanelPort = cfg.WebPanelPort is >= 1 and <= 65535 ? cfg.WebPanelPort : ProtocolConstants.DefaultWebPanelPort;
+        cfg.WebPanelUsername = string.IsNullOrWhiteSpace(cfg.WebPanelUsername) ? "admin" : cfg.WebPanelUsername.Trim();
+        cfg.WebPanelPassword ??= string.Empty;
         cfg.CoopJoinRejectCooldownSeconds = Math.Clamp(cfg.CoopJoinRejectCooldownSeconds, 0, 3600);
         cfg.NewColonyProtectionHours = Math.Clamp(cfg.NewColonyProtectionHours, 0, 720);
         cfg.WarPrepMinutes = Math.Clamp(cfg.WarPrepMinutes, 0, 1440);

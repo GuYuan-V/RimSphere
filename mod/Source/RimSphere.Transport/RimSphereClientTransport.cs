@@ -145,24 +145,34 @@ public sealed class RimSphereClientTransport : IDisposable
                     throw new InvalidOperationException("这个公开房间的地址无效。");
                 var addresses = await System.Net.Dns.GetHostAddressesAsync(host, connectCts.Token).ConfigureAwait(false);
                 var targets = addresses.Where(PublicRoomListing.IsPublic).ToArray();
-                if (targets.Length == 0) throw new InvalidOperationException("该房间没有可连接的公网地址。");
+                if (targets.Length == 0)
+                {
+                    if (addresses.Any(PublicRoomListing.IsFakeIp))
+                        throw new InvalidOperationException($"检测到域名 {host} 被本机代理软件（TUN Fake-IP）接管。请在代理软件中将 {host} 设为直连，或暂时关闭代理后重试。");
+                    throw new InvalidOperationException("该房间没有可连接的公网地址。");
+                }
                 await tcp.ConnectAsync(targets, port, connectCts.Token).ConfigureAwait(false);
             }
             else await tcp.ConnectAsync(host, port, connectCts.Token).ConfigureAwait(false);
 
             conn = new RimSphereConnection(tcp);
             tcp = null; // Ownership transferred to RimSphereConnection.
-            string resolved = CanonicalIpEndpoint(conn.RemoteAddress);
-            session.ResolvedEndpoint = resolved;
-            if (string.IsNullOrEmpty(hello.AuthToken) && fallbackAccountLookup != null && !string.IsNullOrEmpty(resolved))
+            bool usedFakeIp = conn.RemoteAddress != null && PublicRoomListing.IsFakeIp(conn.RemoteAddress.Address);
+            string fakeIpText = usedFakeIp ? conn.RemoteAddress!.Address.MapToIPv4().ToString() : string.Empty;
+            if (!usedFakeIp)
             {
-                var fallback = fallbackAccountLookup(resolved);
-                if (!string.IsNullOrEmpty(fallback.AuthToken) &&
-                    (string.IsNullOrEmpty(hello.PlayerId) ||
-                     string.Equals(fallback.PlayerId, hello.PlayerId, StringComparison.OrdinalIgnoreCase)))
+                string resolved = CanonicalIpEndpoint(conn.RemoteAddress);
+                session.ResolvedEndpoint = resolved;
+                if (string.IsNullOrEmpty(hello.AuthToken) && fallbackAccountLookup != null && !string.IsNullOrEmpty(resolved))
                 {
-                    hello.PlayerId = fallback.PlayerId;
-                    hello.AuthToken = fallback.AuthToken;
+                    var fallback = fallbackAccountLookup(resolved);
+                    if (!string.IsNullOrEmpty(fallback.AuthToken) &&
+                        (string.IsNullOrEmpty(hello.PlayerId) ||
+                         string.Equals(fallback.PlayerId, hello.PlayerId, StringComparison.OrdinalIgnoreCase)))
+                    {
+                        hello.PlayerId = fallback.PlayerId;
+                        hello.AuthToken = fallback.AuthToken;
+                    }
                 }
             }
             lock (_sessionGate)
@@ -173,12 +183,14 @@ public sealed class RimSphereClientTransport : IDisposable
             }
             conn.TryEnqueue(hello);
             bool heartbeatStarted = false;
+            bool receivedAnyPacket = false;
 
             while (!ct.IsCancellationRequested && conn.IsConnected)
             {
                 IPacket? packet = await conn.ReadNextPacketAsync(ct).ConfigureAwait(false);
                 if (packet == null || ct.IsCancellationRequested)
                     break;
+                receivedAnyPacket = true;
 
                 if (packet is PongPacket pong)
                 {
@@ -229,7 +241,22 @@ public sealed class RimSphereClientTransport : IDisposable
             }
 
             if (!ct.IsCancellationRequested)
-                session.Events.Enqueue(ClientTransportEvent.Disconnected("连接已由服务器关闭。"));
+            {
+                if (!receivedAnyPacket && usedFakeIp)
+                {
+                    session.Events.Enqueue(ClientTransportEvent.Disconnected(
+                        $"握手未完成即断开：检测到域名 {host} 被本机代理软件（TUN Fake-IP {fakeIpText}）接管，请将该域名设为直连或暂时关闭代理后重试。"));
+                }
+                else if (!receivedAnyPacket)
+                {
+                    session.Events.Enqueue(ClientTransportEvent.Disconnected(
+                        "握手未完成，连接已由服务器关闭（请检查端口是否正确；若使用 Cloudflare，游戏域名请关闭橙云代理并改为仅 DNS）。"));
+                }
+                else
+                {
+                    session.Events.Enqueue(ClientTransportEvent.Disconnected("连接已由服务器关闭。"));
+                }
+            }
         }
         catch (OperationCanceledException)
         {

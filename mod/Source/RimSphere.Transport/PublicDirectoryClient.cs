@@ -84,7 +84,7 @@ public static class PublicDirectoryClient
 
     /// <summary>
     /// Formats a public server endpoint cleanly: hides the port for domain names (or default port)
-    /// so players see e.g. "rim.148516.xyz" without needing DNS SRV records.
+    /// so players see e.g. "play.example.com".
     /// </summary>
     public static string FormatDisplayHost(string host, int port, bool preferDomainOnly)
     {

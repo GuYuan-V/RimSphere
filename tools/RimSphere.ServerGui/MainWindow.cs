@@ -30,20 +30,28 @@ internal sealed class MainWindow : Window
     private readonly TextBox _portBox = new();
     private readonly TextBox _maxPlayersBox = new();
     private readonly TextBox _passwordBox = new() { PasswordChar = '*' };
-    private readonly CheckBox _lanCheck = new() { Content = "允许局域网广播发现（仅同局域网 / 异地组网可见）" };
-    private readonly CheckBox _advertisePublicCheck = new() { Content = "公开到公网服务器列表（24 小时自动显示，免配 SRV）" };
-    private readonly TextBox _publicAddressBox = new() { PlaceholderText = "公网域名或 IP（可省端口，例如 rim.148516.xyz）" };
-    private readonly TextBox _directoryUrlBox = new() { PlaceholderText = "公网目录地址（留空则仅写入本机目录，例如 http://list.example.com:25672）" };
-    private readonly CheckBox _hostDirectoryCheck = new() { Content = "本机兼任公网目录中心服务（不限请求次数）" };
+    private readonly CheckBox _lanCheck = new() { Content = "局域网发现" };
+    private readonly CheckBox _advertisePublicCheck = new() { Content = "公开到公网服务器列表" };
+    private readonly TextBox _publicAddressBox = new() { PlaceholderText = "例如 play.example.com 或服务器 IP" };
+    private readonly TextBox _directoryUrlBox = new() { PlaceholderText = "例如 http://list.example.com:25672（留空仅使用本机目录）" };
+    private readonly CheckBox _hostDirectoryCheck = new() { Content = "本机同时运行目录服务" };
     private readonly TextBox _directoryPortBox = new();
+    private readonly CheckBox _webPanelCheck = new() { Content = "启用 Web 管理面板" };
+    private readonly TextBox _webPanelPortBox = new();
+    private readonly TextBox _webPanelUserBox = new();
+    private readonly TextBox _webPanelPassBox = new() { PasswordChar = '*', PlaceholderText = "留空首次启动自动生成随机密码" };
     private readonly CheckBox _blockDevCheck = new() { Content = "禁止普通玩家使用开发者模式" };
     private readonly CheckBox _enforceModsCheck = new() { Content = "核对核心模组一致" };
     private readonly CheckBox _orderCheck = new() { Content = "要求加载顺序一致" };
-    private readonly CheckBox _autoOptCheck = new() { Content = "自动放行纯 UI / 汉化模组" };
+    private readonly CheckBox _autoOptCheck = new() { Content = "放行纯 UI / 汉化模组" };
     private readonly CheckBox _exemptAdminCheck = new() { Content = "管理员豁免禁用检查" };
     private readonly TextBox _cooldownBox = new();
     private readonly TextBox _protHoursBox = new();
     private readonly TextBox _warPrepBox = new();
+    private readonly TextBlock _worldStatusText = new() { VerticalAlignment = VerticalAlignment.Center, TextWrapping = TextWrapping.Wrap };
+    private readonly Button _resetWorldBtn = new() { Content = "清空世界存档", MinWidth = 128 };
+    private long _resetConfirmUntilMs;
+    private readonly Dictionary<string, ModDescriptor> _knownMods = new(StringComparer.OrdinalIgnoreCase);
 
     private readonly ObservableCollection<string> _blockedMods = new();
     private readonly ObservableCollection<string> _allowMods = new();
@@ -57,6 +65,13 @@ internal sealed class MainWindow : Window
 
     private readonly ObservableCollection<PlayerItem> _players = new();
     private readonly ListBox _playerList = new() { Height = 170 };
+    private readonly ObservableCollection<PlayerItem> _monitorPlayers = new();
+    private readonly ListBox _monitorPlayerList = new() { Height = 210 };
+    private readonly ObservableCollection<string> _monitorColonies = new();
+    private readonly ListBox _monitorColonyList = new() { Height = 120 };
+    private readonly TextBlock _kpiText = new() { Text = "服务端未启动", FontWeight = FontWeight.SemiBold, TextWrapping = TextWrapping.Wrap };
+    private readonly TextBox _chatLogBox = new() { IsReadOnly = true, AcceptsReturn = true, TextWrapping = TextWrapping.Wrap, Height = 210 };
+    private readonly TextBox _chatInputBox = new() { PlaceholderText = "输入要发送到游戏的聊天或公告..." };
     private readonly TextBox _logBox = new() { IsReadOnly = true, AcceptsReturn = true, FontFamily = new FontFamily("Consolas, Monospace"), TextWrapping = TextWrapping.Wrap };
     private readonly TextBox _cmdBox = new() { PlaceholderText = "输入管理命令，例如 /status、/reset-token <id>、/modban add <PackageId>、/devmode off" };
     private readonly List<string> _logLines = new();
@@ -68,7 +83,7 @@ internal sealed class MainWindow : Window
 
     public MainWindow()
     {
-        Title = "星环共境服务端管理器 v6.29 (RimSphere Server GUI)";
+        Title = "星环共境服务端管理器 v6.30 (RimSphere Server GUI)";
         Width = 940;
         Height = 680;
         MinWidth = 780;
@@ -85,6 +100,8 @@ internal sealed class MainWindow : Window
         _allowList.ItemsSource = _allowMods;
         _adminList.ItemsSource = _adminIds;
         _playerList.ItemsSource = _players;
+        _monitorPlayerList.ItemsSource = _monitorPlayers;
+        _monitorColonyList.ItemsSource = _monitorColonies;
 
         _toggleBtn.Click += (_, _) => ToggleServer();
         _saveBtn.Click += (_, _) => SaveConfigFromUi(applyLive: true);
@@ -128,7 +145,7 @@ internal sealed class MainWindow : Window
                         Spacing = 2,
                         Children =
                         {
-                            new TextBlock { Text = "星环共境服务端管理器 v6.29", FontSize = 18, FontWeight = FontWeight.Bold },
+                            new TextBlock { Text = "星环共境服务端管理器 v6.30", FontSize = 18, FontWeight = FontWeight.Bold },
                             _statusBadge
                         }
                     }
@@ -139,11 +156,107 @@ internal sealed class MainWindow : Window
         root.Children.Add(header);
 
         var tabs = new TabControl();
+        tabs.Items.Add(new TabItem { Header = "运行监控与聊天", Content = BuildMonitorTab() });
         tabs.Items.Add(new TabItem { Header = "基础与规则设置", Content = BuildBasicTab() });
         tabs.Items.Add(new TabItem { Header = "模组管控与管理员", Content = BuildModAndAdminTab() });
-        tabs.Items.Add(new TabItem { Header = "在线玩家与控制台", Content = BuildConsoleTab() });
+        tabs.Items.Add(new TabItem { Header = "控制台与日志", Content = BuildConsoleTab() });
         root.Children.Add(tabs);
         return root;
+    }
+
+    private Control BuildMonitorTab()
+    {
+        var panel = new StackPanel { Spacing = 8, Margin = new Thickness(10) };
+
+        var kpiCard = new Border
+        {
+            Padding = new Thickness(10),
+            CornerRadius = new CornerRadius(6),
+            Background = new SolidColorBrush(Color.Parse("#1F2633")),
+            Child = _kpiText
+        };
+        panel.Children.Add(kpiCard);
+
+        var split = new Grid { ColumnDefinitions = new ColumnDefinitions("1.15*,12,1*") };
+
+        // Left: Live players with ping & bandwidth
+        var leftStack = new StackPanel { Spacing = 6 };
+        var pHead = new DockPanel();
+        var pBtns = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 4 };
+        var mGrant = new Button { Content = "设为管理" };
+        mGrant.Click += (_, _) =>
+        {
+            if (_host == null || _monitorPlayerList.SelectedItem is not PlayerItem item) return;
+            var (_, msg) = _host.SetPlayerAdminRole(item.PlayerId, true, "GUI");
+            AppendLog($"[GUI] {msg}");
+            SyncAdminsFromConfig();
+            RefreshPlayersAndStatus();
+        };
+        var mRevoke = new Button { Content = "撤销" };
+        mRevoke.Click += (_, _) =>
+        {
+            if (_host == null || _monitorPlayerList.SelectedItem is not PlayerItem item) return;
+            var (_, msg) = _host.SetPlayerAdminRole(item.PlayerId, false, "GUI");
+            AppendLog($"[GUI] {msg}");
+            SyncAdminsFromConfig();
+            RefreshPlayersAndStatus();
+        };
+        var mKick = new Button { Content = "踢出" };
+        mKick.Click += (_, _) =>
+        {
+            if (_host == null || _monitorPlayerList.SelectedItem is not PlayerItem item) return;
+            bool ok = _host.KickPlayer(item.PlayerId, "被管理员从服务端管理器踢出。");
+            AppendLog(ok ? $"[GUI] 已踢出 {item.PlayerId}" : $"[GUI] 玩家不在线：{item.PlayerId}");
+        };
+        pBtns.Children.Add(mGrant);
+        pBtns.Children.Add(mRevoke);
+        pBtns.Children.Add(mKick);
+        DockPanel.SetDock(pBtns, Dock.Right);
+        pHead.Children.Add(pBtns);
+        pHead.Children.Add(new TextBlock { Text = "在线玩家（延迟 / 流量 / 模组数）", VerticalAlignment = VerticalAlignment.Center, FontWeight = FontWeight.SemiBold });
+        leftStack.Children.Add(pHead);
+        leftStack.Children.Add(_monitorPlayerList);
+        Grid.SetColumn(leftStack, 0);
+        split.Children.Add(leftStack);
+
+        // Right: Live chat
+        var rightStack = new StackPanel { Spacing = 6 };
+        rightStack.Children.Add(new TextBlock { Text = "实时聊天", FontWeight = FontWeight.SemiBold });
+        rightStack.Children.Add(_chatLogBox);
+        var chatRow = new DockPanel();
+        var chatBtns = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 6, Margin = new Thickness(6, 0, 0, 0) };
+        var sendChatBtn = new Button { Content = "发送聊天" };
+        sendChatBtn.Click += (_, _) => SendGuiChat(announce: false);
+        var sendAnnBtn = new Button { Content = "发全服公告" };
+        sendAnnBtn.Click += (_, _) => SendGuiChat(announce: true);
+        _chatInputBox.KeyDown += (_, e) => { if (e.Key == Avalonia.Input.Key.Enter) SendGuiChat(announce: false); };
+        chatBtns.Children.Add(sendChatBtn);
+        chatBtns.Children.Add(sendAnnBtn);
+        DockPanel.SetDock(chatBtns, Dock.Right);
+        chatRow.Children.Add(chatBtns);
+        chatRow.Children.Add(_chatInputBox);
+        rightStack.Children.Add(chatRow);
+        Grid.SetColumn(rightStack, 2);
+        split.Children.Add(rightStack);
+
+        panel.Children.Add(split);
+
+        panel.Children.Add(new TextBlock { Text = "世界殖民地", FontWeight = FontWeight.SemiBold, Margin = new Thickness(0, 6, 0, 0) });
+        panel.Children.Add(_monitorColonyList);
+
+        return new ScrollViewer { Content = panel };
+    }
+
+    private void SendGuiChat(bool announce)
+    {
+        if (_host == null) { AppendLog("[GUI] 请先启动服务端。"); return; }
+        string txt = (_chatInputBox.Text ?? string.Empty).Trim();
+        if (txt.Length == 0) return;
+        if (_host.SendServerChat(txt, "服务器", announce))
+        {
+            _chatInputBox.Text = "";
+            RefreshPlayersAndStatus();
+        }
     }
 
     private Control BuildBasicTab()
@@ -157,27 +270,42 @@ internal sealed class MainWindow : Window
         panel.Children.Add(Row("房间密码（留空无密码）", _passwordBox));
         panel.Children.Add(new Separator { Margin = new Thickness(0, 4) });
         panel.Children.Add(_lanCheck);
-        panel.Children.Add(new TextBlock
-        {
-            Text = "说明：局域网广播不会穿透公网。公网玩家可直接输入 IP/域名连接；如需 24 小时自动出现在列表里，请开启下方公网列表。",
-            Opacity = 0.72,
-            TextWrapping = TextWrapping.Wrap,
-            Margin = new Thickness(24, -4, 0, 2)
-        });
         panel.Children.Add(new Separator { Margin = new Thickness(0, 4) });
-        panel.Children.Add(new TextBlock { Text = "公网服务器列表（免配 SRV，列表仅显示域名）", FontWeight = FontWeight.SemiBold });
+        panel.Children.Add(new TextBlock { Text = "公网服务器列表", FontWeight = FontWeight.SemiBold });
         panel.Children.Add(_advertisePublicCheck);
-        panel.Children.Add(Row("公网域名或 IP（可省端口）", _publicAddressBox));
-        panel.Children.Add(Row("公网目录地址（可留空）", _directoryUrlBox));
+        panel.Children.Add(Row("公网地址", _publicAddressBox));
+        panel.Children.Add(Row("公网目录地址", _directoryUrlBox));
         panel.Children.Add(_hostDirectoryCheck);
-        panel.Children.Add(Row("目录服务 HTTP 端口", _directoryPortBox));
+        panel.Children.Add(Row("目录服务端口", _directoryPortBox));
         panel.Children.Add(new TextBlock
         {
-            Text = "提示：兼任目录中心时请在防火墙/安全组放行上述 TCP 端口（无需管理员权限，无请求次数限制）。若只填裸域名如 rim.148516.xyz，列表会隐藏端口并自动匹配本服实际端口。",
+            Text = "启用目录服务时请在防火墙放行上述端口。若使用域名绑定游戏端口，请关闭 Cloudflare 橙云代理。",
             Opacity = 0.72,
             TextWrapping = TextWrapping.Wrap,
             Margin = new Thickness(4, -2, 0, 2)
         });
+        panel.Children.Add(new Separator { Margin = new Thickness(0, 4) });
+        panel.Children.Add(new TextBlock { Text = "Web 管理面板", FontWeight = FontWeight.SemiBold });
+        var webHeadRow = new DockPanel();
+        var openWebBtn = new Button { Content = "打开网页面板", Width = 120 };
+        openWebBtn.Click += (_, _) =>
+        {
+            if (_host == null || _host.BoundWebPanelPort <= 0)
+            {
+                AppendLog("[GUI] Web 管理面板尚未启动，请先勾选启用并启动服务端。");
+                return;
+            }
+            string url = $"http://127.0.0.1:{_host.BoundWebPanelPort}";
+            try { System.Diagnostics.Process.Start(new System.Diagnostics.ProcessStartInfo(url) { UseShellExecute = true }); }
+            catch (Exception ex) { AppendLog($"[GUI] 无法自动打开浏览器，请手动访问 {url}（{ex.Message}）"); }
+        };
+        DockPanel.SetDock(openWebBtn, Dock.Right);
+        webHeadRow.Children.Add(openWebBtn);
+        webHeadRow.Children.Add(_webPanelCheck);
+        panel.Children.Add(webHeadRow);
+        panel.Children.Add(Row("Web 面板端口", _webPanelPortBox));
+        panel.Children.Add(Row("管理员用户名", _webPanelUserBox));
+        panel.Children.Add(Row("管理员密码", _webPanelPassBox));
         panel.Children.Add(_blockDevCheck);
         panel.Children.Add(_enforceModsCheck);
         panel.Children.Add(_orderCheck);
@@ -187,10 +315,17 @@ internal sealed class MainWindow : Window
         panel.Children.Add(Row("共管申请被拒冷却 (秒)", _cooldownBox));
         panel.Children.Add(Row("新殖民地保护期 (小时)", _protHoursBox));
         panel.Children.Add(Row("宣战备战倒计时 (分钟)", _warPrepBox));
+        panel.Children.Add(new Separator { Margin = new Thickness(0, 4) });
+        var worldRow = new DockPanel { LastChildFill = true };
+        _resetWorldBtn.Click += (_, _) => HandleResetWorldClick();
+        DockPanel.SetDock(_resetWorldBtn, Dock.Right);
+        worldRow.Children.Add(_resetWorldBtn);
+        worldRow.Children.Add(_worldStatusText);
+        panel.Children.Add(worldRow);
         panel.Children.Add(new TextBlock
         {
-            Text = $"配置文件路径：{_configPath}（修改后点击右上角「保存配置」，运行中可实时生效并同步在线玩家）",
-            Opacity = 0.72,
+            Text = $"配置文件：{_configPath}",
+            Opacity = 0.65,
             TextWrapping = TextWrapping.Wrap
         });
         return new ScrollViewer { Content = panel };
@@ -201,7 +336,22 @@ internal sealed class MainWindow : Window
         var panel = new StackPanel { Spacing = 8, Margin = new Thickness(10) };
 
         var reqRow = new DockPanel { LastChildFill = true };
-        var clearReqBtn = new Button { Content = "清空必装清单", Width = 110, Margin = new Thickness(8, 0, 0, 0) };
+        var reqBtns = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 8, Margin = new Thickness(8, 0, 0, 0) };
+        var syncReqBtn = new Button { Content = "同步在线玩家核心模组" };
+        syncReqBtn.Click += (_, _) =>
+        {
+            if (_host == null) { AppendLog("[GUI] 请先启动服务端并等待至少一名玩家上线。"); return; }
+            var online = _host.GetOnlinePlayersSnapshot();
+            if (online.Count == 0) { AppendLog("[GUI] 当前无在线玩家，无法采集模组清单。"); return; }
+            var selectedId = (_playerList.SelectedItem as PlayerItem)?.PlayerId ?? online[0].PlayerId;
+            var core = _host.GetPlayerCoreMods(selectedId);
+            _config.RequiredMods = core;
+            UpdateRequiredModsSummary();
+            var dto = BuildLiveDtoFromUi(updateRequiredMods: true);
+            var (_, msg) = _host.ApplyLiveConfigUpdate(dto, "GUI");
+            AppendLog($"[GUI] 已采集 {core.Count} 个核心模组：{msg}");
+        };
+        var clearReqBtn = new Button { Content = "清空必装清单", Width = 110 };
         clearReqBtn.Click += (_, _) =>
         {
             _config.RequiredMods = new();
@@ -218,15 +368,20 @@ internal sealed class MainWindow : Window
                 AppendLog("[GUI] 已清空必装核心模组清单并保存。");
             }
         };
-        DockPanel.SetDock(clearReqBtn, Dock.Right);
-        reqRow.Children.Add(clearReqBtn);
+        reqBtns.Children.Add(syncReqBtn);
+        reqBtns.Children.Add(clearReqBtn);
+        DockPanel.SetDock(reqBtns, Dock.Right);
+        reqRow.Children.Add(reqBtns);
         reqRow.Children.Add(_requiredModsSummary);
         panel.Children.Add(reqRow);
 
-        panel.Children.Add(new TextBlock { Text = "禁用模组（支持「modId @p1,p2」仅对指定玩家禁用）", FontWeight = FontWeight.SemiBold, TextWrapping = TextWrapping.Wrap });
+        panel.Children.Add(new TextBlock { Text = "禁用模组", FontWeight = FontWeight.SemiBold });
         var quickBan = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 8 };
+        var pickBanBtn = new Button { Content = "选择模组..." };
+        pickBanBtn.Click += async (_, _) => await OpenModPickerAsync(isBanMode: true);
         var removeBan = new Button { Content = "移除选中" };
         removeBan.Click += (_, _) => RemoveSelected(_blockedList, _blockedMods);
+        quickBan.Children.Add(pickBanBtn);
         quickBan.Children.Add(removeBan);
         panel.Children.Add(quickBan);
 
@@ -242,10 +397,13 @@ internal sealed class MainWindow : Window
         panel.Children.Add(new TextBlock { Text = "允许的可选模组", FontWeight = FontWeight.SemiBold, Margin = new Thickness(0, 6, 0, 0) });
         var allowRow = new DockPanel { LastChildFill = true };
         var allowRight = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 6, Margin = new Thickness(8, 0, 0, 0) };
-        var allowAddBtn = new Button { Content = "添加", Width = 86 };
+        var allowPickBtn = new Button { Content = "选择模组..." };
+        allowPickBtn.Click += async (_, _) => await OpenModPickerAsync(isBanMode: false);
+        var allowAddBtn = new Button { Content = "添加", Width = 72 };
         allowAddBtn.Click += (_, _) => { AddUnique(_allowMods, _allowInput.Text); _allowInput.Text = ""; };
         var allowRemBtn = new Button { Content = "移除选中", Width = 86 };
         allowRemBtn.Click += (_, _) => RemoveSelected(_allowList, _allowMods);
+        allowRight.Children.Add(allowPickBtn);
         allowRight.Children.Add(allowAddBtn);
         allowRight.Children.Add(allowRemBtn);
         DockPanel.SetDock(allowRight, Dock.Right);
@@ -257,10 +415,41 @@ internal sealed class MainWindow : Window
         panel.Children.Add(new TextBlock { Text = "管理员列表", FontWeight = FontWeight.SemiBold, Margin = new Thickness(0, 6, 0, 0) });
         var admRow = new DockPanel { LastChildFill = true };
         var admRight = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 6, Margin = new Thickness(8, 0, 0, 0) };
-        var admAddBtn = new Button { Content = "添加管理员", Width = 96 };
-        admAddBtn.Click += (_, _) => { AddUnique(_adminIds, _adminInput.Text, lower: false); _adminInput.Text = ""; };
+        var admPickBtn = new Button { Content = "选择玩家..." };
+        admPickBtn.Click += async (_, _) => await OpenAdminPlayerPickerAsync();
+        var admAddBtn = new Button { Content = "添加", Width = 68 };
+        admAddBtn.Click += (_, _) =>
+        {
+            string id = (_adminInput.Text ?? string.Empty).Trim();
+            if (id.Length == 0) return;
+            _adminInput.Text = "";
+            if (_host != null)
+            {
+                var (_, msg) = _host.SetPlayerAdminRole(id, isAdmin: true, "GUI");
+                AppendLog($"[GUI] {msg}");
+                SyncAdminsFromConfig();
+            }
+            else
+            {
+                AddUnique(_adminIds, id, lower: false);
+            }
+        };
         var admRemBtn = new Button { Content = "移除选中", Width = 86 };
-        admRemBtn.Click += (_, _) => RemoveSelected(_adminList, _adminIds);
+        admRemBtn.Click += (_, _) =>
+        {
+            if (_adminList.SelectedItem is not string s) return;
+            if (_host != null)
+            {
+                var (_, msg) = _host.SetPlayerAdminRole(s, isAdmin: false, "GUI");
+                AppendLog($"[GUI] {msg}");
+                SyncAdminsFromConfig();
+            }
+            else
+            {
+                _adminIds.Remove(s);
+            }
+        };
+        admRight.Children.Add(admPickBtn);
         admRight.Children.Add(admAddBtn);
         admRight.Children.Add(admRemBtn);
         DockPanel.SetDock(admRight, Dock.Right);
@@ -281,6 +470,25 @@ internal sealed class MainWindow : Window
         };
 
         var playerHeader = new DockPanel { Margin = new Thickness(0, 0, 0, 4) };
+        var playerActions = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 6 };
+        var grantAdminBtn = new Button { Content = "设为管理员" };
+        grantAdminBtn.Click += (_, _) =>
+        {
+            if (_host == null || _playerList.SelectedItem is not PlayerItem item) return;
+            var (_, msg) = _host.SetPlayerAdminRole(item.PlayerId, isAdmin: true, "GUI");
+            AppendLog($"[GUI] {msg}");
+            SyncAdminsFromConfig();
+            RefreshPlayersAndStatus();
+        };
+        var revokeAdminBtn = new Button { Content = "撤销管理员" };
+        revokeAdminBtn.Click += (_, _) =>
+        {
+            if (_host == null || _playerList.SelectedItem is not PlayerItem item) return;
+            var (_, msg) = _host.SetPlayerAdminRole(item.PlayerId, isAdmin: false, "GUI");
+            AppendLog($"[GUI] {msg}");
+            SyncAdminsFromConfig();
+            RefreshPlayersAndStatus();
+        };
         var kickBtn = new Button { Content = "踢出选中玩家", Width = 110 };
         kickBtn.Click += (_, _) =>
         {
@@ -288,8 +496,11 @@ internal sealed class MainWindow : Window
             bool ok = _host.KickPlayer(item.PlayerId, "被管理员从服务端管理器踢出。");
             AppendLog(ok ? $"[GUI] 已踢出 {item.PlayerId}" : $"[GUI] 玩家不在线：{item.PlayerId}");
         };
-        DockPanel.SetDock(kickBtn, Dock.Right);
-        playerHeader.Children.Add(kickBtn);
+        playerActions.Children.Add(grantAdminBtn);
+        playerActions.Children.Add(revokeAdminBtn);
+        playerActions.Children.Add(kickBtn);
+        DockPanel.SetDock(playerActions, Dock.Right);
+        playerHeader.Children.Add(playerActions);
         playerHeader.Children.Add(new TextBlock { Text = "在线玩家列表", VerticalAlignment = VerticalAlignment.Center, FontWeight = FontWeight.SemiBold });
         Grid.SetRow(playerHeader, 0);
         grid.Children.Add(playerHeader);
@@ -355,6 +566,10 @@ internal sealed class MainWindow : Window
         _directoryUrlBox.Text = _config.PublicDirectoryUrl ?? "";
         _hostDirectoryCheck.IsChecked = _config.EnablePublicDirectoryHost;
         _directoryPortBox.Text = (_config.PublicDirectoryPort is >= 1 and <= 65535 ? _config.PublicDirectoryPort : ProtocolConstants.DefaultDirectoryPort).ToString();
+        _webPanelCheck.IsChecked = _config.EnableWebPanel;
+        _webPanelPortBox.Text = (_config.WebPanelPort is >= 1 and <= 65535 ? _config.WebPanelPort : ProtocolConstants.DefaultWebPanelPort).ToString();
+        _webPanelUserBox.Text = string.IsNullOrWhiteSpace(_config.WebPanelUsername) ? "admin" : _config.WebPanelUsername;
+        _webPanelPassBox.Text = _config.WebPanelPassword ?? "";
         _blockDevCheck.IsChecked = _config.BlockDevMode;
         _enforceModsCheck.IsChecked = _config.EnforceModPolicy;
         _orderCheck.IsChecked = _config.ModPolicy.RequireCoreLoadOrderMatch;
@@ -374,6 +589,158 @@ internal sealed class MainWindow : Window
         _adminIds.Clear();
         foreach (var id in _config.AdminPlayerIds.OrderBy(x => x, StringComparer.OrdinalIgnoreCase)) _adminIds.Add(id);
         UpdateRequiredModsSummary();
+        UpdateWorldStatusText();
+    }
+
+    private void UpdateWorldStatusText()
+    {
+        if (_host != null)
+        {
+            _worldStatusText.Text = $"当前世界：{_host.FormatWorldSummary()}";
+        }
+        else
+        {
+            _worldStatusText.Text = _config.WorldInitialized
+                ? $"当前世界：种子 {_config.WorldParams?.SeedString} · 覆盖 {(_config.WorldParams?.PlanetCoverage ?? 0.3f):P0}"
+                : "当前世界：未初始化（等待首位玩家创世）";
+        }
+        if (Environment.TickCount64 >= _resetConfirmUntilMs)
+            _resetWorldBtn.Content = "清空世界存档";
+    }
+
+    private void HandleResetWorldClick()
+    {
+        long now = Environment.TickCount64;
+        if (now >= _resetConfirmUntilMs)
+        {
+            _resetConfirmUntilMs = now + 5000;
+            _resetWorldBtn.Content = "确认清空世界存档？";
+            AppendLog("[GUI] 再次点击「确认清空世界存档？」将清空所有殖民地、外交、交易所与世界参数（保留玩家账号与权限）。");
+            return;
+        }
+        _resetConfirmUntilMs = 0;
+        _resetWorldBtn.Content = "清空世界存档";
+
+        if (_host != null)
+        {
+            var (_, msg) = _host.ResetWorldAndSaveData("GUI");
+            AppendLog($"[GUI] {msg}");
+        }
+        else
+        {
+            try
+            {
+                string dbPath = _config.DatabasePath;
+                if (!string.IsNullOrWhiteSpace(dbPath) &&
+                    !dbPath.Equals(":memory:", StringComparison.OrdinalIgnoreCase) &&
+                    !Path.IsPathRooted(dbPath))
+                {
+                    dbPath = Path.GetFullPath(Path.Combine(Path.GetDirectoryName(_configPath) ?? AppContext.BaseDirectory, dbPath));
+                }
+                int cleared = 0;
+                if (File.Exists(dbPath))
+                {
+                    using var db = new ServerDatabase(dbPath);
+                    cleared = db.ResetAllWorldData("GUI");
+                }
+                _config.WorldInitialized = false;
+                _config.WorldParams = new WorldParamsDto();
+                _config.Save(_configPath);
+                AppendLog($"[GUI] 已清空世界存档（清理 {cleared} 个殖民地），下次首位玩家进入时将重新创世。");
+            }
+            catch (Exception ex)
+            {
+                AppendLog($"[GUI][错误] 清空存档失败：{ex.Message}");
+            }
+        }
+        UpdateWorldStatusText();
+    }
+
+    private void SyncAdminsFromConfig()
+    {
+        var desired = _config.AdminPlayerIds.OrderBy(x => x, StringComparer.OrdinalIgnoreCase).ToList();
+        if (desired.Count == _adminIds.Count && desired.SequenceEqual(_adminIds, StringComparer.Ordinal))
+            return;
+        _adminIds.Clear();
+        foreach (var id in desired) _adminIds.Add(id);
+    }
+
+    private List<PickablePlayer> GetPickablePlayers()
+    {
+        var map = new Dictionary<string, PickablePlayer>(StringComparer.OrdinalIgnoreCase);
+        if (_host != null)
+        {
+            foreach (var p in _host.GetOnlinePlayersSnapshot())
+                map[p.PlayerId] = new PickablePlayer(p.PlayerId, p.DisplayName, true, p.Role.ToString());
+            foreach (var k in _host.GetKnownPlayersSnapshot())
+                if (!map.ContainsKey(k.PlayerId))
+                    map[k.PlayerId] = new PickablePlayer(k.PlayerId, k.DisplayName, k.Online);
+        }
+        return map.Values
+            .OrderByDescending(p => p.Online)
+            .ThenBy(p => p.DisplayName, StringComparer.OrdinalIgnoreCase)
+            .ToList();
+    }
+
+    private async Task OpenAdminPlayerPickerAsync()
+    {
+        var players = GetPickablePlayers();
+        var picker = new OnlinePlayerPickerWindow("选择管理员玩家", players, _adminIds);
+        var picked = await picker.ShowDialog<List<string>?>(this);
+        if (picked == null) return;
+        foreach (string id in picked)
+        {
+            if (_host != null)
+            {
+                var (_, msg) = _host.SetPlayerAdminRole(id, isAdmin: true, "GUI");
+                AppendLog($"[GUI] {msg}");
+            }
+            else
+            {
+                AddUnique(_adminIds, id, lower: false);
+            }
+        }
+        if (_host != null) SyncAdminsFromConfig();
+    }
+
+    private async Task OpenModPickerAsync(bool isBanMode)
+    {
+        var mods = _host != null
+            ? _host.GetOnlinePlayerModsSnapshot()
+            : (_config.RequiredMods ?? new List<ModDescriptor>()).ToList();
+        foreach (var m in mods)
+            if (!string.IsNullOrWhiteSpace(m.PackageId)) _knownMods[m.NormalizedId] = m;
+
+        var players = GetPickablePlayers();
+        var preselected = isBanMode
+            ? ParseBlockedEntries(_blockedMods).Global
+            : _allowMods.ToList();
+        var picker = new OnlineModPickerWindow(isBanMode ? "选择禁用模组" : "选择允许的可选模组", mods, isBanMode, players, preselected);
+        var result = await picker.ShowDialog<OnlineModPickerWindow.Result?>(this);
+        if (result == null) return;
+
+        if (isBanMode)
+        {
+            if (result.ScopedPlayerIds.Count > 0)
+            {
+                string suffix = " @" + string.Join(",", result.ScopedPlayerIds);
+                foreach (string pkg in result.SelectedPackageIds)
+                {
+                    if (!_blockedMods.Any(x => x.StartsWith(pkg + " @", StringComparison.OrdinalIgnoreCase) || string.Equals(x, pkg, StringComparison.OrdinalIgnoreCase)))
+                        _blockedMods.Add(pkg + suffix);
+                }
+            }
+            else
+            {
+                foreach (string pkg in result.SelectedPackageIds)
+                    AddUnique(_blockedMods, pkg);
+            }
+        }
+        else
+        {
+            foreach (string pkg in result.SelectedPackageIds)
+                AddUnique(_allowMods, pkg);
+        }
     }
 
     private void UpdateRequiredModsSummary()
@@ -468,6 +835,11 @@ internal sealed class MainWindow : Window
             PublicDirectoryUrl = _config.PublicDirectoryUrl,
             EnablePublicDirectoryHost = _config.EnablePublicDirectoryHost,
             PublicDirectoryPort = _config.PublicDirectoryPort,
+            EnableWebPanel = _config.EnableWebPanel,
+            WebPanelBindAddress = _config.WebPanelBindAddress,
+            WebPanelPort = _config.WebPanelPort,
+            WebPanelUsername = _config.WebPanelUsername,
+            WebPanelPassword = _config.WebPanelPassword,
             EnableMotionPreview = _config.EnableMotionPreview,
             LanDiscoveryPort = _config.LanDiscoveryPort,
             BlockDevMode = _config.BlockDevMode,
@@ -568,6 +940,11 @@ internal sealed class MainWindow : Window
         _config.PublicDirectoryUrl = imported.PublicDirectoryUrl;
         _config.EnablePublicDirectoryHost = imported.EnablePublicDirectoryHost;
         _config.PublicDirectoryPort = imported.PublicDirectoryPort;
+        _config.EnableWebPanel = imported.EnableWebPanel;
+        _config.WebPanelBindAddress = imported.WebPanelBindAddress;
+        _config.WebPanelPort = imported.WebPanelPort;
+        _config.WebPanelUsername = imported.WebPanelUsername;
+        _config.WebPanelPassword = imported.WebPanelPassword;
         _config.BlockDevMode = imported.BlockDevMode;
         _config.EnforceModPolicy = imported.EnforceModPolicy;
         _config.CoopJoinRejectCooldownSeconds = imported.CoopJoinRejectCooldownSeconds;
@@ -608,9 +985,16 @@ internal sealed class MainWindow : Window
         { AppendLog("[GUI][错误] 目录服务端口范围必须为 1~65535。"); return false; }
         if (_hostDirectoryCheck.IsChecked == true && dirPort == port)
         { AppendLog("[GUI][错误] 目录服务端口不能与游戏端口相同。"); return false; }
+        int webPort = int.TryParse(_webPanelPortBox.Text, out int wp) && wp is >= 1 and <= 65535 ? wp : ProtocolConstants.DefaultWebPanelPort;
+        if (_webPanelCheck.IsChecked == true && (webPort == port || (_hostDirectoryCheck.IsChecked == true && webPort == dirPort)))
+        { AppendLog("[GUI][错误] Web 管理面板端口不能与游戏或目录端口相同。"); return false; }
 
         _config.BindAddress = (_bindAddrBox.Text ?? "0.0.0.0").Trim();
         _config.Port = port;
+        _config.EnableWebPanel = _webPanelCheck.IsChecked == true;
+        _config.WebPanelPort = webPort;
+        _config.WebPanelUsername = string.IsNullOrWhiteSpace(_webPanelUserBox.Text) ? "admin" : _webPanelUserBox.Text.Trim();
+        _config.WebPanelPassword = _webPanelPassBox.Text ?? "";
         _config.AdminPlayerIds = new HashSet<string>(_adminIds.Where(s => !string.IsNullOrWhiteSpace(s)), StringComparer.OrdinalIgnoreCase);
 
         var (globalBans, scopedBans) = ParseBlockedEntries(_blockedMods);
@@ -712,6 +1096,9 @@ internal sealed class MainWindow : Window
         catch (Exception ex) { AppendLog($"[GUI][警告] 停止异常：{ex.Message}"); }
         _toggleBtn.Content = "启动服务端";
         _players.Clear();
+        _monitorPlayers.Clear();
+        _monitorColonies.Clear();
+        _kpiText.Text = "服务端未启动";
         AppendLog("[GUI] 服务端已停止。");
         UpdateStatus();
     }
@@ -726,17 +1113,61 @@ internal sealed class MainWindow : Window
         AppendLog($"> {cmd}\n{output}");
     }
 
+    private static string FormatBytesPerSec(double bps) =>
+        bps >= 1048576 ? $"{bps / 1048576.0:0.00} MB/s" : bps >= 1024 ? $"{bps / 1024.0:0.0} KB/s" : $"{bps:0} B/s";
+
+    private static string FormatBytesTotal(long bytes) =>
+        bytes >= 1048576 ? $"{bytes / 1048576.0:0.00} MB" : $"{bytes / 1024.0:0.0} KB";
+
     private void RefreshPlayersAndStatus()
     {
+        if (Environment.TickCount64 >= _resetConfirmUntilMs && _resetConfirmUntilMs != 0)
+        {
+            _resetConfirmUntilMs = 0;
+            _resetWorldBtn.Content = "清空世界存档";
+        }
         if (_host == null) return;
-        var list = _host.GetOnlinePlayersSnapshot();
+        var metrics = _host.GetMetricsSnapshot();
+        var up = TimeSpan.FromSeconds(metrics.UptimeSeconds);
+        _kpiText.Text = $"运行 {(int)up.TotalHours:00}:{up.Minutes:00}:{up.Seconds:00}  ·  内存 {metrics.MemoryMb:0.0} MB  ·  在线 {metrics.OnlinePlayers}/{metrics.MaxPlayers}  ·  殖民地 {metrics.SettlementCount}  ·  镜像流 {metrics.ActiveReplicaViewers}\n上传 {FormatBytesPerSec(metrics.TotalSentBytesPerSec)}（累计 {FormatBytesTotal(metrics.TotalWireSent)}）  ·  下载 {FormatBytesPerSec(metrics.TotalRecvBytesPerSec)}（累计 {FormatBytesTotal(metrics.TotalWireReceived)}）";
+
+        string? selId = (_monitorPlayerList.SelectedItem as PlayerItem)?.PlayerId;
         _players.Clear();
-        foreach (var p in list)
-            _players.Add(new PlayerItem(p.PlayerId, $"{p.DisplayName} ({p.PlayerId}) | 角色={p.Role} | 模式={p.Mode} | {p.PingMs}ms"));
-        UpdateStatus();
+        _monitorPlayers.Clear();
+        PlayerItem? restoreSel = null;
+        foreach (var p in metrics.Players)
+        {
+            var basic = new PlayerItem(p.PlayerId, $"{p.DisplayName} ({p.PlayerId}) | 角色={p.Role} | 模式={p.Mode} | {p.PingMs}ms");
+            var detail = new PlayerItem(p.PlayerId, $"{p.DisplayName} [{p.Role}] · {p.PingMs}ms · ↑{FormatBytesPerSec(p.SentBytesPerSec)} ↓{FormatBytesPerSec(p.RecvBytesPerSec)} · 累计↑{FormatBytesTotal(p.TotalWireSent)} ↓{FormatBytesTotal(p.TotalWireReceived)} · 模组 {p.ModCount}");
+            _players.Add(basic);
+            _monitorPlayers.Add(detail);
+            if (selId != null && string.Equals(p.PlayerId, selId, StringComparison.OrdinalIgnoreCase))
+                restoreSel = detail;
+        }
+        if (restoreSel != null) _monitorPlayerList.SelectedItem = restoreSel;
+
+        _monitorColonies.Clear();
+        foreach (var s in metrics.Settlements)
+            _monitorColonies.Add($"{s.SettlementName} · 房主 {s.OwnerName} · {s.ColonistCount}人 · 财富 {s.Wealth} · 第{s.DaysPassed}天 · {(s.CoopOpen ? "开放共管" : "私有")}{(s.UnderRaid ? " · 遇袭中" : "")}");
+
+        var chat = _host.GetRecentChat();
+        string chatText = string.Join(Environment.NewLine, chat.Select(c =>
+            $"[{DateTimeOffset.FromUnixTimeSeconds(c.UnixTime).ToLocalTime():HH:mm:ss}] [{c.Channel}] {c.SenderName}{(string.IsNullOrEmpty(c.TargetName) ? "" : "→" + c.TargetName)}: {c.Text}"));
+        if (_chatLogBox.Text != chatText)
+        {
+            _chatLogBox.Text = chatText;
+            _chatLogBox.CaretIndex = chatText.Length;
+        }
+
+        if (_webPanelPassBox.Text != _config.WebPanelPassword && !string.IsNullOrEmpty(_config.WebPanelPassword))
+            _webPanelPassBox.Text = _config.WebPanelPassword;
+
+        SyncAdminsFromConfig();
+        UpdateWorldStatusText();
+        UpdateStatus(metrics);
     }
 
-    private void UpdateStatus()
+    private void UpdateStatus(ServerMetricsSnapshot? metrics = null)
     {
         if (_host == null)
         {
@@ -745,10 +1176,11 @@ internal sealed class MainWindow : Window
         }
         else
         {
-            int online = _host.GetOnlinePlayersSnapshot().Count;
-            string extra = _host.BoundDirectoryPort > 0 ? $" · 目录服 :{_host.BoundDirectoryPort}" : "";
+            metrics ??= _host.GetMetricsSnapshot();
+            string extra = _host.BoundDirectoryPort > 0 ? $" · 目录 :{_host.BoundDirectoryPort}" : "";
+            if (_host.BoundWebPanelPort > 0) extra += $" · Web :{_host.BoundWebPanelPort}";
             if (_host.IsAdvertisingPublic) extra += " · 公网已公开";
-            _statusBadge.Text = $"● 运行中 · {_config.BindAddress}:{_host.BoundPort} · 在线 {online}/{_config.MaxPlayers} · 禁用模组 {_config.ModPolicy.BlockedModIds.Count}{extra}";
+            _statusBadge.Text = $"● 运行中 · {_config.BindAddress}:{_host.BoundPort} · 在线 {metrics.OnlinePlayers}/{_config.MaxPlayers} · ↑{FormatBytesPerSec(metrics.TotalSentBytesPerSec)} ↓{FormatBytesPerSec(metrics.TotalRecvBytesPerSec)}{extra}";
             _statusBadge.Foreground = new SolidColorBrush(Color.Parse("#86EFAC"));
         }
     }

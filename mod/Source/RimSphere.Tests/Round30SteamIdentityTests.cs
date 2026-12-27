@@ -11,23 +11,23 @@ public sealed class Round30SteamIdentityTests
     public void DefaultPlayerNamePrefersSteamMigratesSystemNameAndNeverFallsBackToOsUser()
     {
         // Empty name prefers Steam, falls back to Colonist (never OS username).
-        Assert.Equal("GuYuan-V-", PlayerIdentityRules.ResolveDefaultPlayerName("", false, "GuYuan-V-", "GuYuan"));
-        Assert.Equal("Colonist", PlayerIdentityRules.ResolveDefaultPlayerName("", false, "", "GuYuan"));
+        Assert.Equal("StarPlayer", PlayerIdentityRules.ResolveDefaultPlayerName("", false, "StarPlayer", "Star"));
+        Assert.Equal("Colonist", PlayerIdentityRules.ResolveDefaultPlayerName("", false, "", "Star"));
 
         // Legacy OS username (not locked) auto-migrates to Steam name or Colonist.
-        Assert.Equal("GuYuan-V-", PlayerIdentityRules.ResolveDefaultPlayerName("GuYuan", false, "GuYuan-V-", "GuYuan"));
-        Assert.Equal("Colonist", PlayerIdentityRules.ResolveDefaultPlayerName("GuYuan", false, "", "GuYuan"));
+        Assert.Equal("StarPlayer", PlayerIdentityRules.ResolveDefaultPlayerName("Star", false, "StarPlayer", "Star"));
+        Assert.Equal("Colonist", PlayerIdentityRules.ResolveDefaultPlayerName("Star", false, "", "Star"));
 
         // Explicit custom name (locked) is preserved even if it happens to match OS username.
-        Assert.Equal("GuYuan", PlayerIdentityRules.ResolveDefaultPlayerName("GuYuan", true, "GuYuan-V-", "GuYuan"));
-        Assert.Equal("MyNick", PlayerIdentityRules.ResolveDefaultPlayerName("MyNick", true, "GuYuan-V-", "GuYuan"));
+        Assert.Equal("Star", PlayerIdentityRules.ResolveDefaultPlayerName("Star", true, "StarPlayer", "Star"));
+        Assert.Equal("MyNick", PlayerIdentityRules.ResolveDefaultPlayerName("MyNick", true, "StarPlayer", "Star"));
 
         // CoopLab profiles never pull Steam name.
-        Assert.Equal("Owner", PlayerIdentityRules.ResolveDefaultPlayerName("Owner", false, "GuYuan-V-", "GuYuan", allowSteam: false));
-        Assert.Equal("Friend", PlayerIdentityRules.ResolveDefaultPlayerName("Friend", false, "GuYuan-V-", "GuYuan", allowSteam: false));
+        Assert.Equal("Owner", PlayerIdentityRules.ResolveDefaultPlayerName("Owner", false, "StarPlayer", "Star", allowSteam: false));
+        Assert.Equal("Friend", PlayerIdentityRules.ResolveDefaultPlayerName("Friend", false, "StarPlayer", "Star", allowSteam: false));
 
         // Sanitizes unsafe characters and caps at 32 chars.
-        string sanitized = PlayerIdentityRules.ResolveDefaultPlayerName("", false, "<Tag>abcdefghijklmnopqrstuvwxyz1234567890", "GuYuan");
+        string sanitized = PlayerIdentityRules.ResolveDefaultPlayerName("", false, "<Tag>abcdefghijklmnopqrstuvwxyz1234567890", "Star");
         Assert.DoesNotContain("<", sanitized);
         Assert.DoesNotContain(">", sanitized);
         Assert.Equal(32, sanitized.Length);
@@ -81,7 +81,7 @@ public sealed class Round30SteamIdentityTests
             {
                 GameVersion = "1.7.5041",
                 PlayerId = playerId,
-                DisplayName = "GuYuan-V-"
+                DisplayName = "StarPlayer"
             });
             var welcome = await WaitFor<WelcomePacket>(first);
             Assert.Equal(playerId, welcome.AssignedPlayerId);
@@ -112,7 +112,7 @@ public sealed class Round30SteamIdentityTests
                 GameVersion = "1.7.5041",
                 PlayerId = playerId,
                 AuthToken = issuedToken,
-                DisplayName = "GuYuan-V-"
+                DisplayName = "StarPlayer"
             });
             var welcome = await WaitFor<WelcomePacket>(back);
             Assert.Equal(playerId, welcome.AssignedPlayerId);

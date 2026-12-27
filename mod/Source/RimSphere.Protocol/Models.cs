@@ -12,6 +12,10 @@ public sealed class WorldParamsDto
     public float Pollution { get; set; } = 0.05f;
     public List<string> FactionDefs { get; set; } = new();
     public List<string> ActiveDlcIds { get; set; } = new();
+    // Optional world-setup extras (JSON-persisted; sent explicitly in Welcome/SettlementRegister trailing bytes to keep binary layout compatible).
+    public string StorytellerDefName { get; set; } = string.Empty;
+    public string DifficultyDefName { get; set; } = string.Empty;
+    public int DefaultMapSize { get; set; } = 0;
 
     public void Write(BinaryPackWriter w)
     {
