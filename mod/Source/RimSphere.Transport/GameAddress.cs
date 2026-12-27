@@ -53,6 +53,31 @@ internal sealed record GameRoute(GameAddress Service, string DialHost, int DialP
 
 internal sealed class GameDiscovery
 {
+    // https://www.cloudflare.com/ips-v4 and /ips-v6. Only infer the protocol
+    // for the default game service, never override SRV, IPs or custom ports.
+    private static readonly IPNetwork[] EdgeRanges = new[]
+    {
+        "173.245.48.0/20","103.21.244.0/22","103.22.200.0/22","103.31.4.0/22",
+        "141.101.64.0/18","108.162.192.0/18","190.93.240.0/20","188.114.96.0/20",
+        "197.234.240.0/22","198.41.128.0/17","162.158.0.0/15","104.16.0.0/13",
+        "104.24.0.0/14","172.64.0.0/13","131.0.72.0/22","2400:cb00::/32",
+        "2606:4700::/32","2803:f800::/32","2405:b500::/32","2405:8100::/32",
+        "2a06:98c0::/29","2c0f:f248::/32"
+    }.Select(IPNetwork.Parse).ToArray();
+
+    internal async Task<GameRoute> SelectTransportAsync(GameRoute route, IPAddress[] addresses, CancellationToken ct)
+    {
+        if (route.Service.Secure || route.ViaSrv || route.MotionDomain == null ||
+            route.DialPort != ProtocolConstants.DefaultPort) return route;
+        // Fake-IP is a routing handle. Ask only for the eligible public name,
+        // and keep dialing the system's addresses so the user's TUN rules apply.
+        var answers = addresses;
+        if (answers.Length > 0 && answers.All(PublicRoomListing.IsFakeIp))
+            answers = await LookupPublic(route.DialHost, ct).ConfigureAwait(false);
+        if (answers.Length == 0 || !answers.All(a => EdgeRanges.Any(net => net.Contains(a)))) return route;
+        return route with { Service = new GameAddress(route.Service.Host, 443, true), DialPort = 443 };
+    }
+
     private static readonly Lazy<LookupClient> Resolver = new(() => new LookupClient(new LookupClientOptions
     {
         Timeout = TimeSpan.FromMilliseconds(900), Retries = 0, UseCache = true,

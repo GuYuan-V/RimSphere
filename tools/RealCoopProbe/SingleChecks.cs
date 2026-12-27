@@ -186,6 +186,8 @@ internal static partial class Trial
             SingleStep("WORK", () => SingleWork(map, singlePawn!));
             SingleStep("ZONES", () => SingleZones(map));
             SingleStep("BUILD", () => SingleBuild(map));
+            SingleStep("HOST_WORK_ORDERS", () => SingleOrders(map));
+            SingleStep("HOST_ENERGY", () => SingleEnergy(map));
             SingleStep("PRODUCTION", () => SingleProduction(map));
             SingleStep("ITEMS", () => SingleItems(map));
             SingleStep("PAWN_HEALTH", () => SingleHealth(map));

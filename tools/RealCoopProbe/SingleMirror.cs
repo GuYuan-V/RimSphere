@@ -58,6 +58,7 @@ internal static partial class Trial
             AccessTools.Method(fog, "Apply").Invoke(null, [map, new byte[size * size / 8]]);
             Find.ColonistBar.MarkColonistsDirty();
             var original = map.mapPawns.FreeColonistsSpawned.Single();
+            SingleStep("MIRROR_WORK", () => MirrorWork(map, original, look.ThingId));
             SingleAssert("WORLD_HOME_COORD", Viewer.ActiveParent is { Spawned: true } parent &&
                 parent.Tile.tileId == destination && parent.Map == map && parent.SettlementKey == key);
             SingleStep("WORLD_REGISTRY", () =>

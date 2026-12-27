@@ -185,7 +185,8 @@ public static class RimSphereRuntime
             if (!LocalServerRunning) SteamRoomDirectory.Stop();
             var (host, port, secure) = service;
             // Public directories and Steam store host and port, not a URI.
-            if ((requirePublicAddress || listedDomain) && port == 443) secure = true;
+            if (port == 443 && (requirePublicAddress || listedDomain || !System.Net.IPAddress.TryParse(host, out _)))
+                secure = true;
             // Preserve a previously verified WSS login if the local resolver temporarily loses SRV.
             if (!secure && port == ProtocolConstants.DefaultPort && !PublicDirectoryClient.HasExplicitPort(address) &&
                 RimSphereMod.Settings.AccountFor(new GameAddress(host, 443, true).Key).AuthToken.Length != 0)

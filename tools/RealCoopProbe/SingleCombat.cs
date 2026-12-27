@@ -87,14 +87,22 @@ internal static partial class Trial
         {
             shot.Launch(shooter, dummy, dummy, ProjectileHitFlags.IntendedTarget, true, rifle);
             var advance = AccessTools.Method(typeof(Projectile), "TickInterval", [typeof(int)]);
-            advance.Invoke(shot, [1]);
-            var flight = ReadFrame(1);
+            // Sample before the first movement, then require a real flight and
+            // exactly one recoil even when the launch frame is stationary.
+            var idle = ReadFrame(1);
+            SingleAssert("COMBAT_LAUNCH_STILL", !idle.CombatVisuals.Any(e => e.Kind == CombatVisualKind.ProjectileFlight));
+            advance.Invoke(shot, [2]);
+            var flight = ReadFrame(2);
+            Log($"RIFLE_SAMPLE spawned={shot.Spawned} shooter={shot.Launcher == shooter} " +
+                $"from={shooter.Position} to={target} at={(shot.Spawned ? shot.ExactPosition.ToString() : "gone")} " +
+                $"speed={round.projectile.speed} marks=" + string.Join(",", flight.CombatVisuals.Select(e =>
+                    $"{e.Kind} {e.StartX:F2}/{e.TargetX:F2} dt={e.DurationTicks}")));
             SingleAssert("COMBAT_RIFLE_FLIGHT", shot.Spawned && shot.Launcher == shooter &&
                 flight.CombatVisuals.Any(e => e.Kind == CombatVisualKind.ProjectileFlight &&
                     e.StartX >= shooter.Position.x && e.StartX < shooter.Position.x + 1 &&
-                    e.TargetX > e.StartX && e.TargetX < target.x && e.DurationTicks > 0));
+                    e.TargetX > e.StartX && e.TargetX < target.x && e.DurationTicks == 2));
             for (int i = 0; i < 90 && shot.Spawned; i++) advance.Invoke(shot, [1]);
-            var impact = ReadFrame(2);
+            var impact = ReadFrame(3);
             SingleAssert("COMBAT_RIFLE_IMPACT", !shot.Spawned && impact.CombatVisuals.Any(e =>
                 e.Kind == CombatVisualKind.ProjectileImpact && (int)e.TargetX == target.x && (int)e.TargetZ == target.z));
             SingleAssert("COMBAT_TARGET_INJURED", dummy.Dead ||
@@ -106,8 +114,8 @@ internal static partial class Trial
             SingleAssert("COMBAT_REPLICA_CONTACT", timeline.Marks.Any(m => m.Fx.IsContact));
             var fx = AccessTools.Method(typeof(ReplicaHostSampler), "PresentationFor").Invoke(null, [map])!;
             var pending = (List<MapDeltaEvent>)AccessTools.Field(fx.GetType(), "pending").GetValue(fx)!;
-            SingleAssert("COMBAT_RIFLE_RECOIL_EVENT", pending.Any(e => e.Kind == MapDeltaEventKind.PawnEffect &&
-                e.Flags == (byte)ReplicaCue.Fire && e.ThingId == shooter.thingIDNumber));
+            SingleAssert("COMBAT_RIFLE_RECOIL_EVENT", pending.Count(e => e.Kind == MapDeltaEventKind.PawnEffect &&
+                e.Flags == (byte)ReplicaCue.Fire && e.ThingId == shooter.thingIDNumber) == 1);
         }
         finally { if (shot.Spawned) shot.Destroy(DestroyMode.Vanish); }
     }

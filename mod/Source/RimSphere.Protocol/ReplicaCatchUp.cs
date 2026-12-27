@@ -58,6 +58,8 @@ public static class ReplicaCatchUp
             }
             if (frame.HasRightPanelSync)
             {
+                // Targets use indices in this panel only. Keep all letters separately.
+                events.RemoveAll(e => e.Kind == MapDeltaEventKind.AlertTarget);
                 merged.HasRightPanelSync = true;
                 merged.HostAlerts = frame.HostAlerts;
                 // Keep all arrivals while loading. Only the active alert list

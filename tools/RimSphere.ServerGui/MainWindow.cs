@@ -83,7 +83,7 @@ internal sealed class MainWindow : Window
 
     public MainWindow()
     {
-        Title = "星环共境服务端管理器 v6.31 (RimSphere Server GUI)";
+        Title = "星环共境服务端管理器 v6.32 (RimSphere Server GUI)";
         Width = 940;
         Height = 680;
         MinWidth = 780;
@@ -145,7 +145,7 @@ internal sealed class MainWindow : Window
                         Spacing = 2,
                         Children =
                         {
-                            new TextBlock { Text = "星环共境服务端管理器 v6.31", FontSize = 18, FontWeight = FontWeight.Bold },
+                            new TextBlock { Text = "星环共境服务端管理器 v6.32", FontSize = 18, FontWeight = FontWeight.Bold },
                             _statusBadge
                         }
                     }

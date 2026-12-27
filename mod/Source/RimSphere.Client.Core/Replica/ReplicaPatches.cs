@@ -510,6 +510,8 @@ public static class Patch_ReplicaAlertsOnGUI
                 {
                     GUI.DrawTexture(rect, AlertBGTexHighlight);
                     hovered = a;
+                    if (Widgets.ButtonInvisible(rect, doMouseoverSound: false))
+                        ReplicaAlertNavigation.Jump(Find.CurrentMap, a);
                 }
 
                 curY += h;

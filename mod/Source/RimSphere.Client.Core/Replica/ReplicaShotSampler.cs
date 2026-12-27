@@ -151,8 +151,13 @@ internal sealed class ReplicaShotSampler
 
     private void Emit(Thing shot, Flight f, Vector3 point, bool landed, int tick, bool removed)
     {
+        // Launch and sampling can occur before the first visible displacement.
+        // Do not consume the one-shot recoil cue or reset the segment start yet.
+        var delta = point - f.Last;
+        if (f.First && !removed && !landed && !f.Contact &&
+            delta.x * delta.x + delta.z * delta.z <= .00001f) return;
         if (f.First && shot is Projectile { Launcher: Pawn pawn } && pawn.Spawned)
-            ReplicaEffectSampler.Attack(pawn, ReplicaCue.Fire, point - f.Last);
+            ReplicaEffectSampler.Attack(pawn, ReplicaCue.Fire, delta);
         var kind = f.Hit != null ? ProjectileImpact : landed || f.Contact ? ProjectileLanding :
             removed ? ProjectileEnd : ProjectileFlight;
         if (_pending.Count < ShotLimit && (kind != ProjectileFlight || (point - f.Last).sqrMagnitude > 0.00001f))

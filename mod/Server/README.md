@@ -11,12 +11,12 @@
 **Linux** 使用常见的 glibc x86-64 系统。用普通用户在可写目录中解压，以下命令中的文件名以实际下载的版本为准。
 
 ```sh
-tar -xzf RimSphere-Server-CLI-v6.31-linux-x64.tar.gz
+tar -xzf RimSphere-Server-CLI-v6.32-linux-x64.tar.gz
 cd RimSphere-Server
 ./start-server.sh
 ```
 
-如果复制文件后丢失了权限，运行 `chmod +x start-server.sh RimSphere.Server`。建议使用发行版提供的 ICU 和 OpenSSL 系统库。Alpine 与 ARM 主机需要不同的构建。
+如果复制文件后丢失了权限，运行 `chmod +x start-server.sh RimSphere.Server`。建议使用发行版提供的 ICU 和 OpenSSL 系统库。精简 Linux 缺少 ICU 时，启动脚本会仅为本次服务端进程启用固定区域格式，按语言排序等行为会受限。Alpine 与 ARM 主机需要不同的构建。
 
 ## 先让服主登录，再邀请朋友
 
@@ -29,7 +29,7 @@ cd RimSphere-Server
 
 ## 域名与快传
 
-房主、共管玩家与独立服务端均建议用 v6.31。直连仍用 `IP:25670` 或 `域名:端口`。服务端在游戏 TCP 端口上同时接受普通数据和 WebSocket 升级请求。公网 WSS 需要前置 TLS 终端，管理面板与公网目录端口不能代替游戏端口。
+房主、共管玩家与独立服务端均建议用 v6.32。直连仍用 `IP:25670` 或 `域名:端口`。服务端在游戏 TCP 端口上同时接受普通数据和 WebSocket 升级请求。公网 WSS 需要前置 TLS 终端，管理面板与公网目录端口不能代替游戏端口。
 
 ### 保留 Cloudflare 橙云
 
@@ -50,14 +50,23 @@ location = /rimsphere {
 
 ### 只填域名
 
-在 DNS 控制台中为 `play.example.com` 添加 [SRV 记录](https://developers.cloudflare.com/dns/manage-dns-records/reference/dns-record-types/)。如果面板自动补上区域名，只填相对名称。优先级和权重均可填 0。
+使用普通橙云时先完成上面的回源设置。没有主 SRV 记录时，客户端会检查默认端口域名的解析结果。如果所有地址都属于 Cloudflare 公布的代理地址段，则自动用 WSS 443。想明确指定入口时，可以在 DNS 控制台中为 `play.example.com` 添加 [SRV 记录](https://developers.cloudflare.com/dns/manage-dns-records/reference/dns-record-types/)。如果面板自动补上区域名，只填相对名称。优先级和权重均可填 0。
 
 | 用途 | 名称 | 端口 | 目标 |
 | --- | --- | ---: | --- |
 | 橙云 WSS | `_rimsphere._tcp.play` | 443 | `play.example.com` |
 | 可选的 UDP 快传 | `_rimsphere._udp.play` | 25670 | `fast.example.com` |
 
-普通 TCP 服将第一条改为实际游戏端口和能直连的目标域名，例如 `25670 game.example.com`。主记录的 443 在本模组中表示 WSS，TLS 校验使用玩家输入的域名。显式 `wss://` 不会回落到明文 TCP。直连 IP、局域网主机名及指定非默认 TCP 端口沿用直连设置。没有主记录的普通域名沿用 TCP 25670。解析用系统配置的 DNS 服务器。仅当公网列表的域名得到 Fake-IP 且没有可用公网地址时，客户端将该域名交给 Cloudflare DNS over HTTPS 复查 IPv4 地址。无法得到公网地址时拒绝连接。
+普通 TCP 服将第一条改为实际游戏端口和能直连的目标域名，例如 `25670 game.example.com`。域名的 443 在本模组中表示 WSS，TLS 校验使用玩家输入的域名。WSS 失败不会回落到明文 TCP。直连 IP、局域网主机名及普通 TCP 的自定义端口沿用原设置。没有主记录的普通域名沿用 TCP 25670。
+
+域名首先使用系统 DNS。对符合公网域名格式、未指定其他端口且只解析到 Fake-IP 的手动连接，客户端通过 Cloudflare DNS over HTTPS 复查该域名的 IPv4 地址以识别橙云，实际连接仍使用本机代理路由。公网列表连接只能使用已验证的公网地址。可以直接填 `wss://play.example.com` 指定传输方式。
+
+### 橙云连接排查
+
+1. 先在服务端确认游戏端口已监听，房间已设置密码。1Panel 上可为游戏域名单独配置 HTTPS 网站，开启 WebSocket，并将上面的配置放入对应的服务器块。若使用容器，`127.0.0.1` 仅在反代与游戏共享网络命名空间时才指向同一台主机。
+2. 遇到 [HTTP 522](https://developers.cloudflare.com/support/troubleshooting/http-status-codes/cloudflare-5xx-errors/error-522/) 时，检查该域名实际指向的源站是否能接收来自 Cloudflare 的连接。单加 SRV 无法建立回源转发。使用 Tunnel 时在该服务器上将公开主机名路由到游戏 HTTP 服务，保持管理端口私有。
+3. 可在服务端使用官方 [Quick Tunnel](https://developers.cloudflare.com/tunnel/get-started/quick-tunnels/) 做临时验证。运行 `cloudflared tunnel --url http://127.0.0.1:25670`，在模组中填写生成的随机主机名。该入口在进程运行期间可从公网访问，仅用于有密码的测试房间。完成后停止临时隧道，正式房间使用持久入口。
+4. 收到 `WrongPassword` 表示游戏服务器已回应，请核对房间密码。服务器面板密码和房间密码是两项独立设置。
 
 ### 单独启用 UDP
 

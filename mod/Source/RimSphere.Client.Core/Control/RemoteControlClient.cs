@@ -316,6 +316,7 @@ public static partial class RemoteControlClient
         Designator_Cancel => "Cancel",
         Designator_Deconstruct => DesignationDefOf.Deconstruct.defName,
         Designator_Uninstall => DesignationDefOf.Uninstall.defName,
+        Designator_MineVein => DesignationDefOf.MineVein.defName,
         Designator_Mine => DesignationDefOf.Mine.defName,
         Designator_PlantsCut => DesignationDefOf.CutPlant.defName,
         Designator_PlantsHarvest => DesignationDefOf.HarvestPlant.defName,

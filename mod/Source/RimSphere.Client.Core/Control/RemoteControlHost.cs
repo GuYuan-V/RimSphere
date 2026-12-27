@@ -434,6 +434,47 @@ public static partial class RemoteControlHost
         SendReply(cmd, placed > 0, placed > 0 ? $"已放置 {placed} 处「{buildable.LabelCap}」蓝图" : "所选位置无法放置蓝图。");
     }
 
+    internal static bool ApplyWorkOrder(Map map, IntVec3 cell, RemoteCommandPacket cmd, Designator_Cancel cancel)
+    {
+        if (!cell.InBounds(map) || Find.CurrentMap != map || ReplicaClientManager.IsReplicaMap(map)) return false;
+        if (cmd.DefName == "CancelThing")
+        {
+            if (cmd.ClickedThingIds.Count != 1 || cmd.PackedCells.Count != 1) return false;
+            var things = cell.GetThingList(map);
+            Thing? target = things.Find(t => t.thingIDNumber == cmd.ClickedThingIds[0]);
+            // The first material delivery replaces the blueprint with a new ID.
+            // Never cancel a finished building or a different project in this cell.
+            target ??= things.Find(t => t is Frame frame && frame.Position == cell &&
+                ConstructionTransition.Matches(frame, cmd.ClickedThingIds[0]));
+            if (target == null || !cancel.CanDesignateThing(target).Accepted ||
+                (target is Frame or Blueprint && target.Faction != Faction.OfPlayer)) return false;
+            cancel.DesignateThing(target);
+            return true;
+        }
+        if (cmd.DefName == "Cancel")
+        {
+            if (!cancel.CanDesignateCell(cell).Accepted) return false;
+            cancel.DesignateSingleCell(cell);
+            return true;
+        }
+        var manager = map.designationManager;
+        var rock = cell.GetFirstMineable(map);
+        if (cmd.DefName == DesignationDefOf.MineVein.defName)
+        {
+            if (cell.Fogged(map) || rock?.def.building?.veinMineable != true ||
+                manager.DesignationAt(cell, DesignationDefOf.MineVein) != null) return false;
+            Designator_MineVein.FloodFillDesignations(cell, map, rock.def);
+            return true;
+        }
+        // Do not inherit the host's instant-mining debug mode for a guest order.
+        if (cmd.DefName != DesignationDefOf.Mine.defName || (rock == null && !cell.Fogged(map)) ||
+            manager.DesignationAt(cell, DesignationDefOf.Mine) != null ||
+            manager.DesignationAt(cell, DesignationDefOf.MineVein) != null) return false;
+        manager.AddDesignation(new Designation(cell, DesignationDefOf.Mine));
+        manager.TryRemoveDesignation(cell, DesignationDefOf.SmoothWall);
+        return true;
+    }
+
     private static void ExecuteDesignateOrder(Map map, RemoteCommandPacket cmd)
     {
         string order = cmd.DefName;
@@ -446,6 +487,8 @@ public static partial class RemoteControlHost
         }
         int applied = 0;
         int limit = Math.Min(cmd.PackedCells.Count, 1024);
+        var cancel = order is "Cancel" or "CancelThing" || order == DesignationDefOf.Mine.defName ||
+            order == DesignationDefOf.MineVein.defName ? new Designator_Cancel() : null;
         Designator_Plants? plants = order == "HarvestWood" ? new Designator_PlantsHarvestWood()
             : order == DesignationDefOf.HarvestPlant.defName ? new Designator_PlantsHarvest()
             : order == DesignationDefOf.CutPlant.defName ? new Designator_PlantsCut() : null;
@@ -456,6 +499,11 @@ public static partial class RemoteControlHost
             IntVec3 cell = new IntVec3(cx, 0, cz);
             if (!cell.InBounds(map)) continue;
 
+            if (cancel != null)
+            {
+                if (ApplyWorkOrder(map, cell, cmd, cancel)) applied++;
+                continue;
+            }
             if (plants != null)
             {
                 if (plants.CanDesignateCell(cell).Accepted)
@@ -486,21 +534,6 @@ public static partial class RemoteControlHost
                     {
                         map.designationManager.AddDesignation(new Designation(cell, smoothDef));
                         applied++;
-                    }
-                    break;
-                case "Cancel":
-                    foreach (var d in map.designationManager.AllDesignationsAt(cell).ToList())
-                    {
-                        map.designationManager.RemoveDesignation(d);
-                        applied++;
-                    }
-                    foreach (var t in cell.GetThingList(map).ToList())
-                    {
-                        if (t is Blueprint || t is Frame)
-                        {
-                            t.Destroy(DestroyMode.Cancel);
-                            applied++;
-                        }
                     }
                     break;
                 default:

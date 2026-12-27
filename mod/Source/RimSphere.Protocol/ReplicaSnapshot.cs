@@ -483,7 +483,11 @@ public enum MapDeltaEventKind : byte
     // Same event layout as earlier versions. Older clients skip unknown kinds.
     PawnSelectionPath = 10,
     SoundCue = 11,
-    PawnEffect = 12
+    PawnEffect = 12,
+    AlertTarget = 13,
+    MiningPage = 14,
+    PowerDevice = 15,
+    PowerCircuit = 16
 }
 
 public sealed class MapDeltaEvent

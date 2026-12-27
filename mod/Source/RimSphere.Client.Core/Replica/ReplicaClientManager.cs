@@ -501,6 +501,8 @@ public static partial class ReplicaClientManager
         HasSyncedHostLocation = false;
         HasSyncedHostTemp = false;
         HasSyncedHostAlerts = false;
+        ReplicaAlertNavigation.Reset();
+        ReplicaWorkState.ClearViewer();
         SyncedHostAlerts.Clear();
         _lastOpenedSettlementKey = string.Empty;
         _lastOpenedSnapshotId = 0;
@@ -1030,6 +1032,14 @@ public static partial class ReplicaClientManager
                     continue;
                 }
                 if (ev.Kind == MapDeltaEventKind.PawnDespawned) PendingPawns.Remove(ev.ThingId);
+                // Preserve the order snapshot -> live work state while the
+                // initial spawn and designation queues are still in flight.
+                if (_buildingThings && ev.Kind is MapDeltaEventKind.DesignationAdded or MapDeltaEventKind.DesignationRemoved
+                    or MapDeltaEventKind.PowerDevice or MapDeltaEventKind.PowerCircuit or MapDeltaEventKind.MiningPage)
+                {
+                    ProgressiveBuildQueue.Enqueue(() => ApplyDeltaEvent(map, ev));
+                    continue;
+                }
                 if (_buildingThings && ev.Kind == MapDeltaEventKind.ThingDespawned && !RemoteIdToLocal.ContainsKey(ev.ThingId))
                     PendingSnapshotDespawns.Add(ev.ThingId);
                 ApplyDeltaEvent(map, ev);
@@ -1192,6 +1202,7 @@ public static partial class ReplicaClientManager
     private static void ApplyHostRightPanel(List<RemoteAlertDto> alerts, List<RemoteLetterDto> letters)
     {
         SyncedHostAlerts = alerts ?? new List<RemoteAlertDto>();
+        ReplicaAlertNavigation.BeginPanel();
         HasSyncedHostAlerts = true;
 
         if (!ShouldIsolatePureCoopReplica || Find.LetterStack == null)
@@ -1856,8 +1867,17 @@ public static partial class ReplicaClientManager
         {
             switch (ev.Kind)
             {
+                case MapDeltaEventKind.AlertTarget:
+                    ReplicaAlertNavigation.Receive(ev);
+                    break;
+                case MapDeltaEventKind.MiningPage:
+                case MapDeltaEventKind.PowerCircuit:
+                case MapDeltaEventKind.PowerDevice:
+                    ReplicaWorkState.Apply(map, ev);
+                    break;
                 case MapDeltaEventKind.ThingDespawned:
                 case MapDeltaEventKind.PawnDespawned:
+                    ReplicaWorkState.Forget(ev.ThingId);
                     if (RemoteIdToLocal.TryGetValue(ev.ThingId, out var existing))
                     {
                         RemoteIdToLocal.Remove(ev.ThingId);

@@ -154,9 +154,10 @@ public sealed class RimSphereClientTransport : IDisposable
 
             var route = await _discovery.DiscoverAsync(input, requirePublicAddress,
                 connectCts.Token).ConfigureAwait(false);
+            var addresses = await _discovery.ResolveAsync(route.DialHost, requirePublicAddress, connectCts.Token).ConfigureAwait(false);
+            route = await _discovery.SelectTransportAsync(route, addresses, connectCts.Token).ConfigureAwait(false);
             session.Route = route.Label;
             session.Endpoint = route.Service.Key;
-            var addresses = await _discovery.ResolveAsync(route.DialHost, requirePublicAddress, connectCts.Token).ConfigureAwait(false);
             if (route.Service.Secure)
             {
                 conn = await GameWebSocket.ConnectAsync(host, route.DialPort, addresses, connectCts.Token, _webHandler?.Invoke()).ConfigureAwait(false);
@@ -267,10 +268,12 @@ public sealed class RimSphereClientTransport : IDisposable
                     $"连接 {session.Endpoint} 超时。请检查游戏端口、SRV 或 WSS 反向代理配置。"));
             }
         }
-        catch (System.Net.WebSockets.WebSocketException) when (conn == null)
+        catch (System.Net.WebSockets.WebSocketException ex) when (conn == null)
         {
             if (!ct.IsCancellationRequested)
-                session.Events.Enqueue(ClientTransportEvent.Disconnected("WSS 连接失败。请检查域名证书和 /rimsphere 转发。未降级为明文连接。"));
+                session.Events.Enqueue(ClientTransportEvent.Disconnected(
+                    $"WSS 连接失败（{session.Route}）。请检查证书及 /rimsphere 到游戏端口的 WebSocket 转发。未降级为明文连接。" +
+                    (ex.InnerException?.Message ?? ex.Message)));
         }
         catch (SocketException sockEx)
         {

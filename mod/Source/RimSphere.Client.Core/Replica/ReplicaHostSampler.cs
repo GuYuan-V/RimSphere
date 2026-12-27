@@ -62,6 +62,7 @@ public static class ReplicaHostSampler
         public byte? LastTimeSpeed;
         public string LastSentWeatherDef = string.Empty;
         public string LastRightPanelSig = string.Empty;
+        public ReplicaWorkState WorkState = new();
         public readonly HostLetterOutbox Letters = new();
 
         public void ResetForMap(Map newMap)
@@ -96,6 +97,7 @@ public static class ReplicaHostSampler
             LastTimeSpeed = null;
             LastSentWeatherDef = string.Empty;
             LastRightPanelSig = string.Empty;
+            WorkState = new();
             Letters.Clear();
         }
     }
@@ -535,6 +537,7 @@ public static class ReplicaHostSampler
                         sessionMap, initial: false, session.UsingViews ? session.Views : null);
                     if (batch.ColonyStatus.Fields is { } fields)
                         session.WildPlants.AppendChanges(sessionMap, fields, now);
+                    session.WorkState.Sample(sessionMap, session.PendingEvents, now);
                     session.Changes.Trim(batch.ColonyStatus, session.Requested);
                     session.Requested = false;
                     var fog = ReplicaFogSync.Capture(sessionMap);
@@ -560,13 +563,15 @@ public static class ReplicaHostSampler
             if (session.ViewerCount > session.HostileFoggedViewers.Count &&
                 (envSyncDue || session.Letters.Pending))
             {
-                var alerts = CaptureHostAlerts();
-                string rpSig = BuildRightPanelSig(alerts);
+                var targets = new List<MapDeltaEvent>();
+                var alerts = CaptureHostAlerts(sessionMap, targets);
+                string rpSig = BuildRightPanelSig(alerts, targets);
                 if (session.Letters.Pending || !string.Equals(rpSig, session.LastRightPanelSig, StringComparison.Ordinal))
                 {
                     pendingPanelSig = rpSig;
                     batch.HasRightPanelSync = true;
                     batch.HostAlerts = alerts;
+                    session.PendingEvents.AddRange(targets);
                     session.Letters.CopyBatchTo(batch.HostLetters);
                 }
             }
@@ -905,7 +910,10 @@ public static class ReplicaHostSampler
         {
             snap.ColonyStatus = ReplicaReadouts.Capture(map, initial: true);
             snap.WorkProgress = ReplicaWorkProgress.Capture(map);
-            snap.HostAlerts = CaptureHostAlerts();
+            snap.HostAlerts = CaptureHostAlerts(map, null);
+            // New subscribers also need the current targets and circuit membership.
+            session.LastRightPanelSig = string.Empty;
+            session.WorkState.Refresh();
             snap.HostLetters = session.Letters.Snapshot(session.ViewerCount > session.HostileFoggedViewers.Count + 1);
         }
 
@@ -1064,7 +1072,7 @@ public static class ReplicaHostSampler
         | ((uint)Math.Clamp((int)(c.b * 255f), 0, 255) << 8)
         | (uint)Math.Clamp((int)(c.a * 255f), 0, 255);
 
-    private static List<RemoteAlertDto> CaptureHostAlerts()
+    private static List<RemoteAlertDto> CaptureHostAlerts(Map map, List<MapDeltaEvent>? targets)
     {
         var result = new List<RemoteAlertDto>();
         try
@@ -1094,6 +1102,7 @@ public static class ReplicaHostSampler
                         Priority = (byte)a.Priority,
                         Explanation = exp
                     });
+                    if (targets != null) ReplicaAlertNavigation.Capture(map, a, result.Count - 1, targets);
                     if (result.Count >= 16) break;
                 }
                 catch
@@ -1178,11 +1187,16 @@ public static class ReplicaHostSampler
         }
     }
 
-    private static string BuildRightPanelSig(List<RemoteAlertDto> alerts)
+    private static string BuildRightPanelSig(List<RemoteAlertDto> alerts, List<MapDeltaEvent> targets)
     {
         var sb = new System.Text.StringBuilder(256);
         foreach (var a in alerts)
-            sb.Append(a.Priority).Append(':').Append(a.Label).Append('|');
+            sb.Append(a.Priority).Append(':').Append(a.Label).Append(':').Append(a.Explanation).Append('|');
+        foreach (var target in targets)
+        {
+            sb.Append(target.IntValue).Append('/').Append(target.ThingId).Append('|');
+            if (target.ThingId == 0) sb.Append(target.CellX).Append('/').Append(target.CellZ).Append('|');
+        }
         return sb.ToString();
     }
 

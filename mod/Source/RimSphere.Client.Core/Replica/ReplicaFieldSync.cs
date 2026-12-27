@@ -11,6 +11,8 @@ internal static class ReplicaFieldSync
 {
     private static readonly AccessTools.FieldRef<CompPowerTrader, bool> Power =
         AccessTools.FieldRefAccess<CompPowerTrader, bool>("powerOnInt");
+    private static readonly Action<CompPowerTrader> UpdatePowerOverlays =
+        AccessTools.MethodDelegate<Action<CompPowerTrader>>(AccessTools.Method(typeof(CompPowerTrader), "UpdateOverlays"));
     private static readonly AccessTools.FieldRef<CompFlickable, bool> Switch =
         AccessTools.FieldRefAccess<CompFlickable, bool>("switchOnInt");
     internal static readonly AccessTools.FieldRef<CompFlickable, bool> Wanted =
@@ -222,6 +224,7 @@ internal static class ReplicaFieldSync
                 }
                 catch (Exception ex) { Log.WarningOnce($"[RimSphere] 作物状态更新失败：{ex.Message}", 507773); }
             }
+            bool lighting = false;
             foreach (var row in data.Buildings)
             {
                 if (Resolve<Building>(map, row.Id) is not { } b) continue;
@@ -248,10 +251,23 @@ internal static class ReplicaFieldSync
                     if ((row.State & 32) != 0 && b is Building_PlantGrower grower &&
                         DefDatabase<ThingDef>.GetNamedSilentFail(row.CropDef) is { plant: not null } def &&
                         grower.GetPlantDefToGrow() != def) grower.SetPlantDefToGrow(def);
+                    // The mirror does not tick. Refresh presentation only, after
+                    // both switches and supply are final. Do not fire host jobs,
+                    // modded power events or startup sounds on the viewer.
+                    if ((row.State & 5) != 0)
+                    {
+                        if (b.GetComp<CompPowerTrader>() is { } supply) UpdatePowerOverlays(supply);
+                        if (b.GetComp<CompGlower>() is { } light)
+                        {
+                            light.UpdateLit(map);
+                            lighting = true;
+                        }
+                    }
                     if (dirty) b.DirtyMapMesh(map);
                 }
                 catch (Exception ex) { Log.WarningOnce($"[RimSphere] 建筑状态更新失败：{ex.Message}", 507774); }
             }
+            if (lighting) map.glowGrid.GlowGridUpdate_First();
             foreach (var f in data.Filth)
                 if (Resolve<Filth>(map, f.Id) is { } dirt && dirt.thickness != f.Thickness)
                 {

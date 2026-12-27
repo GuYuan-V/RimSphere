@@ -158,6 +158,51 @@ internal static class Patch_HostRemoteClick
     }
 }
 
+// A delayed order for a blueprint may only follow the exact frame the game
+// created from it. Rebuilding the same wall in the same cell is a new project.
+[HarmonyPatch(typeof(Blueprint), nameof(Blueprint.TryReplaceWithSolidThing))]
+internal static class ConstructionTransition
+{
+    private sealed record Source(int Id);
+    private static readonly System.Runtime.CompilerServices.ConditionalWeakTable<Frame, Source> From = new();
+
+    private static void Postfix(Blueprint __instance, Thing __1, bool __result)
+    {
+        if (__result && __1 is Frame frame && frame.Spawned && !ReplicaClientManager.IsReplicaMap(frame.Map))
+            From.AddOrUpdate(frame, new(__instance.thingIDNumber));
+    }
+
+    internal static bool Matches(Frame frame, int id) =>
+        From.TryGetValue(frame, out var blueprint) && blueprint.Id == id;
+}
+
+// A selected blueprint's Cancel gizmo calls DesignateThing directly. Never let
+// the local reverse designator destroy a mirror without notifying the owner.
+[HarmonyPatch(typeof(Designator_Cancel), nameof(Designator_Cancel.DesignateThing))]
+internal static class ReplicaCancelSelection
+{
+    internal static bool Prefix(Thing __0)
+    {
+        if (__0?.Map is not { } map || !ReplicaClientManager.IsReplicaMap(map)) return true;
+        if (!RimSphereRuntime.IsConnected || map != Find.CurrentMap || !ReplicaClientManager.CurrentReplica(map))
+            return false;
+        if (!ReplicaClientManager.TryGetRemoteId(__0, out int id))
+        {
+            Messages.Message("目标尚未同步，请稍后重试。", MessageTypeDefOf.RejectInput, false);
+            return false;
+        }
+        RimSphereRuntime.Transport.Send(new Protocol.RemoteCommandPacket
+        {
+            RequestId = Guid.NewGuid().ToString("N")[..10],
+            SettlementKey = ReplicaClientManager.ActiveSettlementKey,
+            Kind = Protocol.RemoteCommandKind.DesignateOrder,
+            DefName = "CancelThing", ClickedThingIds = [id],
+            PackedCells = [Protocol.RemoteCommandPacket.PackCell(__0.Position.x, __0.Position.z)]
+        });
+        return false;
+    }
+}
+
 internal static class DesignatorTargetHelper
 {
     public static IEnumerable<MethodBase> FindDeclaredDesignatorMethods(string methodName, Type paramType, bool includeBaseDesignator = false)
