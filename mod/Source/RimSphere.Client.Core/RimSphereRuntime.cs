@@ -12,7 +12,10 @@ public sealed record ChatLogEntry(
     ChatChannel Channel,
     string SenderName,
     string Text,
-    long UnixTime);
+    long UnixTime,
+    string SenderId = "",
+    string TargetPlayerId = "",
+    string TargetName = "");
 
 /// <summary>
 /// Central client runtime bridging background network I/O with RimWorld 1.7's main thread.
@@ -696,11 +699,42 @@ public static class RimSphereRuntime
         string trimmed = text.Trim();
         if (trimmed.StartsWith('/'))
         {
+            if (UI.ChatInbox.TryParseWhisperCommand(
+                    trimmed,
+                    Players,
+                    LocalPlayerId,
+                    UI.ChatAlerts.LastWhisperPartnerId,
+                    out string whisperTargetId,
+                    out string whisperTargetName,
+                    out string whisperBody,
+                    out string whisperError))
+            {
+                if (!string.IsNullOrEmpty(whisperError))
+                {
+                    AddSystemChat(whisperError);
+                    return false;
+                }
+                UI.ChatAlerts.RememberWhisperPartner(whisperTargetId, whisperTargetName);
+                return Transport.Send(new ChatSendPacket
+                {
+                    ChatChannel = ChatChannel.Private,
+                    TargetPlayerId = whisperTargetId,
+                    Text = whisperBody
+                });
+            }
+
             return Transport.Send(new AdminCommandPacket
             {
                 RequestId = Guid.NewGuid().ToString("N")[..8],
                 CommandLine = trimmed
             });
+        }
+
+        if (channel == ChatChannel.Private && !string.IsNullOrWhiteSpace(targetPlayerId))
+        {
+            string targetName = Players.FirstOrDefault(p =>
+                string.Equals(p.PlayerId, targetPlayerId, StringComparison.OrdinalIgnoreCase))?.DisplayName ?? targetPlayerId;
+            UI.ChatAlerts.RememberWhisperPartner(targetPlayerId, targetName);
         }
 
         return Transport.Send(new ChatSendPacket

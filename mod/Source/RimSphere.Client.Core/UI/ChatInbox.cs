@@ -25,6 +25,126 @@ internal sealed class ChatInbox
         return true;
     }
 
+    internal static bool TryParseWhisperCommand(
+        string input,
+        IReadOnlyList<PlayerInfoDto> players,
+        string localPlayerId,
+        string lastWhisperPartnerId,
+        out string targetPlayerId,
+        out string targetDisplayName,
+        out string body,
+        out string error)
+    {
+        targetPlayerId = string.Empty;
+        targetDisplayName = string.Empty;
+        body = string.Empty;
+        error = string.Empty;
+
+        if (string.IsNullOrWhiteSpace(input)) return false;
+        string trimmed = input.Trim();
+        if (!trimmed.StartsWith('/')) return false;
+
+        int firstSpace = trimmed.IndexOf(' ');
+        string cmd = (firstSpace < 0 ? trimmed : trimmed[..firstSpace]).ToLowerInvariant();
+        if (cmd is not ("/w" or "/msg" or "/tell" or "/whisper" or "/r"))
+            return false;
+
+        string rest = firstSpace < 0 ? string.Empty : trimmed[(firstSpace + 1)..].TrimStart();
+        if (cmd == "/r")
+        {
+            if (rest.Length == 0)
+            {
+                error = "用法：/r 消息内容";
+                return true;
+            }
+            if (string.IsNullOrWhiteSpace(lastWhisperPartnerId))
+            {
+                error = "暂无可回复的私聊对象，请使用 /w 玩家名 消息。";
+                return true;
+            }
+            var partner = players.FirstOrDefault(p =>
+                p.Online &&
+                string.Equals(p.PlayerId, lastWhisperPartnerId, StringComparison.OrdinalIgnoreCase));
+            if (partner == null)
+            {
+                error = "对方已离线，无法回复私聊。";
+                return true;
+            }
+            targetPlayerId = partner.PlayerId;
+            targetDisplayName = partner.DisplayName;
+            body = rest;
+            return true;
+        }
+
+        if (rest.Length == 0)
+        {
+            error = $"用法：{cmd} 玩家名 消息内容";
+            return true;
+        }
+
+        string nameToken;
+        string msg;
+        if (rest.StartsWith('"'))
+        {
+            int endQuote = rest.IndexOf('"', 1);
+            if (endQuote <= 1)
+            {
+                error = $"用法：{cmd} \"玩家名\" 消息内容";
+                return true;
+            }
+            nameToken = rest[1..endQuote].Trim();
+            msg = rest[(endQuote + 1)..].Trim();
+        }
+        else
+        {
+            int sp = rest.IndexOf(' ');
+            if (sp <= 0)
+            {
+                error = $"用法：{cmd} 玩家名 消息内容";
+                return true;
+            }
+            nameToken = rest[..sp].Trim();
+            msg = rest[(sp + 1)..].Trim();
+        }
+
+        if (nameToken.Length == 0 || msg.Length == 0)
+        {
+            error = $"用法：{cmd} 玩家名 消息内容";
+            return true;
+        }
+
+        var candidates = players
+            .Where(p => p.Online && !string.Equals(p.PlayerId, localPlayerId, StringComparison.OrdinalIgnoreCase))
+            .ToList();
+
+        var exact = candidates.FirstOrDefault(p =>
+            string.Equals(p.DisplayName, nameToken, StringComparison.OrdinalIgnoreCase) ||
+            string.Equals(p.PlayerId, nameToken, StringComparison.OrdinalIgnoreCase));
+        if (exact != null)
+        {
+            targetPlayerId = exact.PlayerId;
+            targetDisplayName = exact.DisplayName;
+            body = msg;
+            return true;
+        }
+
+        var prefixMatches = candidates
+            .Where(p => p.DisplayName.StartsWith(nameToken, StringComparison.OrdinalIgnoreCase))
+            .ToList();
+        if (prefixMatches.Count == 1)
+        {
+            targetPlayerId = prefixMatches[0].PlayerId;
+            targetDisplayName = prefixMatches[0].DisplayName;
+            body = msg;
+            return true;
+        }
+
+        error = prefixMatches.Count > 1
+            ? $"匹配到多个在线玩家（{string.Join("、", prefixMatches.Take(4).Select(p => p.DisplayName))}），请输入完整昵称。"
+            : $"未找到在线玩家「{nameToken}」。";
+        return true;
+    }
+
     internal Line? Accept(ChatBroadcastPacket packet, string localId, bool chatVisible, long nowMs)
     {
         if (string.IsNullOrWhiteSpace(localId) || string.IsNullOrWhiteSpace(packet.SenderId) ||

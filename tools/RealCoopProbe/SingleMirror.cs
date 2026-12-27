@@ -545,5 +545,93 @@ internal static partial class Trial
             ((List<GameCondition>)activeCondsField.GetValue(replica.gameConditionManager)!).AddRange(origRepConds);
             envReset.Invoke(null, [home]);
         }
+
+        // 5. Round 38 Generic mod visual sync (Fleck burst + third-party visual MapComponent)
+        var fleckSync = typeof(Viewer).Assembly.GetType("RimSphere.Client.Replica.ReplicaModFleckSync", true)!;
+        var fleckEnq = AccessTools.Method(fleckSync, "Enqueue")!;
+        var fleckDrain = AccessTools.Method(fleckSync, "Drain")!;
+        var fleckApply = AccessTools.Method(fleckSync, "Apply")!;
+        var fleckReset = AccessTools.Method(fleckSync, "ResetHostMap")!;
+        var lightningDef = DefDatabase<FleckDef>.GetNamedSilentFail("LightningGlow");
+        if (lightningDef != null)
+        {
+            fleckReset.Invoke(null, [home]);
+            var fd = FleckMaker.GetDataStatic(new IntVec3(30, 0, 30).ToVector3Shifted(), home, lightningDef, 2.0f);
+            fleckEnq.Invoke(null, [home, fd]);
+            var drained = (List<ReplicaFleckEvent>?)fleckDrain.Invoke(null, [home, null]);
+            bool fleckOk = false;
+            if (drained is { Count: > 0 })
+            {
+                using var fw = new BinaryPackWriter();
+                var envF = new ReplicaEnvironment { Flags2 = ReplicaEnvironmentFlags2.HasFlecks };
+                envF.Flecks.AddRange(drained);
+                ReplicaColonyStatus.Write(fw, new ReplicaColonyStatus { Environment = envF });
+                var fr = new BinaryPackReader(fw.WrittenSpan);
+                var decF = ReplicaColonyStatus.Read(ref fr)?.Environment?.Flecks;
+                if (decF is { Count: > 0 })
+                {
+                    fleckApply.Invoke(null, [replica, decF]);
+                    fleckOk = decF.Any(f => f.DefName == "LightningGlow");
+                }
+            }
+            SingleAssert("MIRROR_MOD_FLECK_SYNC", fleckOk);
+            fleckReset.Invoke(null, [home]);
+        }
+
+        var godShieldComp = home.components?.FirstOrDefault(c => c?.GetType().FullName == "GodHandMod.MapComponent_GodProtection");
+        if (godShieldComp != null)
+        {
+            var repShieldComp = replica.components?.FirstOrDefault(c => c?.GetType().FullName == "GodHandMod.MapComponent_GodProtection");
+            var mcSync = typeof(Viewer).Assembly.GetType("RimSphere.Client.Replica.ReplicaModMapCompSync", true)!;
+            var mcCap = AccessTools.Method(mcSync, "Capture")!;
+            var mcApply = AccessTools.Method(mcSync, "Apply")!;
+            var mcReset = AccessTools.Method(mcSync, "ResetHostMap")!;
+            var addShield = AccessTools.Method(godShieldComp.GetType(), "AddShield");
+            var activeShieldsProp = AccessTools.Property(godShieldComp.GetType(), "ActiveShields");
+            var origHostShields = ((System.Collections.IList)activeShieldsProp!.GetValue(godShieldComp)!).Cast<object>().ToList();
+            var origRepShields = repShieldComp != null
+                ? ((System.Collections.IList)activeShieldsProp.GetValue(repShieldComp)!).Cast<object>().ToList()
+                : [];
+            try
+            {
+                mcReset.Invoke(null, [home]);
+                addShield?.Invoke(godShieldComp, [new IntVec3(30, 0, 30), 6.5f, 6000, true, 0f]);
+                var captured = (List<ReplicaModMapComponent>?)mcCap.Invoke(null, [home, true, 0f, false]);
+                bool mcOk = false;
+                if (captured != null && repShieldComp != null)
+                {
+                    var match = captured.FirstOrDefault(x => x.TypeName == "GodHandMod.MapComponent_GodProtection");
+                    if (match != null)
+                    {
+                        using var mw = new BinaryPackWriter();
+                        var envM = new ReplicaEnvironment { Flags2 = ReplicaEnvironmentFlags2.HasMapComponents };
+                        envM.MapComponents.Add(match);
+                        ReplicaColonyStatus.Write(mw, new ReplicaColonyStatus { Environment = envM });
+                        var mr = new BinaryPackReader(mw.WrittenSpan);
+                        var decM = ReplicaColonyStatus.Read(ref mr)?.Environment?.MapComponents;
+                        if (decM is { Count: > 0 })
+                        {
+                            mcApply.Invoke(null, [replica, decM]);
+                            var repList = (System.Collections.IList)activeShieldsProp.GetValue(repShieldComp)!;
+                            mcOk = repList.Count > origRepShields.Count;
+                        }
+                    }
+                }
+                SingleAssert("MIRROR_MOD_MAPCOMP_SYNC", mcOk);
+            }
+            finally
+            {
+                var hList = (System.Collections.IList)activeShieldsProp.GetValue(godShieldComp)!;
+                hList.Clear();
+                foreach (var s in origHostShields) hList.Add(s);
+                if (repShieldComp != null)
+                {
+                    var rList = (System.Collections.IList)activeShieldsProp.GetValue(repShieldComp)!;
+                    rList.Clear();
+                    foreach (var s in origRepShields) rList.Add(s);
+                }
+                mcReset.Invoke(null, [home]);
+            }
+        }
     }
 }

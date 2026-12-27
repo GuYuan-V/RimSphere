@@ -18,13 +18,25 @@ public enum ReplicaEnvironmentFlags : byte
 public enum ReplicaEnvironmentFlags2 : byte
 {
     None = 0,
-    HasConditions = 1
+    HasConditions = 1,
+    HasMapComponents = 2,
+    HasFlecks = 4
 }
 
 public readonly record struct GasCell(int Cell, uint Packed);
 public readonly record struct DepthCell(int Cell, byte Level);
 public readonly record struct PollutionCell(int Cell, bool Polluted);
 public sealed record ReplicaGameCondition(string DefName, int TicksLeft, bool Permanent);
+public sealed record ReplicaModMapComponent(string TypeName, string XmlPayload);
+public readonly record struct ReplicaFleckEvent(
+    string DefName,
+    float X,
+    float Z,
+    float Scale,
+    float Rotation,
+    float VelocityAngle,
+    float VelocitySpeed,
+    uint ColorRgba);
 
 /// <summary>
 /// Optional visual-environment sync section appended with a 2-byte magic marker so older
@@ -40,6 +52,9 @@ public sealed class ReplicaEnvironment
     public const int MaxDepthDelta = 4096;
     public const int MaxPollutionDelta = 4096;
     public const int MaxConditions = 32;
+    public const int MaxMapComponents = 16;
+    public const int MaxMapComponentXmlLength = 16384;
+    public const int MaxFlecks = 32;
     public const int MaxDefNameLength = 256;
 
     /// <summary>
@@ -75,6 +90,8 @@ public sealed class ReplicaEnvironment
     public byte[] PollutionFullMask { get; set; } = [];
     public List<PollutionCell> PollutionDeltas { get; } = [];
     public List<ReplicaGameCondition> Conditions { get; } = [];
+    public List<ReplicaModMapComponent> MapComponents { get; } = [];
+    public List<ReplicaFleckEvent> Flecks { get; } = [];
 
     public bool IsEmpty => Flags == ReplicaEnvironmentFlags.None && Flags2 == ReplicaEnvironmentFlags2.None;
 
@@ -166,6 +183,43 @@ public sealed class ReplicaEnvironment
             }
         }
 
+        if ((Flags2 & ReplicaEnvironmentFlags2.HasMapComponents) != 0)
+        {
+            Validate(MapComponents.Count <= MaxMapComponents, "Too many map components.");
+            w.WriteVarUInt32((uint)MapComponents.Count);
+            foreach (var mc in MapComponents)
+            {
+                Validate(mc.TypeName is { Length: > 0 and <= MaxDefNameLength }, "Invalid map component typeName.");
+                Validate(mc.XmlPayload is { Length: > 0 and <= MaxMapComponentXmlLength }, "Invalid map component XML length.");
+                w.WriteString(mc.TypeName);
+                w.WriteString(mc.XmlPayload);
+            }
+        }
+
+        if ((Flags2 & ReplicaEnvironmentFlags2.HasFlecks) != 0)
+        {
+            Validate(Flecks.Count <= MaxFlecks, "Too many flecks.");
+            w.WriteVarUInt32((uint)Flecks.Count);
+            foreach (var f in Flecks)
+            {
+                Validate(f.DefName is { Length: > 0 and <= MaxDefNameLength }, "Invalid fleck defName.");
+                w.WriteString(f.DefName);
+                ushort qx = (ushort)Math.Clamp((int)MathF.Round(f.X * 64f), 0, 65535);
+                ushort qz = (ushort)Math.Clamp((int)MathF.Round(f.Z * 64f), 0, 65535);
+                ushort qs = (ushort)Math.Clamp((int)MathF.Round(Math.Max(0f, f.Scale) * 100f), 0, 65535);
+                byte qRot = (byte)(Math.Clamp((int)MathF.Round(((f.Rotation % 360f) + 360f) % 360f * (256f / 360f)), 0, 255));
+                byte qVelA = (byte)(Math.Clamp((int)MathF.Round(((f.VelocityAngle % 360f) + 360f) % 360f * (256f / 360f)), 0, 255));
+                byte qVelS = (byte)Math.Clamp((int)MathF.Round(Math.Max(0f, f.VelocitySpeed) * 10f), 0, 255);
+                w.WriteUInt16(qx);
+                w.WriteUInt16(qz);
+                w.WriteUInt16(qs);
+                w.WriteByte(qRot);
+                w.WriteByte(qVelA);
+                w.WriteByte(qVelS);
+                w.WriteInt32(unchecked((int)f.ColorRgba));
+            }
+        }
+
         if (w.Length > limit)
             w.Rewind(start);
     }
@@ -240,6 +294,39 @@ public sealed class ReplicaEnvironment
                 int ticks = Math.Max(0, probe.ReadVarInt32());
                 bool perm = probe.ReadBool();
                 env.Conditions.Add(new ReplicaGameCondition(def, ticks, perm));
+            }
+        }
+
+        if ((env.Flags2 & ReplicaEnvironmentFlags2.HasMapComponents) != 0)
+        {
+            int count = (int)probe.ReadVarUInt32();
+            Validate(count >= 0 && count <= MaxMapComponents, "Too many map components.");
+            for (int i = 0; i < count; i++)
+            {
+                string typeName = probe.ReadString();
+                string xml = probe.ReadString();
+                Validate(typeName.Length is > 0 and <= MaxDefNameLength, "Invalid map component typeName.");
+                Validate(xml.Length is > 0 and <= MaxMapComponentXmlLength, "Invalid map component XML length.");
+                env.MapComponents.Add(new ReplicaModMapComponent(typeName, xml));
+            }
+        }
+
+        if ((env.Flags2 & ReplicaEnvironmentFlags2.HasFlecks) != 0)
+        {
+            int count = (int)probe.ReadVarUInt32();
+            Validate(count >= 0 && count <= MaxFlecks, "Too many flecks.");
+            for (int i = 0; i < count; i++)
+            {
+                string def = probe.ReadString();
+                Validate(def.Length is > 0 and <= MaxDefNameLength, "Invalid fleck defName.");
+                float x = probe.ReadUInt16() / 64f;
+                float z = probe.ReadUInt16() / 64f;
+                float scale = probe.ReadUInt16() / 100f;
+                float rot = probe.ReadByte() * (360f / 256f);
+                float velA = probe.ReadByte() * (360f / 256f);
+                float velS = probe.ReadByte() / 10f;
+                uint colorRgba = unchecked((uint)probe.ReadInt32());
+                env.Flecks.Add(new ReplicaFleckEvent(def, x, z, scale, rot, velA, velS, colorRgba));
             }
         }
 
@@ -361,6 +448,39 @@ public sealed class ReplicaEnvironment
         {
             merged.Flags2 |= ReplicaEnvironmentFlags2.HasConditions;
             merged.Conditions.AddRange(prior.Conditions);
+        }
+
+        // Visual mod MapComponents (upsert by TypeName)
+        bool pMc = (prior.Flags2 & ReplicaEnvironmentFlags2.HasMapComponents) != 0;
+        bool nMc = (next.Flags2 & ReplicaEnvironmentFlags2.HasMapComponents) != 0;
+        if (pMc || nMc)
+        {
+            var byType = new Dictionary<string, ReplicaModMapComponent>(StringComparer.Ordinal);
+            foreach (var mc in prior.MapComponents) byType[mc.TypeName] = mc;
+            foreach (var mc in next.MapComponents) byType[mc.TypeName] = mc;
+            if (byType.Count > 0)
+            {
+                merged.Flags2 |= ReplicaEnvironmentFlags2.HasMapComponents;
+                foreach (var mc in byType.Values.Take(MaxMapComponents))
+                    merged.MapComponents.Add(mc);
+            }
+        }
+
+        // Flecks (keep newest MaxFlecks)
+        bool pFl = (prior.Flags2 & ReplicaEnvironmentFlags2.HasFlecks) != 0;
+        bool nFl = (next.Flags2 & ReplicaEnvironmentFlags2.HasFlecks) != 0;
+        if (pFl || nFl)
+        {
+            var all = new List<ReplicaFleckEvent>(prior.Flecks.Count + next.Flecks.Count);
+            all.AddRange(prior.Flecks);
+            all.AddRange(next.Flecks);
+            if (all.Count > 0)
+            {
+                merged.Flags2 |= ReplicaEnvironmentFlags2.HasFlecks;
+                int skip = Math.Max(0, all.Count - MaxFlecks);
+                for (int i = skip; i < all.Count; i++)
+                    merged.Flecks.Add(all[i]);
+            }
         }
 
         return merged.IsEmpty ? null : merged;

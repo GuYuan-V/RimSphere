@@ -165,14 +165,14 @@ public static class Patch_ReplicaHudBanner
             bool connected = RimSphereRuntime.IsConnected;
             int myPing = RimSphereRuntime.Transport.PingMs;
 
-            const float width = 242f;
-            const float headerH = 24f;
-            const float rowH = 19f;
-            const float trafficH = 23f;
+            const float width = 156f;
+            const float headerH = 22f;
+            const float rowH = 18f;
+            const float trafficH = 22f;
             int visibleCount = Math.Min(players.Count, 10);
             bool showMoreHint = players.Count > 10;
             bool showEmpty = connected && players.Count == 0;
-            float bodyH = (visibleCount * rowH) + (showEmpty ? rowH : 0f) + (showMoreHint ? 18f : 0f) + 6f;
+            float bodyH = (visibleCount * rowH) + (showEmpty ? rowH : 0f) + (showMoreHint ? 16f : 0f) + 4f;
             float totalH = headerH + bodyH + (connected ? trafficH : 0f);
 
             float x = RimSphereMod.Settings.OnlineHudPosX >= 0f
@@ -186,10 +186,18 @@ public static class Patch_ReplicaHudBanner
             y = Mathf.Clamp(y, 4f, Math.Max(4f, Verse.UI.screenHeight - totalH - 4f));
 
             Rect panel = new Rect(x, y, width, totalH);
+            Rect rates = new Rect(panel.x + 1f, panel.yMax - trafficH, width - 2f, trafficH - 1f);
+
             Event ev = Event.current;
+            bool clickedRates = false;
             if (ev != null)
             {
-                if (ev.type == EventType.MouseDown && ev.button == 0 && panel.Contains(ev.mousePosition))
+                if (connected && ev.type == EventType.MouseDown && ev.button == 0 && rates.Contains(ev.mousePosition))
+                {
+                    clickedRates = true;
+                    ev.Use();
+                }
+                else if (ev.type == EventType.MouseDown && ev.button == 0 && panel.Contains(ev.mousePosition))
                 {
                     _draggingHud = true;
                     _dragOffset = ev.mousePosition - new Vector2(x, y);
@@ -203,6 +211,8 @@ public static class Patch_ReplicaHudBanner
                     RimSphereMod.Settings.OnlineHudPosY = ny;
                     panel.x = nx;
                     panel.y = ny;
+                    rates.x = panel.x + 1f;
+                    rates.y = panel.yMax - trafficH;
                     ev.Use();
                 }
                 else if ((ev.type == EventType.MouseUp || ev.type == EventType.Ignore) && _draggingHud)
@@ -210,6 +220,12 @@ public static class Patch_ReplicaHudBanner
                     _draggingHud = false;
                     RimSphereMod.Settings.Write();
                 }
+            }
+
+            if (clickedRates)
+            {
+                RimSphereMainTabWindow.OpenNetworkMonitor();
+                return;
             }
 
             Color border = _draggingHud
@@ -220,27 +236,27 @@ public static class Patch_ReplicaHudBanner
             // Header: online count + live self ping (draggable handle)
             Rect headerRect = new Rect(panel.x, panel.y, width, headerH);
             Widgets.DrawBoxSolid(headerRect, new Color(0.09f, 0.15f, 0.22f, 0.88f));
-            TooltipHandler.TipRegion(headerRect, "按住左键可拖动调整位置");
+            TooltipHandler.TipRegion(headerRect, "按住左键拖动位置");
 
             Text.Font = GameFont.Tiny;
             Text.Anchor = TextAnchor.MiddleLeft;
             GUI.color = new Color(0.84f, 0.94f, 1f);
             string title = connected ? $"在线玩家 ({players.Count})" : "连接中...";
-            Widgets.Label(new Rect(panel.x + 8f, panel.y, width - 74f, headerH), title);
+            Widgets.Label(new Rect(panel.x + 6f, panel.y, width - 60f, headerH), title);
 
             if (connected)
             {
                 Text.Anchor = TextAnchor.MiddleRight;
                 GUI.color = PingColor(myPing);
-                Widgets.Label(new Rect(headerRect.xMax - 64f, panel.y, 56f, headerH), $"{myPing} ms");
+                Widgets.Label(new Rect(headerRect.xMax - 54f, panel.y, 48f, headerH), $"{myPing} ms");
             }
 
-            float cy = panel.y + headerH + 3f;
+            float cy = panel.y + headerH + 2f;
             if (showEmpty)
             {
                 Text.Anchor = TextAnchor.MiddleLeft;
                 GUI.color = new Color(0.75f, 0.82f, 0.88f);
-                Widgets.Label(new Rect(panel.x + 8f, cy, width - 16f, rowH), "等待玩家列表同步...");
+                Widgets.Label(new Rect(panel.x + 6f, cy, width - 12f, rowH), "等待同步…");
                 cy += rowH;
             }
 
@@ -250,27 +266,24 @@ public static class Patch_ReplicaHudBanner
                 bool isSelf = string.Equals(p.PlayerId, RimSphereRuntime.LocalPlayerId, StringComparison.OrdinalIgnoreCase);
                 var stl = settlements.FirstOrDefault(s => string.Equals(s.OwnerPlayerId, p.PlayerId, StringComparison.OrdinalIgnoreCase));
                 bool underRaid = stl?.UnderRaid == true;
-
-                // The first player to join a fresh server may be its administrator
-                // even when they are visiting somebody else's colony.
                 bool ownsView = ReplicaClientManager.HasActiveReplica && settlements.Any(s =>
                     string.Equals(s.SettlementKey, ReplicaClientManager.ActiveSettlementKey, StringComparison.OrdinalIgnoreCase) &&
                     string.Equals(s.OwnerPlayerId, p.PlayerId, StringComparison.OrdinalIgnoreCase));
-                string tag = isSelf ? " [你]" : ownsView ? " [房主]"
-                    : p.Mode == PlayMode.PureCoop ? " [队友]"
-                    : p.Role is PlayerRole.SuperAdmin or PlayerRole.Admin ? " [管理]" : string.Empty;
 
                 Text.Anchor = TextAnchor.MiddleLeft;
                 GUI.color = underRaid ? new Color(1f, 0.55f, 0.50f) : isSelf ? new Color(0.78f, 1f, 0.82f) : Color.white;
-                string nameLine = $"• {ChatInbox.PlainText(p.DisplayName, 22)}{tag}{(underRaid ? " [遇袭]" : string.Empty)}";
-                Widgets.Label(new Rect(panel.x + 8f, cy, width - 66f, rowH), nameLine);
+                string displayName = ChatInbox.PlainText(p.DisplayName, 18);
+                Rect rowRect = new Rect(panel.x + 6f, cy, width - 12f, rowH);
+                Widgets.Label(rowRect, $"• {displayName}".Truncate(rowRect.width));
 
-                int pPing = isSelf ? myPing : p.PingMs;
-                if (p.Online || isSelf)
+                if (Mouse.IsOver(rowRect))
                 {
-                    Text.Anchor = TextAnchor.MiddleRight;
-                    GUI.color = PingColor(pPing);
-                    Widgets.Label(new Rect(panel.xMax - 58f, cy, 50f, rowH), $"{pPing} ms");
+                    int pPing = isSelf ? myPing : p.PingMs;
+                    string role = isSelf ? "你" : ownsView ? "房主"
+                        : p.Mode == PlayMode.PureCoop ? "队友"
+                        : p.Role is PlayerRole.SuperAdmin or PlayerRole.Admin ? "管理" : "玩家";
+                    string raid = underRaid ? " · 遇袭中" : string.Empty;
+                    TooltipHandler.TipRegion(rowRect, $"{p.DisplayName} · {role} · {pPing} ms{raid}");
                 }
 
                 cy += rowH;
@@ -280,25 +293,31 @@ public static class Patch_ReplicaHudBanner
             {
                 Text.Anchor = TextAnchor.MiddleLeft;
                 GUI.color = new Color(0.75f, 0.82f, 0.88f);
-                Widgets.Label(new Rect(panel.x + 8f, cy, width - 16f, 18f), $"…还有 {players.Count - 10} 人");
+                Widgets.Label(new Rect(panel.x + 6f, cy, width - 12f, 16f), $"…还有 {players.Count - 10} 人");
             }
 
             if (connected)
             {
                 var stats = RimSphereRuntime.Transport.Telemetry;
-                var rates = new Rect(panel.x + 1f, panel.yMax - trafficH, width - 2f, trafficH - 1f);
+                bool hoverRates = Mouse.IsOver(rates) && !_draggingHud;
                 GUI.color = Color.white;
-                Widgets.DrawBoxSolid(rates, new Color(0.08f, 0.14f, 0.2f, 0.92f));
+                Widgets.DrawBoxSolid(rates, hoverRates
+                    ? new Color(0.14f, 0.25f, 0.36f, 0.96f)
+                    : new Color(0.08f, 0.14f, 0.20f, 0.92f));
+                if (hoverRates)
+                    Widgets.DrawBoxSolidWithOutline(rates, Color.clear, new Color(0.55f, 0.86f, 1f, 0.85f), 1);
+
+                string up = BandwidthTracker.FormatRate(stats.SentBytesPerSec).Replace(" ", "");
+                string down = BandwidthTracker.FormatRate(stats.RecvBytesPerSec).Replace(" ", "");
                 Text.Anchor = TextAnchor.MiddleLeft;
                 GUI.color = new Color(0.68f, 0.91f, 1f);
-                Widgets.Label(new Rect(rates.x + 7f, rates.y, rates.width / 2f - 7f, rates.height),
-                    $"上传 {BandwidthTracker.FormatRate(stats.SentBytesPerSec)}");
+                Widgets.Label(new Rect(rates.x + 5f, rates.y, rates.width * 0.5f - 5f, rates.height), $"↑{up}");
                 Text.Anchor = TextAnchor.MiddleRight;
                 GUI.color = new Color(0.72f, 0.96f, 0.78f);
-                Widgets.Label(new Rect(rates.center.x, rates.y, rates.width / 2f - 7f, rates.height),
-                    $"下载 {BandwidthTracker.FormatRate(stats.RecvBytesPerSec)}");
+                Widgets.Label(new Rect(rates.center.x, rates.y, rates.width * 0.5f - 5f, rates.height), $"↓{down}");
+
                 if (Mouse.IsOver(rates))
-                    TooltipHandler.TipRegion(rates, $"本机与服务器之间的游戏流量（本次连接）\n累计上传 {BandwidthTracker.FormatMegabytes(stats.TotalWireSent)}\n累计下载 {BandwidthTracker.FormatMegabytes(stats.TotalWireReceived)}");
+                    TooltipHandler.TipRegion(rates, $"点击查看网络监控\n累计上传 {BandwidthTracker.FormatMegabytes(stats.TotalWireSent)}\n累计下载 {BandwidthTracker.FormatMegabytes(stats.TotalWireReceived)}");
             }
         }
         finally

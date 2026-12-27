@@ -21,9 +21,12 @@
   <RimSphere_ModCheck_Aligned>核心模组已一致</RimSphere_ModCheck_Aligned>
   <RimSphere_ModCheck_Mismatch>核心内容模组与服务器不一致</RimSphere_ModCheck_Mismatch>
   <RimSphere_ModCheck_ApplyRestart>备份并一键对齐核心模组后重启</RimSphere_ModCheck_ApplyRestart>
-  <RimSphere_Tab_Overview>总览与聊天</RimSphere_Tab_Overview>
-  <RimSphere_Tab_ModCheck>多 Mod 兼容状态</RimSphere_Tab_ModCheck>
-  <RimSphere_Tab_Network>网络占用监控</RimSphere_Tab_Network>
+  <RimSphere_Tab_Overview>服务器与殖民地</RimSphere_Tab_Overview>
+  <RimSphere_Tab_PlayersChat>玩家与聊天</RimSphere_Tab_PlayersChat>
+  <RimSphere_Tab_Support>支援与外交</RimSphere_Tab_Support>
+  <RimSphere_Tab_Status>联机状态</RimSphere_Tab_Status>
+  <RimSphere_Tab_ModCheck>Mod 兼容状态</RimSphere_Tab_ModCheck>
+  <RimSphere_Tab_Network>网络监控</RimSphere_Tab_Network>
   <RimSphere_LaunchLocalServer>开启服务端</RimSphere_LaunchLocalServer>
   <RimSphere_StopLocalServer>关闭服务端</RimSphere_StopLocalServer>
   <RimSphere_Inspect_Owner>殖民地领主：{0}</RimSphere_Inspect_Owner>

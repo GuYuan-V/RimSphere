@@ -184,7 +184,7 @@ internal static class CoopAccess
         return labels.Count == 0 ? "仅观看" : string.Join("、", labels);
     }
 
-    internal static void DrawPlayer(Rect row, PlayerInfoDto player)
+    internal static void DrawPlayer(Rect row, PlayerInfoDto player, Action<PlayerInfoDto>? onWhisper = null, bool isWhisperTarget = false)
     {
         bool self = player.PlayerId == RimSphereRuntime.LocalPlayerId;
         string label = "• " + player.DisplayName + (self ? " [你]" : "");
@@ -195,15 +195,56 @@ internal static class CoopAccess
             grant.SettlementKey == player.ActiveColonyKey)
         {
             label += " · " + Summary(grant.Permissions);
-            if (Widgets.ButtonText(new Rect(row.xMax - 66f, row.y, 66f, 25f), "权限"))
-                Find.WindowStack.Add(new Editor(grant.SettlementKey, player.PlayerId, player.DisplayName,
-                    grant.Permissions, false));
-            row.width -= 70;
         }
-        else if (player.Role is PlayerRole.Admin or PlayerRole.SuperAdmin) label += " [管理员]";
+        else if (player.Role is PlayerRole.Admin or PlayerRole.SuperAdmin) label += " [管理]";
         else if (player.Mode == PlayMode.PureCoop) label += " [共管]";
-        Widgets.Label(row, label.Truncate(row.width));
-        TooltipHandler.TipRegion(row, label);
+
+        int ping = self ? RimSphereRuntime.Transport.PingMs : player.PingMs;
+        string tip = $"{label}\n延迟：{ping} ms";
+
+        float right = row.xMax;
+        if (!self && onWhisper != null && player.Online)
+        {
+            const float btnW = 46f;
+            Rect wRect = new Rect(right - btnW, row.y + 1f, btnW, Math.Max(20f, row.height - 2f));
+            GUI.color = isWhisperTarget ? new Color(0.75f, 0.92f, 1f) : Color.white;
+            if (Widgets.ButtonText(wRect, isWhisperTarget ? "选中" : "私聊"))
+                onWhisper(player);
+            GUI.color = Color.white;
+            right -= btnW + 4f;
+        }
+        if (!self && Members.TryGetValue(player.PlayerId, out var memberGrant) &&
+            memberGrant.SettlementKey == Current.Game?.GetComponent<RimSphereGameComponent>()?.SettlementKey &&
+            memberGrant.SettlementKey == player.ActiveColonyKey)
+        {
+            const float permW = 46f;
+            if (Widgets.ButtonText(new Rect(right - permW, row.y + 1f, permW, Math.Max(20f, row.height - 2f)), "权限"))
+                Find.WindowStack.Add(new Editor(memberGrant.SettlementKey, player.PlayerId, player.DisplayName,
+                    memberGrant.Permissions, false));
+            right -= permW + 4f;
+        }
+        if (player.Online || self)
+        {
+            const float pingW = 44f;
+            Text.Font = GameFont.Tiny;
+            Text.Anchor = TextAnchor.MiddleRight;
+            GUI.color = ping < 80 ? new Color(0.55f, 0.96f, 0.62f)
+                : ping < 180 ? new Color(1f, 0.84f, 0.42f)
+                : new Color(1f, 0.48f, 0.45f);
+            Widgets.Label(new Rect(right - pingW, row.y, pingW, row.height), $"{ping}ms");
+            Text.Anchor = TextAnchor.UpperLeft;
+            Text.Font = GameFont.Small;
+            GUI.color = Color.white;
+            right -= pingW + 4f;
+        }
+
+        Rect textRect = new Rect(row.x, row.y, Math.Max(30f, right - row.x), row.height);
+        Text.Anchor = TextAnchor.MiddleLeft;
+        GUI.color = isWhisperTarget ? new Color(0.80f, 0.95f, 1f) : Color.white;
+        Widgets.Label(textRect, label.Truncate(textRect.width));
+        Text.Anchor = TextAnchor.UpperLeft;
+        GUI.color = Color.white;
+        TooltipHandler.TipRegion(textRect, tip);
     }
 
     // Don't write Prefs.DevMode. Its setter also changes unrelated saved preferences.

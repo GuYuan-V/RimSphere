@@ -509,14 +509,23 @@ public sealed class Dialog_ModMismatch : Window
 
 public sealed class RimSphereMainTabWindow : MainTabWindow
 {
-    private enum SubTab { Overview, Support, Exchange, MultiMod, Network, Logs }
+    private enum SubTab { Colonies, PlayersChat, Support, Status }
+    private enum SupportSubTab { Diplomacy, Exchange }
+    private enum StatusSubTab { ModCompat, Network, Logs }
 
-    private SubTab _tab = SubTab.Overview;
+    private SubTab _tab = SubTab.Colonies;
+    private SupportSubTab _supportSubTab = SupportSubTab.Diplomacy;
+    private StatusSubTab _statusSubTab = StatusSubTab.ModCompat;
+
     private string _chatInput = string.Empty;
+    private string _whisperTargetId = string.Empty;
+    private string _whisperTargetName = string.Empty;
     private const string ChatField = "RimSphere.Chat";
     private bool _chatFocused, _refocusChat;
     private Vector2 _overviewScroll;
     private float _overviewHeight;
+    private Vector2 _coloniesScroll;
+    private Vector2 _playersScroll;
     private string _quickAddress = string.Empty;
     private LocalTestRoom? _desk;
     private Vector2 _chatScroll;
@@ -530,14 +539,23 @@ public sealed class RimSphereMainTabWindow : MainTabWindow
     public override Vector2 RequestedTabSize => new(940f, 580f);
 
     internal static bool IsChatVisible => Current.ProgramState == ProgramState.Playing &&
-        Find.WindowStack?.WindowOfType<RimSphereMainTabWindow>()?._tab == SubTab.Overview;
+        Find.WindowStack?.WindowOfType<RimSphereMainTabWindow>()?._tab == SubTab.PlayersChat;
 
     internal static void OpenChat()
     {
         var button = RimSphereDefOf.RimSphere_MainButton;
         if (button.Worker.Disabled || button.TabWindow is not RimSphereMainTabWindow window) return;
-        window._tab = SubTab.Overview;
+        window._tab = SubTab.PlayersChat;
         window._lastDisplayedChat = null;
+        if (!Find.WindowStack.IsOpen(window)) button.Worker.InterfaceTryActivate();
+    }
+
+    internal static void OpenNetworkMonitor()
+    {
+        var button = RimSphereDefOf.RimSphere_MainButton;
+        if (button.Worker.Disabled || button.TabWindow is not RimSphereMainTabWindow window) return;
+        window._tab = SubTab.Status;
+        window._statusSubTab = StatusSubTab.Network;
         if (!Find.WindowStack.IsOpen(window)) button.Worker.InterfaceTryActivate();
     }
 
@@ -545,7 +563,7 @@ public sealed class RimSphereMainTabWindow : MainTabWindow
     {
         base.PreOpen();
         _chatFocused = _refocusChat = false;
-        if (ChatAlerts.Unread > 0) _tab = SubTab.Overview;
+        if (ChatAlerts.Unread > 0) _tab = SubTab.PlayersChat;
         _lastDisplayedChat = null;
         _desk = LocalTestRoom.Find(GenFilePaths.SaveDataFolderPath);
         if (_desk != null && !RimSphereRuntime.LocalServerRunning)
@@ -557,7 +575,7 @@ public sealed class RimSphereMainTabWindow : MainTabWindow
     // WindowStack handles the Accept binding before this window draws its text field.
     public override void OnAcceptKeyPressed()
     {
-        if (_tab != SubTab.Overview || !_chatFocused)
+        if (_tab != SubTab.PlayersChat || !_chatFocused)
         {
             base.OnAcceptKeyPressed();
             return;
@@ -575,9 +593,11 @@ public sealed class RimSphereMainTabWindow : MainTabWindow
     private void SubmitChat()
     {
         if (string.IsNullOrWhiteSpace(_chatInput) || !string.IsNullOrEmpty(Input.compositionString)) return;
-        if (!ChatInbox.Submit(ref _chatInput, Input.compositionString, static text => RimSphereRuntime.SendChat(text)))
+        ChatChannel ch = !string.IsNullOrEmpty(_whisperTargetId) ? ChatChannel.Private : ChatChannel.Global;
+        string targetId = _whisperTargetId;
+        if (!ChatInbox.Submit(ref _chatInput, Input.compositionString, text => RimSphereRuntime.SendChat(text, ch, targetId)))
         {
-            Messages.Message("消息未发出，请检查连接后重试。", MessageTypeDefOf.RejectInput, false);
+            Messages.Message("消息未发出，请检查对象与连接后重试。", MessageTypeDefOf.RejectInput, false);
             return;
         }
         _refocusChat = true;
@@ -589,47 +609,57 @@ public sealed class RimSphereMainTabWindow : MainTabWindow
         Rect header = new Rect(inRect.x, inRect.y, inRect.width, 34f);
         DrawHeader(header);
 
-        // Sub-tab selector (6 tabs)
+        // 4 top-level tabs
         Rect tabRow = new Rect(inRect.x, header.yMax + 8f, inRect.width, 30f);
-        float w = tabRow.width / 6f;
+        float w = tabRow.width / 4f;
         int errCount = RimSphereLog.ErrorCount;
-        string logTabLabel = errCount > 0 ? $"运行日志 ({errCount})" : "运行日志";
-        string overview = "RimSphere_Tab_Overview".Translate();
-        if (ChatAlerts.Unread > 0) overview += $" ({ChatAlerts.Badge})";
-        if (Widgets.ButtonText(new Rect(tabRow.x, tabRow.y, w - 4f, 28f), overview)) _tab = SubTab.Overview;
-        if (Widgets.ButtonText(new Rect(tabRow.x + w, tabRow.y, w - 4f, 28f), "支援与外交")) _tab = SubTab.Support;
-        if (Widgets.ButtonText(new Rect(tabRow.x + w * 2, tabRow.y, w - 4f, 28f), $"全服交易所 ({RimSphereRuntime.ExchangeOffers.Count})")) _tab = SubTab.Exchange;
-        if (Widgets.ButtonText(new Rect(tabRow.x + w * 3, tabRow.y, w - 4f, 28f), "RimSphere_Tab_ModCheck".Translate())) _tab = SubTab.MultiMod;
-        if (Widgets.ButtonText(new Rect(tabRow.x + w * 4, tabRow.y, w - 4f, 28f), "RimSphere_Tab_Network".Translate())) _tab = SubTab.Network;
+        string chatTabLabel = "RimSphere_Tab_PlayersChat".Translate();
+        if (ChatAlerts.Unread > 0) chatTabLabel += $" ({ChatAlerts.Badge})";
+        string supportTabLabel = "RimSphere_Tab_Support".Translate();
+        if (RimSphereRuntime.ExchangeOffers.Count > 0) supportTabLabel += $" ({RimSphereRuntime.ExchangeOffers.Count})";
+        string statusTabLabel = "RimSphere_Tab_Status".Translate();
+        if (errCount > 0) statusTabLabel += $" ({errCount})";
+
+        DrawTabButton(new Rect(tabRow.x, tabRow.y, w - 4f, 28f), "RimSphere_Tab_Overview".Translate(), _tab == SubTab.Colonies, () => _tab = SubTab.Colonies);
+        DrawTabButton(new Rect(tabRow.x + w, tabRow.y, w - 4f, 28f), chatTabLabel, _tab == SubTab.PlayersChat, () => _tab = SubTab.PlayersChat);
+        DrawTabButton(new Rect(tabRow.x + w * 2, tabRow.y, w - 4f, 28f), supportTabLabel, _tab == SubTab.Support, () => _tab = SubTab.Support);
         GUI.color = errCount > 0 ? new Color(1f, 0.72f, 0.68f) : Color.white;
-        if (Widgets.ButtonText(new Rect(tabRow.x + w * 5, tabRow.y, w - 4f, 28f), logTabLabel)) _tab = SubTab.Logs;
+        DrawTabButton(new Rect(tabRow.x + w * 3, tabRow.y, w - 4f, 28f), statusTabLabel, _tab == SubTab.Status, () => _tab = SubTab.Status);
         GUI.color = Color.white;
 
         Rect body = new Rect(inRect.x, tabRow.yMax + 8f, inRect.width, inRect.yMax - (tabRow.yMax + 8f));
         switch (_tab)
         {
-            case SubTab.Overview: DrawOverviewTab(body); break;
-            case SubTab.Support: DrawSupportAndDiplomacyTab(body); break;
-            case SubTab.Exchange: DrawExchangeTab(body); break;
-            case SubTab.MultiMod: DrawMultiModTab(body); break;
-            case SubTab.Network: DrawNetworkTab(body); break;
-            case SubTab.Logs: DrawLogsTab(body); break;
+            case SubTab.Colonies: DrawColoniesTab(body); break;
+            case SubTab.PlayersChat: DrawPlayersAndChatTab(body); break;
+            case SubTab.Support: DrawSupportTabWrapper(body); break;
+            case SubTab.Status: DrawStatusTabWrapper(body); break;
         }
+    }
+
+    private static void DrawTabButton(Rect rect, string label, bool selected, Action onClick)
+    {
+        if (selected)
+            Widgets.DrawBoxSolid(rect, new Color(0.24f, 0.36f, 0.48f, 0.90f));
+        if (Widgets.ButtonText(rect, label, drawBackground: !selected))
+            onClick();
+        if (selected)
+            Widgets.DrawBoxSolid(new Rect(rect.x, rect.yMax - 2f, rect.width, 2f), new Color(0.55f, 0.86f, 1f));
     }
 
     private void DrawHeader(Rect rect)
     {
         const float gap = 6f;
-        const float hudBtnW = 94f;
-        const float srvBtnW = 96f;
-        const float connBtnW = 96f;
+        const float hudBtnW = 74f;
+        const float srvBtnW = 92f;
+        const float connBtnW = 88f;
 
         float xMax = rect.xMax;
 
-        // Always right-most: on-screen HUD toggle
+        // Always right-most: compact on-screen HUD toggle
         Rect hudBtnRect = new Rect(xMax - hudBtnW, rect.y, hudBtnW, rect.height);
         xMax = hudBtnRect.x - gap;
-        string hudLabel = RimSphereMod.Settings.ShowOnlineHud ? "画面HUD:开" : "画面HUD:关";
+        string hudLabel = RimSphereMod.Settings.ShowOnlineHud ? "HUD:开" : "HUD:关";
         if (Widgets.ButtonText(hudBtnRect, hudLabel))
         {
             RimSphereMod.Settings.ShowOnlineHud = !RimSphereMod.Settings.ShowOnlineHud;
@@ -647,7 +677,9 @@ public sealed class RimSphereMainTabWindow : MainTabWindow
         bool testing = _desk != null && !running;
         if (testing)
         {
+            Text.Anchor = TextAnchor.MiddleCenter;
             Widgets.Label(srvBtnRect, "测试台已开服");
+            Text.Anchor = TextAnchor.UpperLeft;
         }
         else if (Widgets.ButtonText(srvBtnRect, running ? "RimSphere_StopLocalServer".Translate() : "RimSphere_LaunchLocalServer".Translate()))
         {
@@ -665,7 +697,7 @@ public sealed class RimSphereMainTabWindow : MainTabWindow
 
         if (RimSphereRuntime.IsConnected)
         {
-            const float discBtnW = 88f;
+            const float discBtnW = 82f;
             Rect discRect = new Rect(xMax - discBtnW, rect.y, discBtnW, rect.height);
             xMax = discRect.x - gap;
 
@@ -676,10 +708,11 @@ public sealed class RimSphereMainTabWindow : MainTabWindow
                 BandwidthTracker.FormatRate(stats.SentBytesPerSec),
                 BandwidthTracker.FormatRate(stats.RecvBytesPerSec));
 
+            float lineW = Math.Max(40f, xMax - rect.x);
             Text.Anchor = TextAnchor.MiddleLeft;
             try
             {
-                Widgets.Label(new Rect(rect.x, rect.y, Math.Max(40f, xMax - rect.x), rect.height), line);
+                Widgets.Label(new Rect(rect.x, rect.y, lineW, rect.height), line.Truncate(lineW));
             }
             finally
             {
@@ -695,7 +728,7 @@ public sealed class RimSphereMainTabWindow : MainTabWindow
             xMax = connRect.x - gap;
 
             Rect address = new(rect.x, rect.y, Math.Max(60f, xMax - rect.x), rect.height);
-            if (testing) Widgets.Label(address, $"本机测试台  ·  {_desk!.Label}    {_quickAddress}");
+            if (testing) Widgets.Label(address, $"本机测试台  ·  {_desk!.Label}    {_quickAddress}".Truncate(address.width));
             else _quickAddress = Widgets.TextField(address, _quickAddress);
             string connLabel = RimSphereRuntime.IsConnecting ? "取消连接" : testing ? "连接测试台" : "RimSphere_Connect".Translate().ToString();
             if (Widgets.ButtonText(connRect, connLabel))
@@ -707,12 +740,12 @@ public sealed class RimSphereMainTabWindow : MainTabWindow
         }
     }
 
-    private void DrawOverviewTab(Rect rect)
+    private void DrawColoniesTab(Rect rect)
     {
-        Rect left = rect.LeftPart(0.38f).ContractedBy(0f, 2f);
-        Rect right = rect.RightPart(0.60f).ContractedBy(0f, 2f);
+        Rect left = rect.LeftPart(0.42f).ContractedBy(0f, 2f);
+        Rect right = rect.RightPart(0.56f).ContractedBy(0f, 2f);
 
-        // Left: Online players, settlements & M1 co-op controls
+        // Left: Server info, hosting controls & co-op switches
         Widgets.DrawMenuSection(left);
         Rect leftInner = left.ContractedBy(8f);
         var list = new Listing_Standard();
@@ -761,7 +794,7 @@ public sealed class RimSphereMainTabWindow : MainTabWindow
                     :
                     "快速开始：\n" +
                     "① 用当前存档开服：直接点上方「开启服务端」，自动同步本存档星球并连入本机。\n" +
-                    "② 邀请好友：点击「复制IP」发给好友（跨外网需 Radmin/ZeroTier/端口映射 25670）。\n" +
+                    "② 邀请好友：将地址发给好友（跨外网需 Radmin/ZeroTier/端口映射 25670）。\n" +
                     "③ 加入别人：在上方输入对方 IP:25670 后点「连接服务器」。");
             }
             finally
@@ -788,20 +821,17 @@ public sealed class RimSphereMainTabWindow : MainTabWindow
             string roomDesc = string.IsNullOrWhiteSpace(RimSphereRuntime.RoomDescription) ? "（未填写介绍）" : RimSphereRuntime.RoomDescription;
             float infoW = list.ColumnWidth - 10f;
             float descH = Math.Max(22f, Text.CalcHeight($"介绍：{roomDesc}", infoW));
-            Rect roomBox = list.GetRect(24f + descH + 8f);
+            Rect roomBox = list.GetRect(24f + descH + 10f);
             Widgets.DrawMenuSection(roomBox);
-            Rect ri = roomBox.ContractedBy(5f, 3f);
+            Rect ri = roomBox.ContractedBy(6f, 4f);
             Widgets.Label(new Rect(ri.x, ri.y, ri.width, 22f), $"房间：{roomName}".Truncate(ri.width));
             Widgets.Label(new Rect(ri.x, ri.y + 22f, ri.width, descH), $"介绍：{roomDesc}");
             TooltipHandler.TipRegion(roomBox, $"{roomName}\n{roomDesc}");
-            list.Gap(4f);
+            list.Gap(6f);
+            list.Label($"在线玩家：{RimSphereRuntime.Players.Count} 人 ｜ 正在观看本基地：{Replica.ReplicaHostSampler.TotalActiveViewers} 人");
+            list.GapLine();
         }
-        list.Label($"在线玩家（{RimSphereRuntime.Players.Count}）｜ 正在观看本基地：{Replica.ReplicaHostSampler.TotalActiveViewers} 人");
-        list.GapLine();
-        foreach (var p in RimSphereRuntime.Players)
-            CoopAccess.DrawPlayer(list.GetRect(27f), p);
 
-        list.Gap(6f);
         if (RimSphereRuntime.IsConnected)
         {
             bool isPureCoop = RimSphereRuntime.ActiveMode == PlayMode.PureCoop ||
@@ -810,16 +840,16 @@ public sealed class RimSphereMainTabWindow : MainTabWindow
             {
                 var comp = Current.Game?.GetComponent<RimSphereGameComponent>();
                 bool coopOpen = comp?.CoopOpen ?? false;
-                Rect actionRow = list.GetRect(26f);
+                Rect actionRow = list.GetRect(28f);
                 Rect coopBtnRect = actionRow.LeftHalf().ContractedBy(2f, 0f);
                 if (Widgets.ButtonText(coopBtnRect, coopOpen ? "共管：已开放" : "共管：已关闭"))
                     RimSphereRuntime.ToggleLocalCoopOpen();
-                TooltipHandler.TipRegion(coopBtnRect, "若好友选择「加入他人殖民地（纯共管模式）」，请先点击此处切换为「共管：已开放」。");
+                TooltipHandler.TipRegion(coopBtnRect, "开放后好友可申请加入并共同操作本基地。");
                 if (Widgets.ButtonText(actionRow.RightHalf().ContractedBy(2f, 0f), "遇袭一键呼救"))
                     RimSphereRuntime.BroadcastRaidHelp();
-                list.Gap(4f);
+                list.Gap(6f);
                 int blockedCount = CoopAccess.BlockedCount;
-                Rect blockBtnRect = list.GetRect(24f).ContractedBy(2f, 0f);
+                Rect blockBtnRect = list.GetRect(26f).ContractedBy(2f, 0f);
                 if (RimSphereRuntime.LocalRole >= PlayerRole.Admin)
                 {
                     if (Widgets.ButtonText(blockBtnRect.LeftHalf().ContractedBy(1f, 0f), blockedCount > 0 ? $"共管黑名单（{blockedCount}）" : "共管黑名单"))
@@ -829,13 +859,12 @@ public sealed class RimSphereMainTabWindow : MainTabWindow
                 }
                 else if (Widgets.ButtonText(blockBtnRect, blockedCount > 0 ? $"共管黑名单（{blockedCount}）" : "共管黑名单"))
                     CoopAccess.OpenBlocklist();
-                TooltipHandler.TipRegion(blockBtnRect, "管理共管黑名单；管理员还可打开「服务器设置」实时禁用模组或调整房间规则。");
             }
 
             if (Replica.ReplicaClientManager.HasActiveReplica)
             {
-                list.Gap(4f);
-                Rect repRow = list.GetRect(26f);
+                list.Gap(6f);
+                Rect repRow = list.GetRect(28f);
                 if (Widgets.ButtonText(repRow.LeftHalf().ContractedBy(2f, 0f), "退出镜像"))
                     Replica.ReplicaClientManager.CloseReplica(notifyServer: true);
                 if (Widgets.ButtonText(repRow.RightHalf().ContractedBy(2f, 0f), RimSphereMod.Settings.ShowReplicaBanner ? "横条:开" : "横条:关"))
@@ -847,28 +876,52 @@ public sealed class RimSphereMainTabWindow : MainTabWindow
 
             if (Combat.WarClientManager.ActiveBattle != null)
             {
-                list.Gap(4f);
-                if (Widgets.ButtonText(list.GetRect(26f), "【交战中】边缘撤离部队并结算"))
+                list.Gap(6f);
+                if (Widgets.ButtonText(list.GetRect(28f), "【交战中】边缘撤离部队并结算"))
                     Combat.WarClientManager.RequestRetreatFromActiveBattle();
             }
         }
+        _overviewHeight = list.CurHeight + 8f;
+        list.End();
+        Widgets.EndScrollView();
 
-        list.Gap(8f);
-        list.Label($"星球殖民地（{RimSphereRuntime.Settlements.Count}）");
-        list.GapLine();
+        // Right: Planet settlements list
+        Widgets.DrawMenuSection(right);
+        Rect rightInner = right.ContractedBy(10f);
+        Widgets.Label(new Rect(rightInner.x, rightInner.y, rightInner.width, 24f), $"星球殖民地（{RimSphereRuntime.Settlements.Count}）");
+        Widgets.DrawLineHorizontal(rightInner.x, rightInner.y + 24f, rightInner.width);
+
+        Rect listRect = new Rect(rightInner.x, rightInner.y + 30f, rightInner.width, rightInner.height - 30f);
+        if (RimSphereRuntime.Settlements.Count == 0)
+        {
+            GUI.color = new Color(0.75f, 0.80f, 0.86f);
+            Widgets.Label(listRect, "暂无在线殖民地。");
+            GUI.color = Color.white;
+            return;
+        }
+
+        Rect view = new Rect(0f, 0f, listRect.width - 16f, Math.Max(listRect.height, RimSphereRuntime.Settlements.Count * 32f));
+        Widgets.BeginScrollView(listRect, ref _coloniesScroll, view);
+        float y = 0f;
         bool isAdmin = RimSphereRuntime.LocalRole >= PlayerRole.Admin;
         foreach (var s in RimSphereRuntime.Settlements)
         {
             bool isMine = string.Equals(s.OwnerPlayerId, RimSphereRuntime.LocalPlayerId, StringComparison.OrdinalIgnoreCase);
             bool ownerOnline = RimSphereRuntime.Players.Any(p =>
                 p.Online && p.PlayerId == s.OwnerPlayerId && p.ActiveColonyKey == s.SettlementKey);
-            Rect row = list.GetRect(24f);
+            Rect row = new Rect(0f, y, view.width, 28f);
             string offlineTag = (!isMine && !ownerOnline) ? " [离线]" : "";
-            float labelRatio = (!isMine && isAdmin && ownerOnline) ? 0.52f : 0.66f;
-            Widgets.Label(row.LeftPart(labelRatio), $"• {s.SettlementName} ({s.OwnerName}) {s.ColonistCount}人{(s.UnderRaid ? " [遇袭]" : "")}{offlineTag}".Truncate(row.width * labelRatio));
+            string raidTag = s.UnderRaid ? " [遇袭]" : "";
+            float labelW = row.width - (isAdmin && !isMine && ownerOnline ? 168f : 112f);
+            Text.Anchor = TextAnchor.MiddleLeft;
+            Widgets.Label(new Rect(row.x, row.y, labelW, row.height),
+                $"• {s.SettlementName} ({s.OwnerName}) · {s.ColonistCount}人{raidTag}{offlineTag}".Truncate(labelW));
+            Text.Anchor = TextAnchor.UpperLeft;
+
             if (isMine && Current.Game?.GetComponent<RimSphereGameComponent>()?.SettlementKey == s.SettlementKey)
             {
-                if (Widgets.ButtonText(row.RightPart(0.32f), "改名")) ColonyName.OpenEditor();
+                if (Widgets.ButtonText(new Rect(row.xMax - 84f, row.y + 1f, 84f, 26f), "改名"))
+                    ColonyName.OpenEditor();
             }
             else if (!isMine && RimSphereRuntime.IsConnected && ownerOnline)
             {
@@ -884,39 +937,74 @@ public sealed class RimSphereMainTabWindow : MainTabWindow
                         ? new Color(0.82f, 0.68f, 1f)
                         : new Color(0.65f, 0.92f, 0.82f);
                     Text.Anchor = TextAnchor.MiddleCenter;
-                    Widgets.Label(row.RightPart(0.32f), statusLabel);
+                    Widgets.Label(new Rect(row.xMax - 96f, row.y, 96f, row.height), statusLabel);
                     Text.Anchor = TextAnchor.UpperLeft;
                     GUI.color = Color.white;
                 }
                 else if (isAdmin)
                 {
-                    Rect actionArea = row.RightPart(0.46f);
-                    if (Widgets.ButtonText(actionArea.LeftHalf().ContractedBy(1f, 0f), s.CoopOpen ? "共管" : "观察"))
+                    if (Widgets.ButtonText(new Rect(row.xMax - 156f, row.y + 1f, 74f, 26f), s.CoopOpen ? "共管" : "观察"))
                     {
                         if (s.CoopOpen) RimSphereRuntime.RequestCoopJoin(s.SettlementKey);
                         else Replica.ReplicaClientManager.SubscribeToColony(s.SettlementKey, requestControl: false);
                     }
                     GUI.color = new Color(0.85f, 0.72f, 1f);
-                    if (Widgets.ButtonText(actionArea.RightHalf().ContractedBy(1f, 0f), "隐身查"))
+                    if (Widgets.ButtonText(new Rect(row.xMax - 78f, row.y + 1f, 78f, 26f), "隐身查"))
                         Replica.ReplicaClientManager.SubscribeToColony(s.SettlementKey, requestControl: false, silentSpectate: true);
                     GUI.color = Color.white;
                 }
                 else
                 {
                     string btnLabel = s.CoopOpen ? "加入共管" : "申请观察";
-                    if (Widgets.ButtonText(row.RightPart(0.32f), btnLabel))
+                    if (Widgets.ButtonText(new Rect(row.xMax - 96f, row.y + 1f, 96f, 26f), btnLabel))
                     {
                         if (s.CoopOpen) RimSphereRuntime.RequestCoopJoin(s.SettlementKey);
                         else Replica.ReplicaClientManager.SubscribeToColony(s.SettlementKey, requestControl: false);
                     }
                 }
             }
+            y += 32f;
         }
-        _overviewHeight = list.CurHeight + 8f;
-        list.End();
+        Widgets.EndScrollView();
+    }
+
+    private void DrawPlayersAndChatTab(Rect rect)
+    {
+        Rect left = rect.LeftPart(0.35f).ContractedBy(0f, 2f);
+        Rect right = rect.RightPart(0.63f).ContractedBy(0f, 2f);
+
+        // Ensure whisper target stays valid if they disconnect
+        if (!string.IsNullOrEmpty(_whisperTargetId) &&
+            !RimSphereRuntime.Players.Any(p => p.Online && string.Equals(p.PlayerId, _whisperTargetId, StringComparison.OrdinalIgnoreCase)))
+        {
+            _whisperTargetId = string.Empty;
+            _whisperTargetName = string.Empty;
+        }
+
+        // Left: Online players list with ping, permissions & quick whisper
+        Widgets.DrawMenuSection(left);
+        Rect leftInner = left.ContractedBy(8f);
+        Widgets.Label(new Rect(leftInner.x, leftInner.y, leftInner.width, 22f), $"在线玩家（{RimSphereRuntime.Players.Count}）");
+        Widgets.DrawLineHorizontal(leftInner.x, leftInner.y + 23f, leftInner.width);
+        Rect pListRect = new Rect(leftInner.x, leftInner.y + 28f, leftInner.width, leftInner.height - 28f);
+        Rect pView = new Rect(0f, 0f, pListRect.width - 16f, Math.Max(pListRect.height, RimSphereRuntime.Players.Count * 28f));
+        Widgets.BeginScrollView(pListRect, ref _playersScroll, pView);
+        float py = 0f;
+        foreach (var p in RimSphereRuntime.Players)
+        {
+            bool selected = !string.IsNullOrEmpty(_whisperTargetId) &&
+                string.Equals(p.PlayerId, _whisperTargetId, StringComparison.OrdinalIgnoreCase);
+            CoopAccess.DrawPlayer(new Rect(0f, py, pView.width, 26f), p, target =>
+            {
+                _whisperTargetId = target.PlayerId;
+                _whisperTargetName = target.DisplayName;
+                _refocusChat = true;
+            }, selected);
+            py += 28f;
+        }
         Widgets.EndScrollView();
 
-        // Right: Chat & /admin console (dynamic line wrapping so long system messages never clip)
+        // Right: World & private chat
         if (_chatVersion != ChatAlerts.HistoryVersion)
         {
             _chatVersion = ChatAlerts.HistoryVersion;
@@ -926,20 +1014,69 @@ public sealed class RimSphereMainTabWindow : MainTabWindow
         }
         Widgets.DrawMenuSection(right);
         Rect rightInner = right.ContractedBy(8f);
-        Rect chatArea = new Rect(rightInner.x, rightInner.y, rightInner.width, rightInner.height - 38f);
+
+        // Channel header bar
+        Rect chBar = new Rect(rightInner.x, rightInner.y, rightInner.width, 26f);
+        bool isWhisper = !string.IsNullOrEmpty(_whisperTargetId);
+        Text.Anchor = TextAnchor.MiddleLeft;
+        if (isWhisper)
+        {
+            GUI.color = new Color(0.88f, 0.72f, 1f);
+            Widgets.Label(new Rect(chBar.x, chBar.y, chBar.width - 96f, chBar.height), $"正在私聊：{_whisperTargetName}".Truncate(chBar.width - 96f));
+            GUI.color = Color.white;
+            if (Widgets.ButtonText(new Rect(chBar.xMax - 88f, chBar.y + 1f, 88f, 24f), "切回全服"))
+            {
+                _whisperTargetId = string.Empty;
+                _whisperTargetName = string.Empty;
+                _refocusChat = true;
+            }
+        }
+        else
+        {
+            GUI.color = new Color(0.76f, 0.90f, 1f);
+            Widgets.Label(new Rect(chBar.x, chBar.y, chBar.width, chBar.height), "当前频道：全服聊天  （/w 玩家名 消息，/r 回复私聊）".Truncate(chBar.width));
+            GUI.color = Color.white;
+        }
+        Text.Anchor = TextAnchor.UpperLeft;
+        Widgets.DrawLineHorizontal(rightInner.x, chBar.yMax + 2f, rightInner.width);
+
+        Rect chatArea = new Rect(rightInner.x, chBar.yMax + 6f, rightInner.width, rightInner.height - 72f);
         float chatTextWidth = Math.Max(80f, chatArea.width - 18f);
-        var chatLines = new List<(string Text, float Height)>(RimSphereRuntime.ChatHistory.Count);
+        var chatLines = new List<(string Text, float Height, Color Color)>(RimSphereRuntime.ChatHistory.Count);
         float totalChatH = 6f;
         foreach (var entry in RimSphereRuntime.ChatHistory)
         {
             string body = entry.Channel == ChatChannel.System ? entry.Text.Replace('<', '＜').Replace('>', '＞') : entry.Text;
-            string line = $"[{entry.Channel}] {entry.SenderName}: {body}";
+            string line;
+            Color color;
+            switch (entry.Channel)
+            {
+                case ChatChannel.Private:
+                    bool sentByMe = !string.IsNullOrEmpty(entry.SenderId) &&
+                        string.Equals(entry.SenderId, RimSphereRuntime.LocalPlayerId, StringComparison.OrdinalIgnoreCase);
+                    line = sentByMe
+                        ? $"[私聊 → {entry.TargetName}] {body}"
+                        : $"[私聊 ← {entry.SenderName}] {body}";
+                    color = new Color(0.90f, 0.72f, 1f);
+                    break;
+                case ChatChannel.Alliance:
+                    line = $"[联盟] {entry.SenderName}: {body}";
+                    color = new Color(0.68f, 0.95f, 0.78f);
+                    break;
+                case ChatChannel.System:
+                    line = $"[系统] {body}";
+                    color = new Color(0.78f, 0.85f, 0.92f);
+                    break;
+                default:
+                    line = $"[世界] {entry.SenderName}: {body}";
+                    color = Color.white;
+                    break;
+            }
             float h = Math.Max(22f, Text.CalcHeight(line, chatTextWidth) + 2f);
-            chatLines.Add((line, h));
+            chatLines.Add((line, h, color));
             totalChatH += h;
         }
         Rect chatView = new Rect(0f, 0f, chatTextWidth, Math.Max(chatArea.height, totalChatH));
-        // Compare the tail, not the count: the history stays at 200 entries once full.
         var latest = RimSphereRuntime.ChatHistory.LastOrDefault();
         if (!ReferenceEquals(_lastDisplayedChat, latest) || ChatAlerts.Unread != 0)
         {
@@ -950,9 +1087,11 @@ public sealed class RimSphereMainTabWindow : MainTabWindow
         float cy = 0f;
         foreach (var item in chatLines)
         {
+            GUI.color = item.Color;
             Widgets.Label(new Rect(0f, cy, chatView.width, item.Height), item.Text);
             cy += item.Height;
         }
+        GUI.color = Color.white;
         Widgets.EndScrollView();
         ChatAlerts.MarkRead();
 
@@ -969,6 +1108,40 @@ public sealed class RimSphereMainTabWindow : MainTabWindow
         }
         _chatFocused = GUI.GetNameOfFocusedControl() == ChatField;
         if (Widgets.ButtonText(inputRow.RightPart(0.18f), "RimSphere_Send".Translate())) SubmitChat();
+    }
+
+    private void DrawSupportTabWrapper(Rect rect)
+    {
+        Rect subBar = new Rect(rect.x, rect.y, rect.width, 28f);
+        float sw = 156f;
+        DrawTabButton(new Rect(subBar.x, subBar.y, sw, 26f), "外交与支援", _supportSubTab == SupportSubTab.Diplomacy, () => _supportSubTab = SupportSubTab.Diplomacy);
+        DrawTabButton(new Rect(subBar.x + sw + 6f, subBar.y, sw, 26f), $"全服交易 ({RimSphereRuntime.ExchangeOffers.Count})", _supportSubTab == SupportSubTab.Exchange, () => _supportSubTab = SupportSubTab.Exchange);
+
+        Rect body = new Rect(rect.x, subBar.yMax + 6f, rect.width, rect.yMax - (subBar.yMax + 6f));
+        if (_supportSubTab == SupportSubTab.Exchange) DrawExchangeTab(body);
+        else DrawSupportAndDiplomacyTab(body);
+    }
+
+    private void DrawStatusTabWrapper(Rect rect)
+    {
+        Rect subBar = new Rect(rect.x, rect.y, rect.width, 28f);
+        float sw = 156f;
+        int errCount = RimSphereLog.ErrorCount;
+        string logLabel = errCount > 0 ? $"运行日志 ({errCount})" : "运行日志";
+
+        DrawTabButton(new Rect(subBar.x, subBar.y, sw, 26f), "RimSphere_Tab_ModCheck".Translate(), _statusSubTab == StatusSubTab.ModCompat, () => _statusSubTab = StatusSubTab.ModCompat);
+        DrawTabButton(new Rect(subBar.x + sw + 6f, subBar.y, sw, 26f), "RimSphere_Tab_Network".Translate(), _statusSubTab == StatusSubTab.Network, () => _statusSubTab = StatusSubTab.Network);
+        GUI.color = errCount > 0 ? new Color(1f, 0.72f, 0.68f) : Color.white;
+        DrawTabButton(new Rect(subBar.x + (sw + 6f) * 2f, subBar.y, sw, 26f), logLabel, _statusSubTab == StatusSubTab.Logs, () => _statusSubTab = StatusSubTab.Logs);
+        GUI.color = Color.white;
+
+        Rect body = new Rect(rect.x, subBar.yMax + 6f, rect.width, rect.yMax - (subBar.yMax + 6f));
+        switch (_statusSubTab)
+        {
+            case StatusSubTab.ModCompat: DrawMultiModTab(body); break;
+            case StatusSubTab.Network: DrawNetworkTab(body); break;
+            case StatusSubTab.Logs: DrawLogsTab(body); break;
+        }
     }
 
     private void DrawSupportAndDiplomacyTab(Rect rect)

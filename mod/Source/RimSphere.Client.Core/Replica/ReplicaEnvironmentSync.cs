@@ -57,6 +57,8 @@ internal static class ReplicaEnvironmentSync
     {
         if (map != null)
             HostStates.Remove(map);
+        ReplicaModMapCompSync.ResetHostMap(map);
+        ReplicaModFleckSync.ResetHostMap(map);
     }
 
     private const int FastGasDeltaCap = 512;
@@ -126,6 +128,24 @@ internal static class ReplicaEnvironmentSync
             delta.Conditions.AddRange(curConds);
             delta.Flags2 |= ReplicaEnvironmentFlags2.HasConditions;
             state.SentConditions = curConds;
+        }
+
+        // Fast visual mod MapComponent deltas (<= 4 KB)
+        var fastComps = ReplicaModMapCompSync.Capture(map, initial: false, now, smallOnly: true);
+        if (fastComps is { Count: > 0 })
+        {
+            delta ??= new ReplicaEnvironment();
+            delta.MapComponents.AddRange(fastComps);
+            delta.Flags2 |= ReplicaEnvironmentFlags2.HasMapComponents;
+        }
+
+        // Fast viewport-filtered Fleck bursts
+        var fastFlecks = ReplicaModFleckSync.Drain(map, views);
+        if (fastFlecks is { Count: > 0 })
+        {
+            delta ??= new ReplicaEnvironment();
+            delta.Flecks.AddRange(fastFlecks);
+            delta.Flags2 |= ReplicaEnvironmentFlags2.HasFlecks;
         }
 
         return delta == null || delta.IsEmpty ? null : delta;
@@ -246,6 +266,13 @@ internal static class ReplicaEnvironmentSync
             {
                 env.Conditions.AddRange(conds);
                 env.Flags2 |= ReplicaEnvironmentFlags2.HasConditions;
+            }
+            // Visual mod MapComponents
+            var initComps = ReplicaModMapCompSync.Capture(map, initial: true, now, smallOnly: false);
+            if (initComps is { Count: > 0 })
+            {
+                env.MapComponents.AddRange(initComps);
+                env.Flags2 |= ReplicaEnvironmentFlags2.HasMapComponents;
             }
             if (seedState)
             {
@@ -377,6 +404,20 @@ internal static class ReplicaEnvironmentSync
             }
         }
 
+        // 3b. Visual mod MapComponents & Fleck bursts
+        var modComps = ReplicaModMapCompSync.Capture(map, initial: false, now, smallOnly: false);
+        if (modComps is { Count: > 0 })
+        {
+            delta.MapComponents.AddRange(modComps);
+            delta.Flags2 |= ReplicaEnvironmentFlags2.HasMapComponents;
+        }
+        var modFlecks = ReplicaModFleckSync.Drain(map, null);
+        if (modFlecks is { Count: > 0 })
+        {
+            delta.Flecks.AddRange(modFlecks);
+            delta.Flags2 |= ReplicaEnvironmentFlags2.HasFlecks;
+        }
+
         return delta.IsEmpty ? null : delta;
     }
 
@@ -494,6 +535,18 @@ internal static class ReplicaEnvironmentSync
         if ((env.Flags2 & ReplicaEnvironmentFlags2.HasConditions) != 0 && map.gameConditionManager != null)
         {
             ApplyConditions(map, env.Conditions);
+        }
+
+        // 6. Visual third-party MapComponents
+        if ((env.Flags2 & ReplicaEnvironmentFlags2.HasMapComponents) != 0)
+        {
+            ReplicaModMapCompSync.Apply(map, env.MapComponents);
+        }
+
+        // 7. Generic Fleck bursts
+        if ((env.Flags2 & ReplicaEnvironmentFlags2.HasFlecks) != 0)
+        {
+            ReplicaModFleckSync.Apply(map, env.Flecks);
         }
     }
 
