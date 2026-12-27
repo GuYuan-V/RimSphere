@@ -75,7 +75,7 @@ internal sealed class RoomOptionsDialog : Window
     public override void DoWindowContents(Rect rect)
     {
         Text.Font = GameFont.Medium;
-        Widgets.Label(new Rect(0, 0, rect.width, 32f), Existing ? "在 Steam 公开服务器" : "开启服务端 — 房间与模组设置");
+        Widgets.Label(new Rect(0, 0, rect.width, 32f), Existing ? "在 Steam 公开服务器" : "开启服务端");
         Text.Font = GameFont.Small;
 
         if (Existing)
@@ -87,15 +87,15 @@ internal sealed class RoomOptionsDialog : Window
             list.Label(_description.Truncate(rect.width));
             list.Gap(8f);
             _address = list.TextEntryLabeled("公网域名或 IP 和端口", _address);
-            list.Label("例如 play.example.com:25670。其他玩家能看到名称、介绍和填写的地址。请确认该地址可以从外网连接。");
+            list.Label("例如 play.example.com:25670。请确认该地址可从外网连接。");
             list.End();
         }
         else
         {
             Rect tabRow = new(0, 36f, rect.width, 30f);
-            if (Widgets.ButtonText(tabRow.LeftHalf().ContractedBy(2f, 0f), _tab == Tab.Basic ? "【基础房间设置】" : "基础房间设置"))
+            if (Widgets.ButtonText(tabRow.LeftHalf().ContractedBy(2f, 0f), _tab == Tab.Basic ? "【基础设置】" : "基础设置"))
                 _tab = Tab.Basic;
-            if (Widgets.ButtonText(tabRow.RightHalf().ContractedBy(2f, 0f), _tab == Tab.Mods ? $"【模组管控与策略 ({_blockedMods.Count})】" : $"模组管控与策略 ({_blockedMods.Count})"))
+            if (Widgets.ButtonText(tabRow.RightHalf().ContractedBy(2f, 0f), _tab == Tab.Mods ? $"【模组管理 ({_blockedMods.Count})】" : $"模组管理 ({_blockedMods.Count})"))
                 _tab = Tab.Mods;
 
             Rect body = new(0, 74f, rect.width, rect.height - 124f);
@@ -160,20 +160,20 @@ internal sealed class RoomOptionsDialog : Window
         _name = list.TextEntryLabeled("服务器名称", _name);
         _description = list.TextEntryLabeled("服务器介绍", _description);
         _port = list.TextEntryLabeled("游戏端口", _port);
-        _maxPlayers = list.TextEntryLabeled("最大人数 (1-256)", _maxPlayers);
+        _maxPlayers = list.TextEntryLabeled("最大人数", _maxPlayers);
         bool hasPwd = _password.Length > 0;
-        list.CheckboxLabeled(hasPwd ? "修改房间密码（当前已设置密码）" : "设置房间密码（当前无密码）", ref _changePassword);
+        list.CheckboxLabeled(hasPwd ? "修改密码（当前已设置）" : "设置密码", ref _changePassword);
         if (_changePassword)
         {
             Rect pwdRow = list.GetRect(28f);
-            Widgets.Label(pwdRow.LeftPart(0.32f), "新密码（留空则清除）");
+            Widgets.Label(pwdRow.LeftPart(0.32f), "新密码（留空清除）");
             _password = GUI.PasswordField(pwdRow.RightPart(0.66f), _password, '*');
         }
         list.GapLine();
-        list.CheckboxLabeled("在局域网服务器列表中显示", ref _lan);
-        list.CheckboxLabeled("禁止普通玩家使用开发者模式（防独立服刷物资）", ref _blockDevMode);
-        list.CheckboxLabeled("强制核对核心模组一致（开启后按房主当前核心模组清单校验）", ref _enforceModPolicy);
-        if (_autoConnect) list.CheckboxLabeled("在 Steam 公网列表中显示本次房间", ref _steam);
+        list.CheckboxLabeled("局域网发现", ref _lan);
+        list.CheckboxLabeled("禁止普通玩家使用开发者模式", ref _blockDevMode);
+        list.CheckboxLabeled("核对核心模组一致", ref _enforceModPolicy);
+        if (_autoConnect) list.CheckboxLabeled("在 Steam 公开列表显示", ref _steam);
         list.Gap(8f);
         if (_steam)
         {
@@ -191,53 +191,53 @@ internal sealed class RoomOptionsDialog : Window
     private void DrawModsTab(Rect rect)
     {
         float y = rect.y;
-        Widgets.CheckboxLabeled(new Rect(rect.x, y, rect.width * 0.48f, 24f), "强制核对核心模组", ref _enforceModPolicy);
-        Widgets.CheckboxLabeled(new Rect(rect.x + rect.width * 0.50f, y, rect.width * 0.50f, 24f), "管理员豁免禁用模组检查", ref _exemptAdmins);
+        Widgets.CheckboxLabeled(new Rect(rect.x, y, rect.width * 0.48f, 24f), "核对核心模组", ref _enforceModPolicy);
+        Widgets.CheckboxLabeled(new Rect(rect.x + rect.width * 0.50f, y, rect.width * 0.50f, 24f), "管理员豁免禁用检查", ref _exemptAdmins);
         y += 28f;
 
         GUI.color = new Color(1f, 0.72f, 0.72f);
-        Widgets.Label(new Rect(rect.x, y, rect.width, 22f), "禁用客户端模组（命中后拒绝启用了该模组的玩家，未安装者不受影响）：");
+        Widgets.Label(new Rect(rect.x, y, rect.width, 22f), "禁用模组");
         GUI.color = Color.white;
         y += 24f;
 
-        if (Widgets.ButtonText(new Rect(rect.x, y, rect.width, 26f), "打开模组选择窗口（支持搜索 / 图标 / 工坊ID / 已启用与未启用）..."))
-            OpenModPicker("选择要禁用的客户端模组", isBanMode: true, _blockedMods);
+        if (Widgets.ButtonText(new Rect(rect.x, y, rect.width, 26f), "选择模组..."))
+            OpenModPicker("选择禁用模组", isBanMode: true, _blockedMods);
         y += 30f;
 
         Rect banAddRow = new(rect.x, y, rect.width, 26f);
         _banInput = Widgets.TextField(banAddRow.LeftPart(0.80f), _banInput);
-        if (Widgets.ButtonText(banAddRow.RightPart(0.18f), "添加禁用") && !string.IsNullOrWhiteSpace(_banInput))
+        if (Widgets.ButtonText(banAddRow.RightPart(0.18f), "添加") && !string.IsNullOrWhiteSpace(_banInput))
         {
             AddUnique(_blockedMods, _banInput);
             _banInput = "";
         }
-        TooltipHandler.TipRegion(banAddRow, "可输入 PackageId 或 Steam 创意工坊数字 ID（本机已安装时自动解析为 PackageId）");
+        TooltipHandler.TipRegion(banAddRow, "输入 PackageId 或工坊 ID");
         y += 30f;
 
         _modLookup ??= ModCatalogHelper.BuildLookupByPackageId();
         float listH = Math.Max(110f, (rect.yMax - y - 106f) * 0.55f);
-        DrawEditableList(new Rect(rect.x, y, rect.width, listH), _blockedMods, ref _banScroll, "当前未禁用任何客户端模组。", _modLookup);
+        DrawEditableList(new Rect(rect.x, y, rect.width, listH), _blockedMods, ref _banScroll, "暂无禁用模组。", _modLookup);
         y += listH + 10f;
 
         GUI.color = new Color(0.68f, 0.92f, 0.80f);
-        Widgets.Label(new Rect(rect.x, y, rect.width, 22f), "允许客户端可选模组白名单（纯 UI/汉化/镜头等允许与服务端不同）：");
+        Widgets.Label(new Rect(rect.x, y, rect.width, 22f), "允许的可选模组");
         GUI.color = Color.white;
         y += 24f;
 
         Rect allowAddRow = new(rect.x, y, rect.width, 26f);
         _allowInput = Widgets.TextField(allowAddRow.LeftPart(0.56f), _allowInput);
-        if (Widgets.ButtonText(new Rect(allowAddRow.x + allowAddRow.width * 0.58f, y, allowAddRow.width * 0.16f, 26f), "添加允许") &&
+        if (Widgets.ButtonText(new Rect(allowAddRow.x + allowAddRow.width * 0.58f, y, allowAddRow.width * 0.16f, 26f), "添加") &&
             !string.IsNullOrWhiteSpace(_allowInput))
         {
             AddUnique(_optionalMods, _allowInput);
             _allowInput = "";
         }
-        if (Widgets.ButtonText(new Rect(allowAddRow.x + allowAddRow.width * 0.76f, y, allowAddRow.width * 0.24f, 26f), "打开选择窗口..."))
-            OpenModPicker("选择允许客户端可选模组", isBanMode: false, _optionalMods);
+        if (Widgets.ButtonText(new Rect(allowAddRow.x + allowAddRow.width * 0.76f, y, allowAddRow.width * 0.24f, 26f), "选择模组..."))
+            OpenModPicker("选择允许的可选模组", isBanMode: false, _optionalMods);
         y += 30f;
 
         float allowH = Math.Max(90f, rect.yMax - y);
-        DrawEditableList(new Rect(rect.x, y, rect.width, allowH), _optionalMods, ref _allowScroll, "暂无额外白名单模组。", _modLookup);
+        DrawEditableList(new Rect(rect.x, y, rect.width, allowH), _optionalMods, ref _allowScroll, "暂无额外允许的模组。", _modLookup);
     }
 
     private ServerConfigExport.PortableServerConfig BuildPortableConfig()

@@ -168,7 +168,7 @@ try {
             !(Select-String -LiteralPath "$friend/localprobe.log" -Pattern 'FORECAST_GUEST_ONLY_CLOSED' -Quiet)) { throw '未验证预报分别关闭。' }
         Write-Host '实机复测通过，袭击倒计时、悬停说明、底色、分别关闭、清除和室外温度均已核对。'
     } elseif ($CheckFullOps) {
-        foreach ($mark in 'OPS_REPLICA_CLEAN_MAP','OPS_PAWN_AND_ENEMY_HEALTH','OPS_COMBAT_ORDERS','OPS_BLUEPRINT_ROUNDTRIP','OPS_DESIGNATIONS','OPS_ZONES','OPS_BILLS','OPS_RESEARCH','OPS_BED','OPS_FACILITY','OPS_WORK_TIMETABLE','OPS_PAWN_LOCK','OPS_CHAT_SELECTION','OPS_GIZMOS') {
+        foreach ($mark in 'OPS_REPLICA_CLEAN_MAP','OPS_ENV_INITIAL','OPS_ENV_LIVE_GAS_DELTA','OPS_PAWN_AND_ENEMY_HEALTH','OPS_COMBAT_ORDERS','OPS_BLUEPRINT_ROUNDTRIP','OPS_DESIGNATIONS','OPS_ZONES','OPS_BILLS','OPS_RESEARCH','OPS_BED','OPS_FACILITY','OPS_WORK_TIMETABLE','OPS_PAWN_LOCK','OPS_CHAT_SELECTION','OPS_GIZMOS') {
             if (!(Select-String -LiteralPath "$friend/localprobe.log" -Pattern $mark -Quiet)) { throw "缺少全操作验证记录 $mark" }
         }
         Write-Host '双端 14 项全操作验证通过！'

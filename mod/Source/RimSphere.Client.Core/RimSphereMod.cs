@@ -158,7 +158,7 @@ public sealed class RimSphereMod : Mod
         LongEventHandler.ExecuteWhenFinished(Client.Compat.ModContentIndex.Begin);
         LongEventHandler.ExecuteWhenFinished(() => Settings.SyncSteamDefaults(writeIfChanged: true));
         AppDomain.CurrentDomain.ProcessExit += (_, _) => RimSphereRuntime.StopLocalDedicatedServer();
-        RimSphereLog.Info("CLIENT", $"星环共境 v6.19 loaded (RimWorld {VersionControl.CurrentVersionStringWithRev}, Protocol v{RimSphere.Protocol.ProtocolConstants.ProtocolVersion})");
+        RimSphereLog.Info("CLIENT", $"星环共境 v6.20 loaded (RimWorld {VersionControl.CurrentVersionStringWithRev}, Protocol v{RimSphere.Protocol.ProtocolConstants.ProtocolVersion})");
     }
 
     private static void DiscoverExternalCompatModules()
@@ -238,7 +238,7 @@ public sealed class RimSphereMod : Mod
         else if (!SteamIdentity.IsCoopLabProfile())
         {
             GUI.color = new Color(0.75f, 0.78f, 0.82f);
-            list.Label(en ? "Steam offline: defaults to Colonist with a server-assigned ID." : "Steam 未登录：离线模式将使用默认名称 Colonist 并由服务端分配玩家 ID");
+            list.Label(en ? "Steam offline." : "Steam 未登录（离线模式）");
             GUI.color = Color.white;
         }
         Settings.LastServerAddress = list.TextEntryLabeled("RimSphere_ServerAddress".Translate() + " ", Settings.LastServerAddress);
@@ -249,12 +249,12 @@ public sealed class RimSphereMod : Mod
         list.GapLine();
         list.CheckboxLabeled(en ? "Viewport buffering" : "视野缓存", ref Settings.EnableViewportCache);
         list.Label(en ? "Reduce distant movement updates. Disable to update the whole map." : "优先更新镜头内和周围的人物。关闭后，整张地图都会更新。");
-        list.CheckboxLabeled(en ? "Fast movement updates when joining (reconnect to apply)" : "加入共管时启用人物快传（重连生效）", ref Settings.EnableMotionPreview);
-        list.CheckboxLabeled(en ? "Smooth movement along paths (reconnect to apply)" : "沿路径平滑移动，偏离时自动切回坐标（重连生效）", ref Settings.EnableRoutePlayback);
+        list.CheckboxLabeled(en ? "Fast movement updates" : "人物快速移动同步", ref Settings.EnableMotionPreview);
+        list.CheckboxLabeled(en ? "Smooth path movement" : "沿路径平滑移动", ref Settings.EnableRoutePlayback);
         list.CheckboxLabeled(en ? "Show selected pawns’ paths" : "显示选中小人的行走路线", ref Settings.ShowSelectedPaths);
-        list.CheckboxLabeled(en ? "Show work progress bars" : "显示共管地图上的工作进度条", ref Settings.ShowWorkProgress);
-        list.CheckboxLabeled(en ? "Show floating damage numbers on co-op map" : "在共管画面显示受伤伤害数字", ref Settings.ShowReplicaDamageNumbers);
-        list.CheckboxLabeled(en ? "Sync decorative wild groundcover (disable for faster map switches)" : "同步野生装饰草木（关闭可大幅加快切图）", ref Settings.SyncDecorativeWildPlants);
+        list.CheckboxLabeled(en ? "Show work progress bars" : "显示工作进度条", ref Settings.ShowWorkProgress);
+        list.CheckboxLabeled(en ? "Show damage numbers" : "显示伤害数字", ref Settings.ShowReplicaDamageNumbers);
+        list.CheckboxLabeled(en ? "Sync decorative wild plants" : "同步野生装饰草木", ref Settings.SyncDecorativeWildPlants);
         list.GapLine();
         list.CheckboxLabeled(en ? "Show players and bandwidth" : "显示在线玩家和上传下载速度", ref Settings.ShowOnlineHud);
         list.CheckboxLabeled(en ? "Show the co-op banner" : "显示共管地图顶部横条", ref Settings.ShowReplicaBanner);

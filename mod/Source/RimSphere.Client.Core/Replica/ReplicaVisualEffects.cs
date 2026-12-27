@@ -20,6 +20,7 @@ internal static class ReplicaVisualEffects
         internal readonly List<SkyLayer> Layers = new();
         internal readonly List<(Vector3 Position, float Size, int Id)> Flames = new();
         internal WeatherWorker? Weather;
+        internal string ConditionsSig = string.Empty;
         internal double LastTick = -1;
         internal double NextSample;
         internal double Sway;
@@ -83,34 +84,58 @@ internal static class ReplicaVisualEffects
         internal static void Update(Scene view, float ticks)
         {
             var current = view.Map.weatherManager?.curWeather is { } def ? Worker(def) : null;
-            if (current != view.Weather)
+            var conds = view.Map.gameConditionManager?.ActiveConditions;
+            string condSig = string.Empty;
+            if (conds is { Count: > 0 })
+            {
+                var sb = new System.Text.StringBuilder();
+                for (int i = 0; i < conds.Count; i++)
+                    if (conds[i]?.def != null) sb.Append(conds[i].def.defName).Append('|');
+                condSig = sb.ToString();
+            }
+            if (current != view.Weather || !string.Equals(condSig, view.ConditionsSig, StringComparison.Ordinal))
             {
                 foreach (var layer in view.Layers) layer.Restore();
                 view.Layers.Clear();
                 view.Weather = current;
-                if (current == null) return;
-                foreach (var overlay in current.overlays)
+                view.ConditionsSig = condSig;
+
+                void AddOverlays(List<SkyOverlay>? overlays)
                 {
-                    if (overlay == null || overlay.GetType().Assembly != typeof(SkyOverlay).Assembly) continue;
-                    if (overlay is WeatherOverlayDualPanner dual && dual.worldOverlayMat != null)
+                    if (overlays == null) return;
+                    foreach (var overlay in overlays)
                     {
-                        for (int i = 1; i <= 2; i++)
+                        if (overlay == null || overlay.GetType().Assembly != typeof(SkyOverlay).Assembly) continue;
+                        if (overlay is WeatherOverlayDualPanner dual && dual.worldOverlayMat != null)
                         {
-                            int id = Shader.PropertyToID(i == 1 ? "_MainTex" : "_MainTex2");
-                            if (i == 2 && !dual.worldOverlayMat.HasProperty(id)) continue;
-                            view.Layers.Add(new(dual.worldOverlayMat, id, Read<Vector2>(dual, $"worldPanDir{i}"),
-                                Read<float>(dual, $"worldOverlayPanSpeed{i}")));
+                            for (int i = 1; i <= 2; i++)
+                            {
+                                int id = Shader.PropertyToID(i == 1 ? "_MainTex" : "_MainTex2");
+                                if (i == 2 && !dual.worldOverlayMat.HasProperty(id)) continue;
+                                view.Layers.Add(new(dual.worldOverlayMat, id, Read<Vector2>(dual, $"worldPanDir{i}"),
+                                    Read<float>(dual, $"worldOverlayPanSpeed{i}")));
+                            }
+                        }
+                        else if (overlay is WeatherOverlay_SnowBlizzard or WeatherOverlay_TorrentialRain or WeatherOverlay_SandHard)
+                        {
+                            for (int i = 0; i < 4; i++)
+                            {
+                                var pan = Read<TexturePannerSpeedCurve>(overlay, $"panner{i}");
+                                var mat = Read<Material>(pan, "material");
+                                if (mat != null) view.Layers.Add(new(mat, Read<int>(pan, "propertyID"), pan.direction, pan.speed,
+                                    i % 2 == 0 && overlay is not WeatherOverlay_TorrentialRain ? overlay : null));
+                            }
                         }
                     }
-                    else if (overlay is WeatherOverlay_SnowBlizzard or WeatherOverlay_TorrentialRain or WeatherOverlay_SandHard)
+                }
+
+                AddOverlays(current?.overlays);
+                if (conds != null)
+                {
+                    for (int i = 0; i < conds.Count; i++)
                     {
-                        for (int i = 0; i < 4; i++)
-                        {
-                            var pan = Read<TexturePannerSpeedCurve>(overlay, $"panner{i}");
-                            var mat = Read<Material>(pan, "material");
-                            if (mat != null) view.Layers.Add(new(mat, Read<int>(pan, "propertyID"), pan.direction, pan.speed,
-                                i % 2 == 0 && overlay is not WeatherOverlay_TorrentialRain ? overlay : null));
-                        }
+                        try { AddOverlays(conds[i]?.SkyOverlays(view.Map)); }
+                        catch { }
                     }
                 }
             }

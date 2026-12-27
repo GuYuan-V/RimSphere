@@ -17,6 +17,8 @@ internal static partial class Trial
     private static int opsStage;
     private static int opsColonistId, opsRaiderId, opsSpotId, opsBenchId, opsBedId, opsHeaterId;
     private static int opsBpCellPacked, opsPlanCellPacked, opsGotoCellPacked;
+    private static int opsEnvCell1Packed, opsEnvCell2Packed, opsEnvCell3Packed;
+    private static bool opsEnvHasPol, opsEnvHasTox, opsEnvInitialOk, opsEnvDeltaOk;
     private static string opsProjectDef = "";
     private static string opsWorkDef = "";
     private static Pawn? opsColonist, opsRaider;
@@ -171,11 +173,37 @@ internal static partial class Trial
         Current.Game.playSettings.useWorkPriorities = true;
         opsColonist.workSettings.SetPriority(work, 3);
 
+        // Seed initial Gas (ToxGas + BlindSmoke), Snow, Pollution (if Biotech), and ToxicFallout for Round 36 live sync test.
+        IntVec3 envCell1 = GenRadial.RadialCellsAround(opsColonist.Position + new IntVec3(-4, 0, 0), 45, true).First(c =>
+            c.InBounds(map) && c.x + 2 < map.Size.x && !c.Fogged(map) && c.Standable(map) &&
+            map.edificeGrid[c] == null && (map.terrainGrid.TerrainAt(c)?.holdSnowOrSand ?? false));
+        IntVec3 envCell2 = envCell1 + new IntVec3(1, 0, 0);
+        IntVec3 envCell3 = envCell1 + new IntVec3(2, 0, 0);
+        opsEnvHasTox = ModsConfig.BiotechActive;
+        map.gasGrid.SetDirect(envCell1, 0, opsEnvHasTox ? (byte)255 : (byte)0, 0, 0); // ToxGas (Biotech)
+        map.gasGrid.SetDirect(envCell2, 255, 0, 0, 0); // BlindSmoke
+        AccessTools.Field(typeof(GasGrid), "anyGasEverAdded")!.SetValue(map.gasGrid, true);
+        map.snowGrid.SetDepth(envCell1, 0.8f);
+        opsEnvHasPol = ModsConfig.BiotechActive && map.pollutionGrid != null && map.pollutionGrid.CanPollute(envCell1);
+        if (opsEnvHasPol) map.pollutionGrid!.SetPolluted(envCell1, true, silent: true);
+        var falloutDef = DefDatabase<GameConditionDef>.GetNamedSilentFail("ToxicFallout");
+        if (falloutDef != null && !map.gameConditionManager.ConditionIsActive(falloutDef))
+        {
+            var gc = GameConditionMaker.MakeCondition(falloutDef, 60000);
+            gc.gameConditionManager = map.gameConditionManager;
+            gc.suppressEndMessage = true;
+            ((List<GameCondition>)AccessTools.Field(typeof(GameConditionManager), "activeConditions")!.GetValue(map.gameConditionManager)!).Add(gc);
+        }
+        opsEnvCell1Packed = RemoteCommandPacket.PackCell(envCell1.x, envCell1.z);
+        opsEnvCell2Packed = RemoteCommandPacket.PackCell(envCell2.x, envCell2.z);
+        opsEnvCell3Packed = RemoteCommandPacket.PackCell(envCell3.x, envCell3.z);
+
         int hostRoofCount = map.AllCells.Count(c => map.roofGrid.RoofAt(c) != null);
         File.WriteAllText(OpsFile("fixture"), string.Join(",",
             opsColonistId, opsRaiderId, opsSpotId, opsBenchId, opsBedId, opsHeaterId,
-            opsBpCellPacked, opsPlanCellPacked, opsGotoCellPacked, opsProjectDef, opsWorkDef, opsRaiderApparelCount, hostRoofCount));
-        Log($"OPS_FIXTURE_READY colonist={opsColonistId} raider={opsRaiderId} project={opsProjectDef} work={opsWorkDef} hostRoofs={hostRoofCount}");
+            opsBpCellPacked, opsPlanCellPacked, opsGotoCellPacked, opsProjectDef, opsWorkDef, opsRaiderApparelCount, hostRoofCount,
+            opsEnvCell1Packed, opsEnvCell2Packed, opsEnvCell3Packed, opsEnvHasPol ? "1" : "0", opsEnvHasTox ? "1" : "0"));
+        Log($"OPS_FIXTURE_READY colonist={opsColonistId} raider={opsRaiderId} project={opsProjectDef} work={opsWorkDef} hostRoofs={hostRoofCount} envTox={opsEnvHasTox} envPol={opsEnvHasPol}");
         return true;
     }
 
@@ -247,8 +275,24 @@ internal static partial class Trial
                 opsStage = 16;
                 OpsMark("host-lock-verified");
                 break;
-            case 16 when opsSawChat:
-                Log("OPS_HOST_CHAT_OK");
+            case 16 when opsSawChat && OpsSeen("guest-env-initial"):
+                RemoteCommandPacket.UnpackCell(opsEnvCell1Packed, out int e1x, out int e1z);
+                RemoteCommandPacket.UnpackCell(opsEnvCell2Packed, out int e2x, out int e2z);
+                RemoteCommandPacket.UnpackCell(opsEnvCell3Packed, out int e3x, out int e3z);
+                if (opsEnvHasTox)
+                {
+                    map.gasGrid.SetDirect(new IntVec3(e1x, 0, e1z), 0u); // clear initial ToxGas
+                    map.gasGrid.SetDirect(new IntVec3(e3x, 0, e3z), 0, 220, 0, 0); // spawn live new ToxGas cloud
+                }
+                else
+                {
+                    map.gasGrid.SetDirect(new IntVec3(e2x, 0, e2z), 0u); // clear initial BlindSmoke
+                    map.gasGrid.SetDirect(new IntVec3(e3x, 0, e3z), 220, 0, 0, 0); // spawn live new BlindSmoke cloud
+                }
+                var fo = DefDatabase<GameConditionDef>.GetNamedSilentFail("ToxicFallout");
+                if (fo != null)
+                    ((List<GameCondition>)AccessTools.Field(typeof(GameConditionManager), "activeConditions")!.GetValue(map.gameConditionManager)!).RemoveAll(c => c?.def == fo);
+                Log("OPS_HOST_CHAT_OK OPS_HOST_ENV_DELTA_SENT");
                 OpsMark("host-done");
                 opsStage = 17;
                 break;
@@ -275,10 +319,38 @@ internal static partial class Trial
                 opsWorkDef = parts[10];
                 opsRaiderApparelCount = int.Parse(parts[11]);
                 int hostRoofCount = int.Parse(parts[12]);
+                opsEnvCell1Packed = int.Parse(parts[13]);
+                opsEnvCell2Packed = int.Parse(parts[14]);
+                opsEnvCell3Packed = int.Parse(parts[15]);
+                opsEnvHasPol = parts[16] == "1";
+                opsEnvHasTox = parts.Length > 17 && parts[17] == "1";
 
-                int guestRoofCount = map.AllCells.Count(c => map.roofGrid.RoofAt(c) != null);
-                if (guestRoofCount != hostRoofCount) { Finish($"roof mismatch on replica map guest={guestRoofCount} host={hostRoofCount}"); return; }
-                Log($"OPS_REPLICA_CLEAN_MAP things={map.listerThings.AllThings.Count} roofs={guestRoofCount}/{hostRoofCount}");
+                if (!OpsSeen("guest-env-initial"))
+                {
+                    int guestRoofCount = map.AllCells.Count(c => map.roofGrid.RoofAt(c) != null);
+                    if (guestRoofCount != hostRoofCount) { Finish($"roof mismatch on replica map guest={guestRoofCount} host={hostRoofCount}"); return; }
+
+                    RemoteCommandPacket.UnpackCell(opsEnvCell1Packed, out int g1x, out int g1z);
+                    RemoteCommandPacket.UnpackCell(opsEnvCell2Packed, out int g2x, out int g2z);
+                    var ec1 = new IntVec3(g1x, 0, g1z);
+                    var ec2 = new IntVec3(g2x, 0, g2z);
+                    var gFallout = DefDatabase<GameConditionDef>.GetNamedSilentFail("ToxicFallout");
+                    opsEnvInitialOk =
+                        (!opsEnvHasTox || map.gasGrid.DensityAt(ec1, GasType.ToxGas) > 0) &&
+                        map.gasGrid.DensityAt(ec2, GasType.BlindSmoke) > 0 &&
+                        map.snowGrid.GetDepth(ec1) > 0.3f &&
+                        (!opsEnvHasPol || map.pollutionGrid.IsPolluted(ec1)) &&
+                        (gFallout == null || map.gameConditionManager.ConditionIsActive(gFallout));
+                    if (!opsEnvInitialOk)
+                    {
+                        if (elapsed > 15000)
+                            Finish($"env initial mismatch hasTox={opsEnvHasTox} tox={map.gasGrid.DensityAt(ec1, GasType.ToxGas)} smoke={map.gasGrid.DensityAt(ec2, GasType.BlindSmoke)} snow={map.snowGrid.GetDepth(ec1):0.00} pol={(opsEnvHasPol ? map.pollutionGrid.IsPolluted(ec1) : true)} fallout={(gFallout == null || map.gameConditionManager.ConditionIsActive(gFallout))}");
+                        return;
+                    }
+                    Log($"OPS_REPLICA_CLEAN_MAP things={map.listerThings.AllThings.Count} roofs={guestRoofCount}/{hostRoofCount}");
+                    Log("OPS_ENV_INITIAL");
+                    OpsMark("guest-env-initial");
+                }
 
                 if (OpsResolve(opsColonistId) is not Pawn col || OpsResolve(opsRaiderId) is not Pawn rai)
                     return;
@@ -484,6 +556,19 @@ internal static partial class Trial
                 break;
 
             case 18 when OpsSeen("host-done") && opsSawGizmos:
+                RemoteCommandPacket.UnpackCell(opsEnvCell1Packed, out int d1x, out int d1z);
+                RemoteCommandPacket.UnpackCell(opsEnvCell2Packed, out int d2x, out int d2z);
+                RemoteCommandPacket.UnpackCell(opsEnvCell3Packed, out int d3x, out int d3z);
+                var dc1 = new IntVec3(d1x, 0, d1z);
+                var dc2 = new IntVec3(d2x, 0, d2z);
+                var dc3 = new IntVec3(d3x, 0, d3z);
+                var dFallout = DefDatabase<GameConditionDef>.GetNamedSilentFail("ToxicFallout");
+                opsEnvDeltaOk = (opsEnvHasTox
+                    ? map.gasGrid.DensityAt(dc1, GasType.ToxGas) == 0 && map.gasGrid.DensityAt(dc3, GasType.ToxGas) > 0
+                    : map.gasGrid.DensityAt(dc2, GasType.BlindSmoke) == 0 && map.gasGrid.DensityAt(dc3, GasType.BlindSmoke) > 0) &&
+                    (dFallout == null || !map.gameConditionManager.ConditionIsActive(dFallout));
+                if (!opsEnvDeltaOk) return;
+                Log("OPS_ENV_LIVE_GAS_DELTA");
                 Log($"OPS_CHAT_SELECTION OPS_GIZMOS count={opsGizmoCount}");
                 Finish("completed");
                 break;

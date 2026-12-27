@@ -66,6 +66,7 @@ public static class ReplicaHostSampler
 
         public void ResetForMap(Map newMap)
         {
+            ReplicaEnvironmentSync.ResetHostMap(newMap);
             Map = newMap;
             PendingSwitchMap = null;
             PendingSwitchAt = 0f;
@@ -194,7 +195,11 @@ public static class ReplicaHostSampler
             if (SessionsByKey.TryGetValue(pkt.SettlementKey, out var existing))
             {
                 SessionsByKey.Remove(pkt.SettlementKey);
-                if (existing.Map != null) SessionsByMap.Remove(existing.Map);
+                if (existing.Map != null)
+                {
+                    ReplicaEnvironmentSync.ResetHostMap(existing.Map);
+                    SessionsByMap.Remove(existing.Map);
+                }
             }
             IsSamplingAny = SessionsByKey.Count > 0;
             return;
@@ -267,6 +272,8 @@ public static class ReplicaHostSampler
 
     public static void ClearAll()
     {
+        foreach (var m in SessionsByMap.Keys)
+            ReplicaEnvironmentSync.ResetHostMap(m);
         SessionsByKey.Clear();
         SessionsByMap.Clear();
         IsSamplingAny = false;
@@ -431,7 +438,11 @@ public static class ReplicaHostSampler
             if (session.ViewerCount <= 0)
             {
                 SessionsByKey.Remove(session.SettlementKey);
-                if (session.Map != null) SessionsByMap.Remove(session.Map);
+                if (session.Map != null)
+                {
+                    ReplicaEnvironmentSync.ResetHostMap(session.Map);
+                    SessionsByMap.Remove(session.Map);
+                }
                 continue;
             }
 
@@ -508,6 +519,12 @@ public static class ReplicaHostSampler
             if (speedChanged) session.Walks.Clear();
             bool envSyncDue = now >= session.NextEnvSyncRealtime || speedChanged ||
                 !string.Equals(curWeather, session.LastSentWeatherDef, StringComparison.Ordinal);
+            if (!envSyncDue && session.ViewerCount > session.HostileFoggedViewers.Count &&
+                ReplicaEnvironmentSync.HasPendingGasChange(sessionMap, now))
+            {
+                RequestPanelRefresh(sessionMap);
+                envSyncDue = now >= session.NextEnvSyncRealtime;
+            }
             if (envSyncDue)
             {
                 session.LastPanelCapture = now;

@@ -129,7 +129,7 @@ internal sealed class ServerSettingsDialog : Window
             _serverRequiredModsCount = dto.RequiredModsCount;
             _updateRequiredMods = false;
             _pendingRequiredMods = new();
-            _status = "已加载最新配置，修改后点击「保存并立即生效」。";
+            _status = "已加载最新配置。";
         }
         catch (Exception ex)
         {
@@ -159,15 +159,15 @@ internal sealed class ServerSettingsDialog : Window
     public override void DoWindowContents(Rect rect)
     {
         Text.Font = GameFont.Medium;
-        Widgets.Label(new Rect(0, 0, rect.width - 90f, 32f), "服务器设置（管理员实时生效）");
+        Widgets.Label(new Rect(0, 0, rect.width - 90f, 32f), "服务器设置");
         Text.Font = GameFont.Small;
         if (Widgets.ButtonText(new Rect(rect.width - 84f, 2f, 84f, 28f), "刷新"))
             RequestLoad();
 
         Rect tabRow = new(0, 36f, rect.width, 30f);
-        if (Widgets.ButtonText(tabRow.LeftHalf().ContractedBy(2f, 0f), _tab == Tab.Basic ? "【基础与规则设置】" : "基础与规则设置"))
+        if (Widgets.ButtonText(tabRow.LeftHalf().ContractedBy(2f, 0f), _tab == Tab.Basic ? "【基础设置】" : "基础设置"))
             _tab = Tab.Basic;
-        if (Widgets.ButtonText(tabRow.RightHalf().ContractedBy(2f, 0f), _tab == Tab.Mods ? $"【模组禁用与白名单 ({_blockedMods.Count})】" : $"模组禁用与白名单 ({_blockedMods.Count})"))
+        if (Widgets.ButtonText(tabRow.RightHalf().ContractedBy(2f, 0f), _tab == Tab.Mods ? $"【模组管理 ({_blockedMods.Count})】" : $"模组管理 ({_blockedMods.Count})"))
             _tab = Tab.Mods;
 
         Rect body = new(0, 74f, rect.width, rect.height - 150f);
@@ -190,8 +190,8 @@ internal sealed class ServerSettingsDialog : Window
             if (Widgets.ButtonText(new Rect(204f, rect.height - 38f, 98f, 36f), "导入配置"))
                 ServerConfigTransferDialog.OpenImport(ApplyImportedConfig);
         }
-        if (!_loading && Widgets.ButtonText(new Rect(rect.width - 196f, rect.height - 38f, 196f, 36f),
-                _saving ? "正在保存..." : "保存并立即生效") && !_saving)
+        if (!_loading && Widgets.ButtonText(new Rect(rect.width - 140f, rect.height - 38f, 140f, 36f),
+                _saving ? "正在保存..." : "保存") && !_saving)
         {
             Save();
         }
@@ -203,20 +203,20 @@ internal sealed class ServerSettingsDialog : Window
         list.Begin(rect);
         _serverName = list.TextEntryLabeled("服务器名称", _serverName);
         _serverDesc = list.TextEntryLabeled("服务器介绍", _serverDesc);
-        _maxPlayers = list.TextEntryLabeled("最大人数 (1-256)", _maxPlayers);
-        list.CheckboxLabeled(_hasPassword ? "修改密码（当前已启用密码）" : "设置密码（当前无密码）", ref _changePassword);
+        _maxPlayers = list.TextEntryLabeled("最大人数", _maxPlayers);
+        list.CheckboxLabeled(_hasPassword ? "修改密码（当前已设置）" : "设置密码", ref _changePassword);
         if (_changePassword)
         {
             Rect pwdRow = list.GetRect(28f);
-            Widgets.Label(pwdRow.LeftPart(0.32f), "新密码（留空则清除）");
+            Widgets.Label(pwdRow.LeftPart(0.32f), "新密码（留空清除）");
             _newPassword = GUI.PasswordField(pwdRow.RightPart(0.66f), _newPassword, '*');
         }
         list.GapLine();
-        list.CheckboxLabeled("开启局域网发现 (EnableLanDiscovery)", ref _lanDiscovery);
-        list.CheckboxLabeled("禁止普通玩家使用开发者模式（立即广播并锁定）", ref _blockDevMode);
-        list.CheckboxLabeled("强制核对核心模组一致 (EnforceModPolicy)", ref _enforceModPolicy);
-        list.CheckboxLabeled("要求核心模组加载顺序一致", ref _requireLoadOrder);
-        list.CheckboxLabeled("自动放行纯 UI / 汉化 / 贴图模组", ref _autoAllowOptional);
+        list.CheckboxLabeled("局域网发现", ref _lanDiscovery);
+        list.CheckboxLabeled("禁止普通玩家使用开发者模式", ref _blockDevMode);
+        list.CheckboxLabeled("核对核心模组一致", ref _enforceModPolicy);
+        list.CheckboxLabeled("要求加载顺序一致", ref _requireLoadOrder);
+        list.CheckboxLabeled("自动放行纯 UI / 汉化模组", ref _autoAllowOptional);
         list.GapLine();
         _coopCooldown = list.TextEntryLabeled("共管申请被拒冷却（秒）", _coopCooldown);
         _newColonyProt = list.TextEntryLabeled("新殖民地保护期（小时）", _newColonyProt);
@@ -227,21 +227,21 @@ internal sealed class ServerSettingsDialog : Window
     private void DrawModsTab(Rect rect)
     {
         float y = rect.y;
-        Widgets.CheckboxLabeled(new Rect(rect.x, y, rect.width * 0.48f, 24f), "强制核对核心模组", ref _enforceModPolicy);
-        Widgets.CheckboxLabeled(new Rect(rect.x + rect.width * 0.50f, y, rect.width * 0.50f, 24f), "管理员豁免禁用模组检查", ref _exemptAdmins);
+        Widgets.CheckboxLabeled(new Rect(rect.x, y, rect.width * 0.48f, 24f), "核对核心模组", ref _enforceModPolicy);
+        Widgets.CheckboxLabeled(new Rect(rect.x + rect.width * 0.50f, y, rect.width * 0.50f, 24f), "管理员豁免禁用检查", ref _exemptAdmins);
         y += 28f;
 
         // Live RequiredMods sync bar (server stores manifest only, never mod files!)
         Rect reqBar = new(rect.x, y, rect.width, 28f);
         string reqText = _updateRequiredMods
-            ? $"待同步必装核心模组：{_pendingRequiredMods.Count} 个（点「保存并立即生效」写入服务端）"
-            : $"服务端必装核心模组：{_serverRequiredModsCount} 个（服务端无需安装 Mod 文件，仅按此清单校验）";
+            ? $"待同步核心模组：{_pendingRequiredMods.Count} 个（保存后生效）"
+            : $"服务端核心模组：{_serverRequiredModsCount} 个";
         GUI.color = _updateRequiredMods ? new Color(1f, 0.88f, 0.56f) : new Color(0.76f, 0.88f, 1f);
         Text.Anchor = TextAnchor.MiddleLeft;
         Widgets.Label(new Rect(reqBar.x, reqBar.y, reqBar.width - 280f, reqBar.height), reqText.Truncate(reqBar.width - 280f));
         Text.Anchor = TextAnchor.UpperLeft;
         GUI.color = Color.white;
-        TooltipHandler.TipRegion(reqBar, "独立服务端（Windows/Linux CLI 或 GUI）不需要安装 RimWorld 或任何模组文件，仅在 server.json 中保存必装核心模组清单与禁用/白名单规则。");
+        TooltipHandler.TipRegion(reqBar, "服务端只保存模组清单，无需安装游戏或模组文件。");
         if (Widgets.ButtonText(new Rect(reqBar.xMax - 274f, y, 152f, 26f), "同步本机核心模组"))
         {
             var policy = new ModPolicyConfig
@@ -254,58 +254,58 @@ internal sealed class ServerSettingsDialog : Window
                 .Where(m => m.Category != ModCategory.ClientOptional && !policy.IsBlocked(m.PackageId))
                 .ToList();
             _updateRequiredMods = true;
-            _status = $"已采集本机 {_pendingRequiredMods.Count} 个核心模组，点击「保存并立即生效」推送到服务端。";
+            _status = $"已采集本机 {_pendingRequiredMods.Count} 个核心模组，点击「保存」提交。";
         }
         if (Widgets.ButtonText(new Rect(reqBar.xMax - 116f, y, 116f, 26f), "清空必装清单"))
         {
             _pendingRequiredMods = new();
             _updateRequiredMods = true;
-            _status = "已标记清空服务端必装核心模组清单，点击「保存并立即生效」提交。";
+            _status = "已标记清空必装清单，点击「保存」提交。";
         }
         y += 32f;
 
         GUI.color = new Color(1f, 0.72f, 0.72f);
-        Widgets.Label(new Rect(rect.x, y, rect.width, 22f), "禁用客户端模组（仅拒绝启用了这些模组的非豁免玩家，未安装者不受影响）：");
+        Widgets.Label(new Rect(rect.x, y, rect.width, 22f), "禁用模组");
         GUI.color = Color.white;
         y += 24f;
 
-        if (Widgets.ButtonText(new Rect(rect.x, y, rect.width, 26f), "打开模组选择窗口（支持搜索 / 图标 / 工坊ID / 已启用与未启用）..."))
-            RoomOptionsDialog.OpenModPicker("选择要禁用的客户端模组", isBanMode: true, _blockedMods);
+        if (Widgets.ButtonText(new Rect(rect.x, y, rect.width, 26f), "选择模组..."))
+            RoomOptionsDialog.OpenModPicker("选择禁用模组", isBanMode: true, _blockedMods);
         y += 30f;
 
         Rect banRow = new(rect.x, y, rect.width, 26f);
         _banInput = Widgets.TextField(banRow.LeftPart(0.80f), _banInput);
-        if (Widgets.ButtonText(banRow.RightPart(0.18f), "添加禁用") && !string.IsNullOrWhiteSpace(_banInput))
+        if (Widgets.ButtonText(banRow.RightPart(0.18f), "添加") && !string.IsNullOrWhiteSpace(_banInput))
         {
             RoomOptionsDialog.AddUnique(_blockedMods, _banInput);
             _banInput = "";
         }
-        TooltipHandler.TipRegion(banRow, "可输入 PackageId 或 Steam 创意工坊数字 ID（本机已安装时自动解析为 PackageId）");
+        TooltipHandler.TipRegion(banRow, "输入 PackageId 或工坊 ID");
         y += 30f;
 
         _modLookup ??= ModCatalogHelper.BuildLookupByPackageId();
         float banH = Math.Max(95f, (rect.yMax - y - 102f) * 0.54f);
-        RoomOptionsDialog.DrawEditableList(new Rect(rect.x, y, rect.width, banH), _blockedMods, ref _banScroll, "当前未禁用任何客户端模组。", _modLookup);
+        RoomOptionsDialog.DrawEditableList(new Rect(rect.x, y, rect.width, banH), _blockedMods, ref _banScroll, "暂无禁用模组。", _modLookup);
         y += banH + 10f;
 
         GUI.color = new Color(0.68f, 0.92f, 0.80f);
-        Widgets.Label(new Rect(rect.x, y, rect.width, 22f), "允许客户端可选模组白名单（ClientOptionalAllowlist）：");
+        Widgets.Label(new Rect(rect.x, y, rect.width, 22f), "允许的可选模组");
         GUI.color = Color.white;
         y += 24f;
 
         Rect allowRow = new(rect.x, y, rect.width, 26f);
         _allowInput = Widgets.TextField(allowRow.LeftPart(0.56f), _allowInput);
-        if (Widgets.ButtonText(new Rect(allowRow.x + allowRow.width * 0.58f, y, allowRow.width * 0.16f, 26f), "添加允许") &&
+        if (Widgets.ButtonText(new Rect(allowRow.x + allowRow.width * 0.58f, y, allowRow.width * 0.16f, 26f), "添加") &&
             !string.IsNullOrWhiteSpace(_allowInput))
         {
             RoomOptionsDialog.AddUnique(_optionalMods, _allowInput);
             _allowInput = "";
         }
-        if (Widgets.ButtonText(new Rect(allowRow.x + allowRow.width * 0.76f, y, allowRow.width * 0.24f, 26f), "打开选择窗口..."))
-            RoomOptionsDialog.OpenModPicker("选择允许客户端可选模组", isBanMode: false, _optionalMods);
+        if (Widgets.ButtonText(new Rect(allowRow.x + allowRow.width * 0.76f, y, allowRow.width * 0.24f, 26f), "选择模组..."))
+            RoomOptionsDialog.OpenModPicker("选择允许的可选模组", isBanMode: false, _optionalMods);
         y += 30f;
 
-        RoomOptionsDialog.DrawEditableList(new Rect(rect.x, y, rect.width, Math.Max(78f, rect.yMax - y)), _optionalMods, ref _allowScroll, "暂无额外白名单模组。", _modLookup);
+        RoomOptionsDialog.DrawEditableList(new Rect(rect.x, y, rect.width, Math.Max(78f, rect.yMax - y)), _optionalMods, ref _allowScroll, "暂无额外允许的模组。", _modLookup);
     }
 
     private ServerConfigExport.PortableServerConfig BuildPortableConfig()
@@ -365,7 +365,7 @@ internal sealed class ServerSettingsDialog : Window
             _pendingRequiredMods = cfg.RequiredMods.ToList();
             _updateRequiredMods = true;
         }
-        _status = "已导入配置，核对无误后点击「保存并立即生效」。";
+        _status = "已导入配置，点击「保存」生效。";
     }
 
     private void Save()

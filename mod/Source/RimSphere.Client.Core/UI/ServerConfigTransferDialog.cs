@@ -74,7 +74,7 @@ internal sealed class ServerConfigTransferDialog : Window
     {
         Text.Font = GameFont.Medium;
         Widgets.Label(new Rect(0, 0, rect.width - 36f, 32f),
-            _isExport ? "导出服务端配置 (server.json)" : "导入服务端配置 (server.json)");
+            _isExport ? "导出配置" : "导入配置");
         Text.Font = GameFont.Small;
 
         if (_isExport) DrawExportBody(rect);
@@ -99,26 +99,26 @@ internal sealed class ServerConfigTransferDialog : Window
         list.Begin(new Rect(0, 40f, rect.width, rect.height - 118f));
 
         GUI.color = new Color(0.78f, 0.89f, 1f);
-        list.Label("提示：独立服务端无需安装 RimWorld 游戏或任何模组文件。导出后的 server.json 可用于备份，或直接放入 Windows / Linux 独立服务端目录覆盖使用。");
+        list.Label("导出的 server.json 可用于备份或直接复制到独立服务端目录。");
         GUI.color = Color.white;
         list.GapLine();
 
-        _bindAddress = list.TextEntryLabeled("监听地址 (BindAddress)", _bindAddress);
-        _portText = list.TextEntryLabeled("端口 (Port)", _portText);
+        _bindAddress = list.TextEntryLabeled("监听地址", _bindAddress);
+        _portText = list.TextEntryLabeled("端口", _portText);
         list.Gap(4f);
 
-        list.CheckboxLabeled($"包含当前已启用的核心模组清单 RequiredMods（共 {_activeCoreModCount} 个）", ref _includeRequiredMods);
+        list.CheckboxLabeled($"包含核心模组清单（{_activeCoreModCount} 个）", ref _includeRequiredMods);
         if (_hasWorld)
-            list.CheckboxLabeled("包含当前存档星球参数 (WorldParams)", ref _includeWorldParams);
+            list.CheckboxLabeled("包含当前星球参数", ref _includeWorldParams);
         else
         {
             GUI.color = new Color(0.7f, 0.72f, 0.76f);
-            list.Label("当前未进入存档，导出将保留默认星球参数。");
+            list.Label("当前未进入存档，将保留默认星球参数。");
             GUI.color = Color.white;
         }
         if (_hasMyId)
-            list.CheckboxLabeled($"将我的玩家 ID 加入管理员列表（{RimSphereRuntime.LocalPlayerId}）", ref _includeMyAdminId);
-        list.CheckboxLabeled("包含明文房间密码（默认关闭，防止外发泄露）", ref _includePassword);
+            list.CheckboxLabeled($"将我的 ID 设为管理员（{RimSphereRuntime.LocalPlayerId}）", ref _includeMyAdminId);
+        list.CheckboxLabeled("包含房间密码", ref _includePassword);
         list.Gap(6f);
 
         list.Label("导出文件路径：");
@@ -144,13 +144,13 @@ internal sealed class ServerConfigTransferDialog : Window
     {
         var list = new Listing_Standard();
         list.Begin(new Rect(0, 42f, rect.width, rect.height - 122f));
-        list.Label("支持从导出的备份文件、其他电脑的 server.json，或剪贴板 JSON 导入服务器规则、禁用模组与可选白名单：");
+        list.Label("支持从 server.json 文件或剪贴板导入配置：");
         list.Gap(8f);
         list.Label("配置文件路径：");
         _filePath = list.TextEntry(_filePath);
         list.Gap(8f);
         GUI.color = new Color(0.78f, 0.86f, 0.96f);
-        list.Label("导入后将自动填入当前设置窗口，核对无误后再点击「保存并立即生效」或「开启服务端」。");
+        list.Label("导入后点击「保存」或「开启服务端」生效。");
         GUI.color = Color.white;
         list.End();
 

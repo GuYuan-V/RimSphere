@@ -263,7 +263,7 @@ internal sealed class ModPickerDialog : Window
 
         GUI.color = new Color(0.75f, 0.78f, 0.84f);
         Text.Anchor = TextAnchor.MiddleRight;
-        Widgets.Label(new Rect(tabW * 3 + 38f, y, rect.width - (tabW * 3 + 38f), 26f), "可按名称 / PackageId / 工坊ID / 作者搜索");
+        Widgets.Label(new Rect(tabW * 3 + 38f, y, rect.width - (tabW * 3 + 38f), 26f), "搜索名称、ID 或作者");
         Text.Anchor = TextAnchor.UpperLeft;
         GUI.color = Color.white;
         y += 32f;
@@ -283,14 +283,14 @@ internal sealed class ModPickerDialog : Window
         Text.Anchor = TextAnchor.MiddleLeft;
         Widgets.Label(new Rect(0, by, rect.width - 330f, 34f),
             _isBanMode
-                ? $"已勾选禁用 {_selected.Count} 个模组（仅影响启用了这些模组的玩家）"
-                : $"已勾选白名单 {_selected.Count} 个模组（允许客户端自行决定是否启用）");
+                ? $"已选禁用：{_selected.Count} 个"
+                : $"已选允许：{_selected.Count} 个");
         Text.Anchor = TextAnchor.UpperLeft;
         GUI.color = Color.white;
 
         if (Widgets.ButtonText(new Rect(rect.width - 318f, by, 118f, 34f), "取消"))
             Close();
-        if (Widgets.ButtonText(new Rect(rect.width - 190f, by, 190f, 34f), $"确定应用 ({_selected.Count})"))
+        if (Widgets.ButtonText(new Rect(rect.width - 190f, by, 190f, 34f), $"确定 ({_selected.Count})"))
         {
             _targetList.Clear();
             _targetList.AddRange(_selected.OrderBy(x => x, StringComparer.OrdinalIgnoreCase));
@@ -410,7 +410,7 @@ internal sealed class ModPickerDialog : Window
         {
             GUI.color = new Color(0.75f, 0.78f, 0.84f);
             Text.Anchor = TextAnchor.MiddleCenter;
-            Widgets.Label(inner, "鼠标悬浮在左侧模组上\n查看图标、工坊 ID 与介绍");
+            Widgets.Label(inner, "将鼠标移至左侧模组\n查看详情");
             Text.Anchor = TextAnchor.UpperLeft;
             GUI.color = Color.white;
             return;

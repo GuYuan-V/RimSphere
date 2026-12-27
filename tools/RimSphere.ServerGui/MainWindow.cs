@@ -30,12 +30,12 @@ internal sealed class MainWindow : Window
     private readonly TextBox _portBox = new();
     private readonly TextBox _maxPlayersBox = new();
     private readonly TextBox _passwordBox = new() { PasswordChar = '*' };
-    private readonly CheckBox _lanCheck = new() { Content = "开启局域网发现 (EnableLanDiscovery)" };
-    private readonly CheckBox _blockDevCheck = new() { Content = "禁止普通玩家使用开发者模式 (BlockDevMode)" };
-    private readonly CheckBox _enforceModsCheck = new() { Content = "强制核对核心模组一致 (EnforceModPolicy)" };
-    private readonly CheckBox _orderCheck = new() { Content = "要求核心模组加载顺序一致" };
-    private readonly CheckBox _autoOptCheck = new() { Content = "自动放行纯 UI / 汉化 / 贴图模组" };
-    private readonly CheckBox _exemptAdminCheck = new() { Content = "管理员豁免禁用模组检查" };
+    private readonly CheckBox _lanCheck = new() { Content = "局域网发现" };
+    private readonly CheckBox _blockDevCheck = new() { Content = "禁止普通玩家使用开发者模式" };
+    private readonly CheckBox _enforceModsCheck = new() { Content = "核对核心模组一致" };
+    private readonly CheckBox _orderCheck = new() { Content = "要求加载顺序一致" };
+    private readonly CheckBox _autoOptCheck = new() { Content = "自动放行纯 UI / 汉化模组" };
+    private readonly CheckBox _exemptAdminCheck = new() { Content = "管理员豁免禁用检查" };
     private readonly TextBox _cooldownBox = new();
     private readonly TextBox _protHoursBox = new();
     private readonly TextBox _warPrepBox = new();
@@ -63,7 +63,7 @@ internal sealed class MainWindow : Window
 
     public MainWindow()
     {
-        Title = "星环共境服务端管理器 v6.19 (RimSphere Server GUI)";
+        Title = "星环共境服务端管理器 v6.20 (RimSphere Server GUI)";
         Width = 940;
         Height = 680;
         MinWidth = 780;
@@ -123,7 +123,7 @@ internal sealed class MainWindow : Window
                         Spacing = 2,
                         Children =
                         {
-                            new TextBlock { Text = "星环共境服务端管理器 v6.19", FontSize = 18, FontWeight = FontWeight.Bold },
+                            new TextBlock { Text = "星环共境服务端管理器 v6.20", FontSize = 18, FontWeight = FontWeight.Bold },
                             _statusBadge
                         }
                     }
@@ -146,10 +146,10 @@ internal sealed class MainWindow : Window
         var panel = new StackPanel { Spacing = 8, Margin = new Thickness(10) };
         panel.Children.Add(Row("服务器名称", _serverNameBox));
         panel.Children.Add(Row("服务器介绍", _serverDescBox));
-        panel.Children.Add(Row("监听地址 (BindAddress)", _bindAddrBox));
-        panel.Children.Add(Row("端口 (Port)", _portBox));
-        panel.Children.Add(Row("最大人数 (MaxPlayers)", _maxPlayersBox));
-        panel.Children.Add(Row("房间密码 (留空则无密码)", _passwordBox));
+        panel.Children.Add(Row("监听地址", _bindAddrBox));
+        panel.Children.Add(Row("端口", _portBox));
+        panel.Children.Add(Row("最大人数", _maxPlayersBox));
+        panel.Children.Add(Row("房间密码（留空无密码）", _passwordBox));
         panel.Children.Add(new Separator { Margin = new Thickness(0, 4) });
         panel.Children.Add(_lanCheck);
         panel.Children.Add(_blockDevCheck);
@@ -197,15 +197,15 @@ internal sealed class MainWindow : Window
         reqRow.Children.Add(_requiredModsSummary);
         panel.Children.Add(reqRow);
 
-        panel.Children.Add(new TextBlock { Text = "禁用客户端模组 (BlockedModIds) — 仅拒绝启用了这些模组的非豁免玩家，未安装者不受影响", FontWeight = FontWeight.SemiBold, TextWrapping = TextWrapping.Wrap });
+        panel.Children.Add(new TextBlock { Text = "禁用模组", FontWeight = FontWeight.SemiBold, TextWrapping = TextWrapping.Wrap });
         var quickBan = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 8 };
-        var removeBan = new Button { Content = "移除选中禁用" };
+        var removeBan = new Button { Content = "移除选中" };
         removeBan.Click += (_, _) => RemoveSelected(_blockedList, _blockedMods);
         quickBan.Children.Add(removeBan);
         panel.Children.Add(quickBan);
 
         var banRow = new DockPanel { LastChildFill = true };
-        var banAddBtn = new Button { Content = "添加禁用", Width = 96, Margin = new Thickness(8, 0, 0, 0) };
+        var banAddBtn = new Button { Content = "添加", Width = 96, Margin = new Thickness(8, 0, 0, 0) };
         banAddBtn.Click += (_, _) => { AddUnique(_blockedMods, _banInput.Text); _banInput.Text = ""; };
         DockPanel.SetDock(banAddBtn, Dock.Right);
         banRow.Children.Add(banAddBtn);
@@ -213,10 +213,10 @@ internal sealed class MainWindow : Window
         panel.Children.Add(banRow);
         panel.Children.Add(_blockedList);
 
-        panel.Children.Add(new TextBlock { Text = "允许客户端可选模组白名单 (ClientOptionalAllowlist)", FontWeight = FontWeight.SemiBold, Margin = new Thickness(0, 6, 0, 0) });
+        panel.Children.Add(new TextBlock { Text = "允许的可选模组", FontWeight = FontWeight.SemiBold, Margin = new Thickness(0, 6, 0, 0) });
         var allowRow = new DockPanel { LastChildFill = true };
         var allowRight = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 6, Margin = new Thickness(8, 0, 0, 0) };
-        var allowAddBtn = new Button { Content = "添加允许", Width = 86 };
+        var allowAddBtn = new Button { Content = "添加", Width = 86 };
         allowAddBtn.Click += (_, _) => { AddUnique(_allowMods, _allowInput.Text); _allowInput.Text = ""; };
         var allowRemBtn = new Button { Content = "移除选中", Width = 86 };
         allowRemBtn.Click += (_, _) => RemoveSelected(_allowList, _allowMods);
@@ -228,7 +228,7 @@ internal sealed class MainWindow : Window
         panel.Children.Add(allowRow);
         panel.Children.Add(_allowList);
 
-        panel.Children.Add(new TextBlock { Text = "管理员列表 (AdminPlayerIds — 支持填 SteamID64 或 steam_xxx)", FontWeight = FontWeight.SemiBold, Margin = new Thickness(0, 6, 0, 0) });
+        panel.Children.Add(new TextBlock { Text = "管理员列表", FontWeight = FontWeight.SemiBold, Margin = new Thickness(0, 6, 0, 0) });
         var admRow = new DockPanel { LastChildFill = true };
         var admRight = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 6, Margin = new Thickness(8, 0, 0, 0) };
         var admAddBtn = new Button { Content = "添加管理员", Width = 96 };
@@ -345,7 +345,7 @@ internal sealed class MainWindow : Window
     private void UpdateRequiredModsSummary()
     {
         int count = _config.RequiredMods?.Count ?? 0;
-        _requiredModsSummary.Text = $"必装核心模组：{count} 个（独立服务端无需安装游戏或模组文件，可在游戏内「导出 server.json」后点右上角「导入配置」同步）";
+        _requiredModsSummary.Text = $"核心模组清单：{count} 个";
     }
 
     private ServerLiveConfigDto BuildLiveDtoFromUi(bool updateRequiredMods)

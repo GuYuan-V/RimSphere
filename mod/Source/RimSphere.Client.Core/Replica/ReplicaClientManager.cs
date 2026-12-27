@@ -453,6 +453,7 @@ public static partial class ReplicaClientManager
         _nextReport = Time.realtimeSinceStartup + 15f;
         ReplicaWorkProgress.Clear();
         ReplicaReadouts.Clear();
+        ReplicaEnvironmentSync.Clear();
         HostSpeed = null;
         LastHostFrameRealtime = 0f;
         ProgressiveBuildQueue.Clear();
@@ -734,6 +735,9 @@ public static partial class ReplicaClientManager
             try { map.GetComponent<VacuumComponent>()?.RebuildData(); }
             catch (Exception ex) { RimSphereLog.Warn("REPLICA", $"重建真空网格失败：{ex.Message}"); }
         }
+        // Re-apply gas/snow/sand/pollution/conditions AFTER terrain setup so SetTerrain never wipes them.
+        try { ReplicaEnvironmentSync.Apply(map, snap.ColonyStatus?.Environment); }
+        catch (Exception ex) { Log.WarningOnce($"[RimSphere] 初始环境与气体同步失败：{ex.Message}", 507793); }
 
         // Unpack exact host colonist Scribe payload ONCE (preserves mod races/genes/hair/clothes/weapons/traits!).
         var unpackedColonists = new Dictionary<int, Pawn>();

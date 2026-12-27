@@ -345,5 +345,205 @@ internal static partial class Trial
         var fields = new ReplicaFields();
         AccessTools.Method(compFields, "Capture").Invoke(null, [home, fields, true]);
         SingleAssert("MOD_COMPONENT_SCAN", fields.Components.Count >= 0);
+
+        // 4. Round 36 Environment Grids (GasGrid: all 4 gases, SnowGrid, SandGrid, PollutionGrid, GameConditions)
+        var envSync = typeof(Viewer).Assembly.GetType("RimSphere.Client.Replica.ReplicaEnvironmentSync", true)!;
+        var envCap = AccessTools.Method(envSync, "Capture")!;
+        var envApply = AccessTools.Method(envSync, "Apply")!;
+        var envReset = AccessTools.Method(envSync, "ResetHostMap")!;
+        var anyGasField = AccessTools.Field(typeof(GasGrid), "anyGasEverAdded")!;
+        var activeCondsField = AccessTools.Field(typeof(GameConditionManager), "activeConditions")!;
+
+        bool CanHoldSnow(IntVec3 c) =>
+            c.InBounds(home) && c.InBounds(replica) &&
+            home.edificeGrid[c] == null && replica.edificeGrid[c] == null &&
+            (home.terrainGrid.TerrainAt(c)?.holdSnowOrSand ?? false) &&
+            (replica.terrainGrid.TerrainAt(c)?.holdSnowOrSand ?? false);
+
+        bool CanHoldSand(IntVec3 c)
+        {
+            if (!CanHoldSnow(c)) return false;
+            var ht = home.terrainGrid.TerrainAt(c);
+            var rt = replica.terrainGrid.TerrainAt(c);
+            return ht != TerrainDefOf.Sand && ht != TerrainDefOf.SoftSand &&
+                   rt != TerrainDefOf.Sand && rt != TerrainDefOf.SoftSand;
+        }
+
+        IntVec3 PickOverlap(Func<IntVec3, bool> pred, IntVec3 fallback, params IntVec3[] avoid)
+        {
+            for (int z = 5; z < 55; z++)
+            {
+                for (int x = 5; x < 55; x++)
+                {
+                    var c = new IntVec3(x, 0, z);
+                    if (avoid.Contains(c)) continue;
+                    if (pred(c)) return c;
+                }
+            }
+            return fallback;
+        }
+
+        var cGas0 = new IntVec3(30, 0, 30);
+        var cGas1 = new IntVec3(31, 0, 30);
+        var cGas2 = new IntVec3(32, 0, 30);
+        var cGas3 = new IntVec3(33, 0, 30);
+        var cGasExp = new IntVec3(30, 0, 31);
+        var cSnow = PickOverlap(CanHoldSnow, new IntVec3(34, 0, 30), cGas0, cGas1, cGas2, cGas3, cGasExp);
+        var cSand = PickOverlap(CanHoldSand, new IntVec3(35, 0, 30), cGas0, cGas1, cGas2, cGas3, cGasExp, cSnow);
+        var cPol = PickOverlap(
+            c => !ModsConfig.BiotechActive || (home.pollutionGrid.CanPollute(c) && replica.pollutionGrid.CanPollute(c)),
+            new IntVec3(36, 0, 30), cGas0, cGas1, cGas2, cGas3, cGasExp, cSnow, cSand);
+
+        bool testSnow = CanHoldSnow(cSnow);
+        bool testSand = ModsConfig.OdysseyActive && home.sandGrid != null && CanHoldSand(cSand);
+        bool testPol = ModsConfig.BiotechActive && home.pollutionGrid != null && home.pollutionGrid.CanPollute(cPol) && replica.pollutionGrid.CanPollute(cPol);
+
+        var prevGas0 = home.gasGrid.GetDirect(cGas0);
+        var prevGas1 = home.gasGrid.GetDirect(cGas1);
+        var prevGas2 = home.gasGrid.GetDirect(cGas2);
+        var prevGas3 = home.gasGrid.GetDirect(cGas3);
+        var prevGasExp = home.gasGrid.GetDirect(cGasExp);
+        var origAnyGas = (bool)anyGasField.GetValue(home.gasGrid)!;
+        var origConds = ((List<GameCondition>)activeCondsField.GetValue(home.gameConditionManager)!).ToList();
+        var origRepConds = ((List<GameCondition>)activeCondsField.GetValue(replica.gameConditionManager)!).ToList();
+        float origSnow = home.snowGrid.GetDepth(cSnow);
+        float origSand = ModsConfig.OdysseyActive && home.sandGrid != null ? home.sandGrid.GetDepth(cSand) : 0f;
+        bool origPol = ModsConfig.BiotechActive && home.pollutionGrid != null && home.pollutionGrid.IsPolluted(cPol);
+        try
+        {
+            // Clear any prior cached host state left by SingleChecks earlier in this run.
+            envReset.Invoke(null, [home]);
+
+            home.gasGrid.SetDirect(cGas0, 0, 255, 0, 0); // ToxGas
+            anyGasField.SetValue(home.gasGrid, true);
+            home.gasGrid.SetDirect(cGas1, 255, 0, 0, 0); // BlindSmoke
+            home.gasGrid.SetDirect(cGas2, 0, 0, 255, 0); // RotStink
+            home.gasGrid.SetDirect(cGas3, 0, 0, 0, 255); // DeadlifeDust
+            if (testSnow) home.snowGrid.SetDepth(cSnow, 0.8f);
+            if (testSand) home.sandGrid!.SetDepth(cSand, 0.6f);
+            if (testPol) home.pollutionGrid!.SetPolluted(cPol, true, silent: true);
+
+            var falloutDef = DefDatabase<GameConditionDef>.GetNamedSilentFail("ToxicFallout");
+            if (falloutDef != null)
+            {
+                var gc = GameConditionMaker.MakeCondition(falloutDef, 60000);
+                gc.gameConditionManager = home.gameConditionManager;
+                gc.suppressEndMessage = true;
+                ((List<GameCondition>)activeCondsField.GetValue(home.gameConditionManager)!).Add(gc);
+            }
+
+            ReplicaEnvironment? WireRoundTrip(ReplicaEnvironment? src)
+            {
+                if (src == null) return null;
+                using var w = new BinaryPackWriter();
+                ReplicaColonyStatus.Write(w, new ReplicaColonyStatus { Environment = src });
+                var r = new BinaryPackReader(w.WrittenSpan);
+                return ReplicaColonyStatus.Read(ref r)?.Environment;
+            }
+
+            var envSnap = WireRoundTrip((ReplicaEnvironment?)envCap.Invoke(null, [home, true]));
+            int i0 = home.cellIndices.CellToIndex(cGas0), i1 = home.cellIndices.CellToIndex(cGas1),
+                i2 = home.cellIndices.CellToIndex(cGas2), i3 = home.cellIndices.CellToIndex(cGas3),
+                iSnow = home.cellIndices.CellToIndex(cSnow), iSand = home.cellIndices.CellToIndex(cSand),
+                iPol = home.cellIndices.CellToIndex(cPol);
+
+            // Remap captured home-map cells onto the 60x60 offline replica map to verify Apply() directly.
+            ReplicaEnvironment Remap(ReplicaEnvironment src)
+            {
+                var dst = new ReplicaEnvironment { Flags = src.Flags, Flags2 = src.Flags2 };
+                foreach (var g in src.GasCells)
+                {
+                    var cell = home.cellIndices.IndexToCell(g.Cell);
+                    if (cell.InBounds(replica)) dst.GasCells.Add(new GasCell(replica.cellIndices.CellToIndex(cell), g.Packed));
+                }
+                if ((src.Flags & ReplicaEnvironmentFlags.SnowFull) != 0 && src.SnowFullGrid.Length == home.cellIndices.NumGridCells)
+                {
+                    dst.SnowFullGrid = new byte[replica.cellIndices.NumGridCells];
+                    if (cSnow.InBounds(replica)) dst.SnowFullGrid[replica.cellIndices.CellToIndex(cSnow)] = src.SnowFullGrid[iSnow];
+                }
+                if ((src.Flags & ReplicaEnvironmentFlags.SandFull) != 0 && src.SandFullGrid.Length == home.cellIndices.NumGridCells)
+                {
+                    dst.SandFullGrid = new byte[replica.cellIndices.NumGridCells];
+                    if (cSand.InBounds(replica)) dst.SandFullGrid[replica.cellIndices.CellToIndex(cSand)] = src.SandFullGrid[iSand];
+                }
+                if ((src.Flags & ReplicaEnvironmentFlags.PollutionFull) != 0 && src.PollutionFullMask.Length == ((home.cellIndices.NumGridCells + 7) >> 3))
+                {
+                    dst.PollutionFullMask = new byte[(replica.cellIndices.NumGridCells + 7) >> 3];
+                    if (cPol.InBounds(replica) && (src.PollutionFullMask[iPol >> 3] & (1 << (iPol & 7))) != 0)
+                    {
+                        int ri = replica.cellIndices.CellToIndex(cPol);
+                        dst.PollutionFullMask[ri >> 3] |= (byte)(1 << (ri & 7));
+                    }
+                }
+                dst.Conditions.AddRange(src.Conditions);
+                return dst;
+            }
+
+            if (envSnap != null) envApply.Invoke(null, [replica, Remap(envSnap)]);
+
+            bool capTox = envSnap != null && envSnap.GasCells.Any(g => g.Cell == i0 && ((g.Packed >> 8) & 0xFF) > 0);
+            bool capOtherGas = envSnap != null &&
+                envSnap.GasCells.Any(g => g.Cell == i1 && (g.Packed & 0xFF) > 0) &&
+                envSnap.GasCells.Any(g => g.Cell == i2 && ((g.Packed >> 16) & 0xFF) > 0) &&
+                envSnap.GasCells.Any(g => g.Cell == i3 && ((g.Packed >> 24) & 0xFF) > 0);
+            bool capSnow = !testSnow || (envSnap != null && envSnap.SnowFullGrid.Length == home.cellIndices.NumGridCells && envSnap.SnowFullGrid[iSnow] > 5);
+            bool capSand = !testSand || (envSnap != null && envSnap.SandFullGrid.Length == home.cellIndices.NumGridCells && envSnap.SandFullGrid[iSand] > 3);
+            bool capPol = !testPol || (envSnap != null && envSnap.PollutionFullMask.Length > (iPol >> 3) && (envSnap.PollutionFullMask[iPol >> 3] & (1 << (iPol & 7))) != 0);
+            bool capCond = falloutDef == null || (envSnap != null && envSnap.Conditions.Any(c => c.DefName == falloutDef.defName));
+
+            bool okTox = capTox && replica.gasGrid.DensityAt(cGas0, GasType.ToxGas) > 0 && (bool)anyGasField.GetValue(replica.gasGrid)!;
+            bool okOtherGas = capOtherGas &&
+                replica.gasGrid.DensityAt(cGas1, GasType.BlindSmoke) > 0 &&
+                replica.gasGrid.DensityAt(cGas2, GasType.RotStink) > 0 &&
+                replica.gasGrid.DensityAt(cGas3, GasType.DeadlifeDust) > 0;
+            bool okSnowSand = capSnow && capSand &&
+                (!testSnow || replica.snowGrid.GetDepth(cSnow) > 0.3f) &&
+                (!testSand || replica.sandGrid!.GetDepth(cSand) > 0.3f);
+            bool okPol = capPol && (!testPol || replica.pollutionGrid.IsPolluted(cPol));
+            bool okCond = capCond && (falloutDef == null || replica.gameConditionManager.ConditionIsActive(falloutDef));
+
+            if (!okTox || !okOtherGas || !okSnowSand || !okPol || !okCond)
+                Log($"MIRROR_ENV_DIAG snap={(envSnap != null)} capTox={capTox} repTox={replica.gasGrid.DensityAt(cGas0, GasType.ToxGas)} anyGas={(bool)anyGasField.GetValue(replica.gasGrid)!} capOther={capOtherGas} capSnow={capSnow} testSnow={testSnow} hSnow={home.snowGrid.GetDepth(cSnow):0.00} rSnow={replica.snowGrid.GetDepth(cSnow):0.00} capSand={capSand} testSand={testSand} hSand={(testSand ? home.sandGrid!.GetDepth(cSand) : -1f):0.00} rSand={(testSand ? replica.sandGrid!.GetDepth(cSand) : -1f):0.00} capPol={capPol} testPol={testPol} capCond={capCond} cSnow={cSnow} cSand={cSand} cPol={cPol}");
+
+            SingleAssert("MIRROR_ENV_TOX_GAS", okTox);
+            SingleAssert("MIRROR_ENV_ALL_GASES", okOtherGas);
+            SingleAssert("MIRROR_ENV_SNOW_SAND", okSnowSand);
+            SingleAssert("MIRROR_ENV_POLLUTION", okPol);
+            SingleAssert("MIRROR_ENV_CONDITIONS", okCond);
+
+            // Live delta: expand ToxGas to cGas0 + (0,0,1), clear cGas0, end ToxicFallout
+            home.gasGrid.SetDirect(cGas0, 0u);
+            home.gasGrid.SetDirect(cGasExp, 0, 200, 0, 0);
+            if (falloutDef != null)
+                ((List<GameCondition>)activeCondsField.GetValue(home.gameConditionManager)!).RemoveAll(c => c?.def == falloutDef);
+
+            var envDelta = WireRoundTrip((ReplicaEnvironment?)envCap.Invoke(null, [home, false]));
+            if (envDelta != null) envApply.Invoke(null, [replica, Remap(envDelta)]);
+            bool okDelta = envDelta != null &&
+                replica.gasGrid.DensityAt(cGas0, GasType.ToxGas) == 0 &&
+                replica.gasGrid.DensityAt(cGasExp, GasType.ToxGas) > 0 &&
+                (falloutDef == null || !replica.gameConditionManager.ConditionIsActive(falloutDef));
+            if (!okDelta)
+                Log($"MIRROR_ENV_DIAG delta={(envDelta != null)} flags={envDelta?.Flags} flags2={envDelta?.Flags2} gCount={envDelta?.GasCells.Count ?? -1} cCount={envDelta?.Conditions.Count ?? -1} rep0={replica.gasGrid.DensityAt(cGas0, GasType.ToxGas)} repExp={replica.gasGrid.DensityAt(cGasExp, GasType.ToxGas)} falloutActive={(falloutDef != null && replica.gameConditionManager.ConditionIsActive(falloutDef))}");
+            SingleAssert("MIRROR_ENV_GAS_DELTA_CLEAR", okDelta);
+        }
+        finally
+        {
+            home.gasGrid.SetDirect(cGas0, prevGas0);
+            home.gasGrid.SetDirect(cGas1, prevGas1);
+            home.gasGrid.SetDirect(cGas2, prevGas2);
+            home.gasGrid.SetDirect(cGas3, prevGas3);
+            home.gasGrid.SetDirect(cGasExp, prevGasExp);
+            replica.gasGrid.SetDirect(cGasExp, 0u);
+            anyGasField.SetValue(home.gasGrid, origAnyGas);
+            if (testSnow) home.snowGrid.SetDepth(cSnow, origSnow);
+            if (testSand) home.sandGrid!.SetDepth(cSand, origSand);
+            if (ModsConfig.BiotechActive && home.pollutionGrid != null) home.pollutionGrid.SetPolluted(cPol, origPol, silent: true);
+            ((List<GameCondition>)activeCondsField.GetValue(home.gameConditionManager)!).Clear();
+            ((List<GameCondition>)activeCondsField.GetValue(home.gameConditionManager)!).AddRange(origConds);
+            ((List<GameCondition>)activeCondsField.GetValue(replica.gameConditionManager)!).Clear();
+            ((List<GameCondition>)activeCondsField.GetValue(replica.gameConditionManager)!).AddRange(origRepConds);
+            envReset.Invoke(null, [home]);
+        }
     }
 }

@@ -87,6 +87,8 @@ internal static class ReplicaReadouts
         catch (Exception ex) { Log.WarningOnce($"[RimSphere] 作物与建筑读取失败：{ex}", 507763); }
         try { status.Cargo = ReplicaCargoSync.Capture(map, initial); }
         catch (Exception ex) { Log.WarningOnce($"[RimSphere] 特殊物品读取失败：{ex}", 507777); }
+        try { status.Environment = ReplicaEnvironmentSync.Capture(map, initial); }
+        catch (Exception ex) { Log.WarningOnce($"[RimSphere] 环境与气体读取失败：{ex}", 507791); }
         return status;
     }
 
@@ -166,6 +168,8 @@ internal static class ReplicaReadouts
         catch (Exception ex) { Log.WarningOnce($"[RimSphere] 作物与建筑同步失败：{ex}", 507766); }
         try { ReplicaCargoSync.Apply(map, status.Cargo); }
         catch (Exception ex) { Log.WarningOnce($"[RimSphere] 特殊物品同步失败：{ex}", 507778); }
+        try { ReplicaEnvironmentSync.Apply(map, status.Environment); }
+        catch (Exception ex) { Log.WarningOnce($"[RimSphere] 环境与气体同步失败：{ex}", 507792); }
 
         foreach (Pawn pawn in map.mapPawns.SpawnedPawnsInFaction(Faction.OfPlayer))
             if (ReplicaClientManager.TryGetPuppetState(pawn, out var state)) ApplyNeeds(state);

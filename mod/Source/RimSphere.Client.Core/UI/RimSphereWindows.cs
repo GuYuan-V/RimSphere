@@ -82,7 +82,7 @@ public sealed class Dialog_HostServerOptions : Window
         }
 
         list.Gap(10f);
-        if (Widgets.ButtonText(list.GetRect(36f), "仅后台开启独立服务端（不进存档）"))
+        if (Widgets.ButtonText(list.GetRect(36f), "仅启动服务端"))
         {
             RoomOptionsDialog.Host(addr =>
             {
@@ -93,7 +93,7 @@ public sealed class Dialog_HostServerOptions : Window
 
         list.Gap(14f);
         GUI.color = new Color(0.8f, 0.85f, 0.9f);
-        list.Label("说明：进档后点击「开启服务端」会自动把该存档的星球参数与核心 Mod 同步给服务端，并自动连入本机。");
+        list.Label("进档后开启服务端，会自动使用当前存档的星球参数与核心模组。");
         GUI.color = Color.white;
 
         list.End();
@@ -223,7 +223,7 @@ public sealed class Dialog_JoinRimSphere : Window
             else
             {
                 GUI.color = new Color(0.75f, 0.78f, 0.82f);
-                Widgets.Label(list.GetRect(22f), "Steam 未登录（将使用默认名称 Colonist，连接后由服务端分配 ID）");
+                Widgets.Label(list.GetRect(22f), "Steam 未登录（离线模式）");
                 GUI.color = Color.white;
             }
             _address = list.TextEntryLabeled("RimSphere_ServerAddress".Translate() + " ", _address);

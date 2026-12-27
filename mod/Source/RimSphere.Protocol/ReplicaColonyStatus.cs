@@ -27,6 +27,7 @@ public sealed class ReplicaColonyStatus
     public ReplicaFields? Fields { get; set; }
     public ReplicaCargo? Cargo { get; set; }
     public ReplicaThreatForecast? Forecast { get; set; }
+    public ReplicaEnvironment? Environment { get; set; }
     // Full copy for joining. Subsequent turret changes use the faster combat stream.
     public ReplicaTurrets? Turrets { get; set; }
     // One bit per cell, only when exploration changes or a recovery refresh is due.
@@ -51,6 +52,7 @@ public sealed class ReplicaColonyStatus
         copy.Fields = ReplicaReadoutFilter.CarryForward(prior.Fields, copy.Fields);
         copy.Cargo ??= prior.Cargo;
         copy.Forecast ??= prior.Forecast;
+        copy.Environment = ReplicaEnvironment.Merge(prior.Environment, copy.Environment);
         copy.Turrets ??= prior.Turrets;
         return copy;
     }
@@ -138,6 +140,7 @@ public sealed class ReplicaColonyStatus
             cargo = null;
         }
         status.Forecast?.WriteTail(w, limit);
+        status.Environment?.WriteTail(w, limit);
     }
 
     public static ReplicaColonyStatus? Read(ref BinaryPackReader r)
@@ -177,6 +180,7 @@ public sealed class ReplicaColonyStatus
         if (status.FogMask.Length > MaxFogBytes) throw new InvalidDataException("Oversized fog mask.");
         status.Cargo?.ReadVisuals(ref r);
         status.Forecast = ReplicaThreatForecast.ReadTail(ref r);
+        status.Environment = ReplicaEnvironment.ReadTail(ref r);
         return status;
     }
 }
