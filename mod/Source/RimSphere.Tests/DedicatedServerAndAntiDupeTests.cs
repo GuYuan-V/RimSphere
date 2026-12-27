@@ -106,6 +106,14 @@ public sealed class DedicatedServerAndAntiDupeTests
             Port = 0, // ephemeral OS port
             MaxPlayers = 32,
             DatabasePath = ":memory:",
+            ModPolicy = new ModPolicyConfig
+            {
+                ClientOptionalAllowlist = new HashSet<string>(StringComparer.OrdinalIgnoreCase)
+                {
+                    "rimsphere.multiplayer",
+                    "jaxe.rimhud"
+                }
+            },
             RequiredMods = new List<ModDescriptor>
             {
                 new() { PackageId = "ludeon.rimworld", Name = "Core", Category = ModCategory.OfficialDlc, LoadOrderIndex = 0 },

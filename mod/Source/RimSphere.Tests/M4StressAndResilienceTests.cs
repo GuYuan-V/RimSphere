@@ -38,6 +38,15 @@ public sealed class M4StressAndResilienceTests
             EnableLanDiscovery = false,
             MaxPlayers = 32,
             DatabasePath = ":memory:",
+            ModPolicy = new ModPolicyConfig
+            {
+                ClientOptionalAllowlist = new HashSet<string>(StringComparer.OrdinalIgnoreCase)
+                {
+                    "rimsphere.multiplayer",
+                    "jaxe.rimhud",
+                    "brrainz.cameraplus"
+                }
+            },
             RequiredMods = serverCoreMods
         };
 

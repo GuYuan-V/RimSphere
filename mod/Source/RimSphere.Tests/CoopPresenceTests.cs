@@ -288,7 +288,15 @@ public sealed partial class CoopPresenceTests
         await using var server = new RimSphereServerHost(new ServerConfig
         {
             ServerName = "Compat", BindAddress = "127.0.0.1", Port = 0, DatabasePath = ":memory:",
-            RequiredMods = [required], EnforceModPolicy = true
+            RequiredMods = [required], EnforceModPolicy = true,
+            ModPolicy = new ModPolicyConfig
+            {
+                ClientOptionalAllowlist = new HashSet<string>(StringComparer.OrdinalIgnoreCase)
+                {
+                    "rimsphere.multiplayer",
+                    "jaxe.rimhud"
+                }
+            }
         }, _ => { });
         server.Start();
         using var ok = new Peer(server.BoundPort, "Same", required, new ModDescriptor { PackageId = "jaxe.rimhud" });

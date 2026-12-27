@@ -1,4 +1,4 @@
-function Get-LabAudioPreferences {
+﻿function Get-LabAudioPreferences {
     $prefs = Join-Path $env:USERPROFILE 'AppData/LocalLow/Ludeon Studios/RimWorld by Ludeon Studios/Config/Prefs.xml'
     if (!(Test-Path -LiteralPath $prefs -PathType Leaf)) { return '' }
     try {

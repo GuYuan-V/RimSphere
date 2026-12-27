@@ -1,9 +1,10 @@
-param(
+﻿param(
     [ValidateSet('weak','slow','clean')][string]$Network = 'weak',
     [string]$Game = 'D:\SteamLibrary\steamapps\common\RimWorld',
     [switch]$Gap,
     [switch]$CheckSession,
     [switch]$CheckOrders,
+    [switch]$CheckFullOps,
     [switch]$CheckForecast,
     [switch]$CheckLetters,
     [switch]$CheckCargo,
@@ -13,12 +14,16 @@ param(
     [switch]$BothWindows
 )
 $ErrorActionPreference = 'Stop'
-if ($Single -and ($CheckSession -or $CheckOrders -or $CheckForecast -or $CheckLetters -or $CheckCargo -or
+if ($Single -and ($CheckSession -or $CheckOrders -or $CheckFullOps -or $CheckForecast -or $CheckLetters -or $CheckCargo -or
     $BothWindows -or $Gap -or $PSBoundParameters.ContainsKey('Network'))) {
     throw '单实例检查不能与双开或网络测试参数合用。'
 }
 if ($CheckCargo) {
     if ($CheckSession -or $CheckOrders -or $CheckForecast -or $CheckLetters) { throw '打包物与遗体检查需单独运行。' }
+    $BothWindows = $true
+}
+if ($CheckFullOps) {
+    if ($CheckSession -or $CheckOrders -or $CheckForecast -or $CheckLetters -or $CheckCargo) { throw '全操作检查需单独运行。' }
     $BothWindows = $true
 }
 if ($CheckOrders -and $CheckSession) { throw '指令检查与退出检查使用不同的测试地图，请分开运行。' }
@@ -32,6 +37,7 @@ if ($CheckForecast) {
 }
 # The real colonist bar needs a non-zero viewport to lay out its portraits.
 if ($BothWindows -or $CheckSession -or $CheckOrders) { $Render = $true }
+if ($FullMods -and !$Single) { $BothWindows = $true; $Render = $true }
 . (Join-Path $PSScriptRoot 'Profiles.ps1')
 $Game = (Resolve-Path -LiteralPath $Game).Path
 $driver = (Resolve-Path (Join-Path $PSScriptRoot '../RealCoopProbe')).Path
@@ -51,7 +57,7 @@ if (Test-Path -LiteralPath $target) {
     foreach ($folder in @($target,"$target/About","$target/Assemblies")) {
         if ((Get-Item -LiteralPath $folder).Attributes -band [IO.FileAttributes]::ReparsePoint) { throw '测试模组目录指向别处。' }
     }
-    if (([xml](Get-Content "$target/About/About.xml" -Raw)).ModMetaData.packageId -ne 'rimsphere.localprobe') {
+    if (([xml](Get-Content "$target/About/About.xml" -Raw -Encoding UTF8)).ModMetaData.packageId -ne 'rimsphere.localprobe') {
         throw '同名目录不属于本机测试工具。'
     }
 }
@@ -79,6 +85,7 @@ if ($Single) {
     }
     [IO.File]::WriteAllText("$run/check-single.flag", '1')
     $probe = Start-LabGame -Game $Game -Profile $owner -Quick -AutoProbe -Render -Hidden
+    $null = $probe.Handle
     Write-Host "单实例检查日志 $owner/localprobe.log"
     if (!$probe.WaitForExit(450000)) {
         [IO.File]::WriteAllText("$run/stop.flag", 'stop')
@@ -87,13 +94,14 @@ if ($Single) {
     }
     $log = Get-Content -LiteralPath "$owner/localprobe.log"
     $log | Select-String 'SINGLE_TOTAL|SINGLE FAIL|SINGLE SKIP|TRAVEL_|LAB_'
-    if ($probe.ExitCode -ne 0 -or !($log -match 'SINGLE_TOTAL pass=[1-9][0-9]* fail=0$') -or
-        !($log -match 'LAB_PASS') -or ($log -match 'SINGLE FAIL|LAB_FAIL')) { throw '单实例检查失败。' }
+    if (($null -ne $probe.ExitCode -and $probe.ExitCode -ne 0) -or !($log -match 'SINGLE_TOTAL pass=[1-9][0-9]* fail=0$') -or
+        !($log -match 'LAB_PASS') -or ($log -match 'SINGLE FAIL|LAB_FAIL')) { throw "单实例检查失败 (ExitCode=$($probe.ExitCode))。" }
     return
 }
 $friend = New-LabProfile $run Friend -AutoProbe -FullMods:$FullMods
 if ($CheckSession) { [IO.File]::WriteAllText((Join-Path $run 'check-session.flag'),'1') }
 if ($CheckOrders) { [IO.File]::WriteAllText((Join-Path $run 'check-orders.flag'),'1') }
+if ($CheckFullOps) { [IO.File]::WriteAllText((Join-Path $run 'check-fullops.flag'),'1') }
 if ($CheckForecast) { [IO.File]::WriteAllText((Join-Path $run 'check-forecast.flag'),'1') }
 if ($CheckLetters) { [IO.File]::WriteAllText((Join-Path $run 'check-letters.flag'),'1') }
 if ($CheckCargo) { [IO.File]::WriteAllText((Join-Path $run 'check-cargo.flag'),'1') }
@@ -108,9 +116,11 @@ try {
     }
     if ($i -eq 80) { throw '未能确认测试服务端已就绪。' }
     $one = Start-LabGame -Game $Game -Profile $owner -Quick -AutoProbe -Render:$BothWindows
+    $null = $one.Handle
     Start-Sleep -Seconds 3
     if ($one.HasExited) { throw '房主启动失败。' }
     $two = Start-LabGame -Game $Game -Profile $friend -AutoProbe -Render:$Render
+    $null = $two.Handle
     $clock = [Diagnostics.Stopwatch]::StartNew()
     $interrupted = $false
     while (!$one.HasExited -or !$two.HasExited) {
@@ -132,7 +142,7 @@ try {
     foreach ($folder in $owner,$friend) {
         if (Test-Path "$folder/localprobe.log") { Get-Content "$folder/localprobe.log" -Tail 6 }
     }
-    if ($one.ExitCode -ne 0 -or $two.ExitCode -ne 0) { throw "游戏进程异常退出。房主 $($one.ExitCode)，队友 $($two.ExitCode)" }
+    if (($null -ne $one.ExitCode -and $one.ExitCode -ne 0) -or ($null -ne $two.ExitCode -and $two.ExitCode -ne 0)) { throw "游戏进程异常退出。房主 $($one.ExitCode)，队友 $($two.ExitCode)" }
     if (!(Select-String -LiteralPath "$friend/localprobe.log" -Pattern 'LAB_PASS' -Quiet)) { throw '双端检查失败，详见两份 localprobe.log。' }
     if ($CheckSession -and !(Select-String -LiteralPath "$friend/localprobe.log" -Pattern 'MENU_DISCONNECTED' -Quiet)) { throw '返回主菜单后连接未清理。' }
     if ($CheckForecast -and !(Select-String -LiteralPath "$friend/localprobe.log" -Pattern 'FORECAST_CLEARED' -Quiet)) { throw '预报检查未完成。' }
@@ -157,6 +167,11 @@ try {
         if (!(Select-String -LiteralPath "$owner/localprobe.log" -Pattern 'FORECAST_HOST_ONLY_CLOSED' -Quiet) -or
             !(Select-String -LiteralPath "$friend/localprobe.log" -Pattern 'FORECAST_GUEST_ONLY_CLOSED' -Quiet)) { throw '未验证预报分别关闭。' }
         Write-Host '实机复测通过，袭击倒计时、悬停说明、底色、分别关闭、清除和室外温度均已核对。'
+    } elseif ($CheckFullOps) {
+        foreach ($mark in 'OPS_REPLICA_CLEAN_MAP','OPS_PAWN_AND_ENEMY_HEALTH','OPS_COMBAT_ORDERS','OPS_BLUEPRINT_ROUNDTRIP','OPS_DESIGNATIONS','OPS_ZONES','OPS_BILLS','OPS_RESEARCH','OPS_BED','OPS_FACILITY','OPS_WORK_TIMETABLE','OPS_PAWN_LOCK','OPS_CHAT_SELECTION','OPS_GIZMOS') {
+            if (!(Select-String -LiteralPath "$friend/localprobe.log" -Pattern $mark -Quiet)) { throw "缺少全操作验证记录 $mark" }
+        }
+        Write-Host '双端 14 项全操作验证通过！'
     } elseif ($CheckOrders) {
         foreach ($mark in 'ITEM_INITIAL','WILD_PLANTS','ITEM_BIDIRECTIONAL','MELEE_PROJECTED','GROUP_MOVING','UNDRAFT_CLEARED') {
             if (!(Select-String -LiteralPath "$friend/localprobe.log" -Pattern $mark -Quiet)) { throw "缺少验证记录 $mark" }

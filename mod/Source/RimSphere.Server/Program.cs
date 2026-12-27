@@ -7,7 +7,16 @@ public static class Program
 {
     public static async Task<int> Main(string[] args)
     {
-        string configPath = args.Length > 0 ? args[0] : "server.json";
+        string configPath = "server.json";
+        if (args.Length >= 2 && (args[0].Equals("--config", StringComparison.OrdinalIgnoreCase) ||
+                                 args[0].Equals("-c", StringComparison.OrdinalIgnoreCase)))
+        {
+            configPath = args[1];
+        }
+        else if (args.Length > 0 && !args[0].StartsWith('-'))
+        {
+            configPath = args[0];
+        }
         // Only the standalone distribution ships this template. Keep a new
         // server local until its operator configures access and the first login.
         string template = Path.Combine(AppContext.BaseDirectory, "server.example.json");
@@ -57,7 +66,7 @@ public static class Program
                     break;
                 }
 
-                string trimmed = line.Trim();
+                string trimmed = line.Trim().TrimStart('\uFEFF');
                 if (trimmed.Equals("/quit", StringComparison.OrdinalIgnoreCase) ||
                     trimmed.Equals("quit", StringComparison.OrdinalIgnoreCase) ||
                     trimmed.Equals("stop", StringComparison.OrdinalIgnoreCase))

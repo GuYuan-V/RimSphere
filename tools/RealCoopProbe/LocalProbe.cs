@@ -64,10 +64,14 @@ internal static partial class Trial
         checkOrders = !checkSession && dir.Parent.Name.StartsWith("Probe-", StringComparison.Ordinal) &&
             File.Exists(Path.Combine(run, "check-orders.flag")) &&
             (!owner || Environment.GetCommandLineArgs().Contains("-quicktest"));
+        checkFullOps = !checkSession && dir.Parent.Name.StartsWith("Probe-", StringComparison.Ordinal) &&
+            File.Exists(Path.Combine(run, "check-fullops.flag")) &&
+            (!owner || Environment.GetCommandLineArgs().Contains("-quicktest"));
         endpoint = owner ? "127.0.0.1:35770" : "127.0.0.1:35771";
         start = Environment.TickCount64;
         Log("begin role=" + dir.Name);
         var patch = new Harmony("rimsphere.localprobe");
+        if (checkFullOps) AttachFullOpsHooks(patch);
         if (dir.Parent.Name.StartsWith("Probe-", StringComparison.Ordinal) &&
             File.Exists(Path.Combine(run, "check-forecast.flag")) &&
             (!owner || Environment.GetCommandLineArgs().Contains("-quicktest")))
@@ -155,6 +159,7 @@ internal static partial class Trial
             if (owner && map is not { IsPlayerHome: true }) return;
             if (owner && checkForecast && !forecastPrepared) PrepareForecast();
             if (owner && checkOrders && !PrepareOrders(map!)) return;
+            if (owner && checkFullOps && !PrepareFullOps(map!)) return;
             if (owner && checkCargo && cargoBody == null) PrepareCargo(map!);
             if (!Client.IsConnected)
             {
@@ -189,7 +194,7 @@ internal static partial class Trial
                     Client.RegisterOrSyncLocalHomeSettlement();
                     retry = now + 5000;
                 }
-                if (!checkOrders && !checkForecast && !checkLetters && !checkCargo && now >= lastWalk + 500)
+                if (!checkOrders && !checkForecast && !checkLetters && !checkCargo && !checkFullOps && now >= lastWalk + 500)
                 {
                     lastWalk = now;
                     KeepWalking(map!);
@@ -220,6 +225,7 @@ internal static partial class Trial
             if (checkCargo) { CheckCargo(map, now - entered); return; }
             if (checkForecast) { CheckForecast(map, now - entered); return; }
             if (checkOrders) { CheckOrders(map, now - entered); return; }
+            if (checkFullOps) { CheckFullOps(map, now - entered); return; }
             if (owner) return;
             long elapsed = now - entered;
             if (checkSession && elapsed > 3500 && !sawBody)

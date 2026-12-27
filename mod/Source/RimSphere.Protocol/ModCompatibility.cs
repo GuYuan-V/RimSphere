@@ -77,27 +77,18 @@ public sealed class ModPolicyConfig
     public bool ExemptAdminsFromBlockedMods { get; set; } = true;
 
     /// <summary>
-    /// PackageIds (lowercase) explicitly banned for clients (e.g. cheat/god-mode mods like palpha.godhands).
+    /// PackageIds (lowercase) explicitly banned for clients (configured per server by the host/admin).
     /// </summary>
     public HashSet<string> BlockedModIds { get; set; } = new(StringComparer.OrdinalIgnoreCase);
 
     /// <summary>
     /// PackageIds (lowercase) explicitly allowed to differ between server and clients.
-    /// Pre-populated with common safe UI / translation / camera QoL mods; server admins can customize.
+    /// Defaults to RimSphere itself only; localization suffixes and pure UI/texture/audio mods are auto-allowed
+    /// when AutoAllowClientOptionalMods is true, and admins can add any extra mods via the Mod Picker window.
     /// </summary>
     public HashSet<string> ClientOptionalAllowlist { get; set; } = new(StringComparer.OrdinalIgnoreCase)
     {
-        "rimsphere.multiplayer",
-        "brrainz.cameraplus",
-        "jaxe.rimhud",
-        "dubwise.dubsmintmenus",
-        "dubwise.dubsmintminimap",
-        "fluffy.modmanager",
-        "mehni.numbers",
-        "owlchemist.toggleableoverlays",
-        "rodion.followcam",
-        "targhetti.showdrafteesweapon",
-        "andery233xj.mod.chinesetranslation"
+        "rimsphere.multiplayer"
     };
 
     /// <summary>

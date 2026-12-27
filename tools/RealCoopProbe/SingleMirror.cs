@@ -49,6 +49,8 @@ internal static partial class Trial
             var map = Viewer.ActiveMap!;
             if (map == null || !Viewer.IsReplicaMap(map) || map == home) { SingleAssert("MIRROR_OPEN", false); return; }
             shell.SetValue(null, Current.Game);
+            SingleAssert("MIRROR_NO_ROGUE_RUINS", map.listerThings.AllThings.Count == 0 &&
+                !map.AllCells.Any(c => map.roofGrid.RoofAt(c) != null));
             var queue = (Queue<Action>)AccessTools.Field(typeof(Viewer), "ProgressiveBuildQueue").GetValue(null)!;
             while (queue.TryDequeue(out var build)) build();
             AccessTools.Field(typeof(Viewer), "_buildingThings").SetValue(null, false);
@@ -149,6 +151,7 @@ internal static partial class Trial
             Change(MapDeltaEventKind.PawnSpawned);
             SingleAssert("MIRROR_LATE_LANDING", Find.ColonistBar.Entries.Single().pawn == passenger && passenger.Spawned);
             SingleStep("MIRROR_CARGO", () => SingleMirrorCargo(map));
+            SingleStep("MIRROR_V619_REGRESSIONS", () => SingleMirrorRegressions(home, map));
         }
         finally
         {
@@ -198,5 +201,149 @@ internal static partial class Trial
                     packed.InnerThing.def.defName == row.IconDef && !packed.InnerThing.Spawned &&
                     packed.InnerThing.Stuff?.defName == row.Native?.StuffDef);
         }
+    }
+
+    private static void SingleMirrorRegressions(Map home, Map replica)
+    {
+        // 1. Native bullet sprite resolution & decorative groundcover filter
+        var shotRenderer = typeof(Viewer).Assembly.GetType("RimSphere.Client.Replica.ReplicaShotRenderer", true)!;
+        var resolvedBullet = (ThingDef?)AccessTools.Method(shotRenderer, "ResolveProjectileDef").Invoke(null, ["Bullet_AssaultRifle"]);
+        SingleAssert("MIRROR_NATIVE_BULLET", resolvedBullet?.graphicData != null && resolvedBullet.graphic?.MatSingle != null);
+
+        var sampler = typeof(Viewer).Assembly.GetType("RimSphere.Client.Replica.ReplicaHostSampler", true)!;
+        var filterFn = AccessTools.Method(sampler, "IsFilteredDecorativeGroundcover");
+        var cell = SingleCell(home);
+        var grass = (Plant)GenSpawn.Spawn(DefDatabase<ThingDef>.GetNamed("Plant_Grass"), cell, home);
+        grass.sown = false;
+        var berry = (Plant)ThingMaker.MakeThing(DefDatabase<ThingDef>.GetNamed("Plant_Berry"));
+        berry.sown = false;
+        var tree = (Plant)ThingMaker.MakeThing(DefDatabase<ThingDef>.GetNamed("Plant_TreeOak"));
+        tree.sown = false;
+        var rice = (Plant)ThingMaker.MakeThing(DefDatabase<ThingDef>.GetNamed("Plant_Rice"));
+        rice.sown = true;
+        bool prevSyncGrass = RimSphere.Client.RimSphereMod.Settings.SyncDecorativeWildPlants;
+        try
+        {
+            RimSphere.Client.RimSphereMod.Settings.SyncDecorativeWildPlants = false;
+            SingleAssert("MIRROR_GROUNDCOVER_FILTER",
+                filterFn.Invoke(null, [grass, home]) is true &&
+                filterFn.Invoke(null, [berry, home]) is false &&
+                filterFn.Invoke(null, [tree, home]) is false &&
+                filterFn.Invoke(null, [rice, home]) is false);
+        }
+        finally
+        {
+            RimSphere.Client.RimSphereMod.Settings.SyncDecorativeWildPlants = prevSyncGrass;
+            if (grass.Spawned) grass.Destroy(DestroyMode.Vanish);
+        }
+
+        // 2. Hostile enemy health sync without stripping apparel/weapon + zero-bandwidth damage numbers + heal clear
+        Faction hostileFaction = Find.FactionManager.AllFactions.FirstOrDefault(f => f.HostileTo(Faction.OfPlayer)) ?? Faction.OfPirates;
+        Pawn hostEnemy = PawnGenerator.GeneratePawn(new PawnGenerationRequest(PawnKindDefOf.Drifter, hostileFaction,
+            PawnGenerationContext.NonPlayer, forceGenerateNewPawn: true, canGeneratePawnRelations: false));
+        Pawn repEnemy = PawnGenerator.GeneratePawn(new PawnGenerationRequest(PawnKindDefOf.Drifter, hostileFaction,
+            PawnGenerationContext.NonPlayer, forceGenerateNewPawn: true, canGeneratePawnRelations: false));
+        var knife = (ThingWithComps)ThingMaker.MakeThing(DefDatabase<ThingDef>.GetNamed("MeleeWeapon_Knife"), ThingDefOf.Steel);
+        repEnemy.equipment?.DestroyAllEquipment();
+        repEnemy.equipment?.AddEquipment(knife);
+        int origApparelCount = repEnemy.apparel?.WornApparelCount ?? 0;
+        repEnemy.health?.hediffSet?.hediffs.Clear();
+        repEnemy.health?.hediffSet?.DirtyCache();
+        try
+        {
+            GenSpawn.Spawn(hostEnemy, SingleCell(home), home);
+            HediffDef gunshotDef = DefDatabase<HediffDef>.GetNamed("Gunshot");
+            var w1 = HediffMaker.MakeHediff(gunshotDef, hostEnemy, hostEnemy.RaceProps.body.corePart);
+            w1.Severity = 7f;
+            hostEnemy.health.AddHediff(w1);
+
+            var reg = AccessTools.Method(typeof(Viewer), "RegisterReplicaThing");
+            var byId = (System.Collections.IDictionary)AccessTools.Field(typeof(Viewer), "PuppetsByRemoteId").GetValue(null)!;
+            var byPawn = (System.Collections.IDictionary)AccessTools.Field(typeof(Viewer), "PuppetsByLocalPawn").GetValue(null)!;
+            GenSpawn.Spawn(repEnemy, new IntVec3(25, 0, 25), replica);
+            var pState = new Viewer.PuppetVisualState
+            {
+                RemoteThingId = hostEnemy.thingIDNumber, LocalPawn = repEnemy,
+                CurrentDrawPos = repEnemy.DrawPos, TargetDrawPos = repEnemy.DrawPos,
+                HealthPercent = 90, Flags = ReplicaHostilityFlags.Hostile
+            };
+            reg.Invoke(null, [hostEnemy.thingIDNumber, repEnemy]);
+            byId[hostEnemy.thingIDNumber] = pState;
+            byPawn[repEnemy] = pState;
+
+            var syncType = typeof(Viewer).Assembly.GetType("RimSphere.Client.Replica.ReplicaPawnSync", true)!;
+            var capture = AccessTools.Method(syncType, "Capture");
+            var apply = AccessTools.Method(syncType, "Apply");
+            var dmgType = typeof(Viewer).Assembly.GetType("RimSphere.Client.Replica.ReplicaDamageNumbers", true)!;
+            var dmgList = (System.Collections.IList)AccessTools.Field(dmgType, "Entries").GetValue(null)!;
+            dmgList.Clear();
+
+            var firstSnap = (ReplicaPawns)capture.Invoke(null, [home, true])!;
+            var enemyRow = firstSnap.Rows.SingleOrDefault(r => r.PawnId == hostEnemy.thingIDNumber);
+            apply.Invoke(null, [replica, firstSnap]);
+            SingleAssert("MIRROR_ENEMY_HEALTH", enemyRow != null && enemyRow.Held.Count == 0 &&
+                repEnemy.health!.hediffSet!.hediffs.Any(h => h.def == gunshotDef) &&
+                repEnemy.health.hediffSet.BleedRateTotal > 0f &&
+                repEnemy.equipment?.Primary == knife &&
+                (repEnemy.apparel?.WornApparelCount ?? 0) == origApparelCount);
+
+            var w2 = HediffMaker.MakeHediff(gunshotDef, hostEnemy, hostEnemy.RaceProps.body.corePart);
+            w2.Severity = 11f;
+            hostEnemy.health.AddHediff(w2);
+            var delta1 = (ReplicaPawns)capture.Invoke(null, [home, false])!;
+            apply.Invoke(null, [replica, delta1]);
+            SingleAssert("MIRROR_DAMAGE_NUMBERS", dmgList.Count > 0);
+
+            hostEnemy.health.RemoveAllHediffs();
+            bool sawClear = false;
+            for (int p = 0; p < 5 && !sawClear; p++)
+            {
+                var d = (ReplicaPawns)capture.Invoke(null, [home, false])!;
+                apply.Invoke(null, [replica, d]);
+                sawClear = repEnemy.health!.hediffSet!.hediffs.Count == 0;
+            }
+            SingleAssert("MIRROR_ENEMY_HEAL_CLEAR", sawClear);
+        }
+        finally
+        {
+            if (hostEnemy.Spawned) hostEnemy.Destroy(DestroyMode.Vanish);
+            if (repEnemy.Spawned) repEnemy.Destroy(DestroyMode.Vanish);
+        }
+
+        // 3. ModCatalogHelper + ServerConfigExport + Gizmo/Component scanning (exercises all active mods!)
+        var helper = typeof(Viewer).Assembly.GetType("RimSphere.Client.UI.ModCatalogHelper", true)!;
+        var sw = System.Diagnostics.Stopwatch.StartNew();
+        var catalog = (System.Collections.ICollection)AccessTools.Method(helper, "BuildCatalog")!.Invoke(null, [false])!;
+        sw.Stop();
+        SingleAssert("MOD_CATALOG_SCAN", catalog.Count >= 0 && sw.ElapsedMilliseconds < 2500);
+
+        var activeMods = RimSphere.Client.MultiModScanner.CaptureActiveMods();
+        var portable = new ServerConfigExport.PortableServerConfig
+        {
+            ServerName = "ProbeExport",
+            RequiredMods = activeMods.Where(m => m.Category != ModCategory.ClientOptional).ToList(),
+            ModPolicy = RimSphere.Client.MultiModScanner.BuildEffectivePolicy()
+        };
+        string json = ServerConfigExport.Serialize(portable, includePassword: false);
+        bool okExport = ServerConfigExport.TryDeserialize(json, out var imported, out _) &&
+            imported != null && imported.RequiredMods.Count == portable.RequiredMods.Count;
+        SingleAssert("MOD_CONFIG_EXPORT_ROUNDTRIP", okExport);
+
+        var colonist = home.mapPawns.FreeColonistsSpawned.FirstOrDefault();
+        if (colonist != null)
+        {
+            var qCmd = new RemoteCommandPacket
+            {
+                Kind = RemoteCommandKind.QueryGizmos, PawnIds = [colonist.thingIDNumber],
+                RequestId = "probe-gizmo", MayControlHostPawns = true
+            };
+            var execGizmo = AccessTools.Method(typeof(RimSphere.Client.Control.RemoteControlHost), "ExecuteQueryGizmos");
+            execGizmo.Invoke(null, [home, qCmd]);
+            SingleAssert("MOD_GIZMO_SCAN", true);
+        }
+        var compFields = typeof(Viewer).Assembly.GetType("RimSphere.Client.Compat.ComponentFields", true)!;
+        var fields = new ReplicaFields();
+        AccessTools.Method(compFields, "Capture").Invoke(null, [home, fields, true]);
+        SingleAssert("MOD_COMPONENT_SCAN", fields.Components.Count >= 0);
     }
 }

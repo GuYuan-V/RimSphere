@@ -53,7 +53,7 @@ internal sealed class MainWindow : Window
     private readonly ObservableCollection<PlayerItem> _players = new();
     private readonly ListBox _playerList = new() { Height = 170 };
     private readonly TextBox _logBox = new() { IsReadOnly = true, AcceptsReturn = true, FontFamily = new FontFamily("Consolas, Monospace"), TextWrapping = TextWrapping.Wrap };
-    private readonly TextBox _cmdBox = new() { PlaceholderText = "输入管理命令，例如 /status、/modban add palpha.godhands、/devmode off" };
+    private readonly TextBox _cmdBox = new() { PlaceholderText = "输入管理命令，例如 /status、/modban add <PackageId>、/devmode off" };
     private readonly List<string> _logLines = new();
 
     private sealed record PlayerItem(string PlayerId, string Summary)
@@ -63,7 +63,7 @@ internal sealed class MainWindow : Window
 
     public MainWindow()
     {
-        Title = "星环共境服务端管理器 v6.18 (RimSphere Server GUI)";
+        Title = "星环共境服务端管理器 v6.19 (RimSphere Server GUI)";
         Width = 940;
         Height = 680;
         MinWidth = 780;
@@ -123,7 +123,7 @@ internal sealed class MainWindow : Window
                         Spacing = 2,
                         Children =
                         {
-                            new TextBlock { Text = "星环共境服务端管理器 v6.18", FontSize = 18, FontWeight = FontWeight.Bold },
+                            new TextBlock { Text = "星环共境服务端管理器 v6.19", FontSize = 18, FontWeight = FontWeight.Bold },
                             _statusBadge
                         }
                     }

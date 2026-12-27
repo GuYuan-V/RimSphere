@@ -61,7 +61,7 @@ internal static partial class Trial
         var origin = team[0].Position;
         var empty = GenRadial.RadialCellsAround(origin, 45, false)
             .Where(c => c.InBounds(map) && !c.Fogged(map) && c.Standable(map) && c.GetThingList(map).Count == 0);
-        var cells = empty.Take(4).ToArray();
+        var cells = empty.Take(5).ToArray();
         goal = empty.First(c => c.DistanceToSquared(origin) >= 28 * 28 &&
             team.All(p => p.CanReach(c, PathEndMode.OnCell, Danger.Some)));
         supply = GenSpawn.Spawn(ThingDefOf.Steel, cells[0], map);
@@ -77,6 +77,7 @@ internal static partial class Trial
             return plant;
         }
         var grass = Wild("Plant_Grass", 2, Grass);
+        var berry = Wild("Plant_Berry", 4, Grass);
         var tree = Wild("Plant_TreeOak", 3, Tree);
         File.WriteAllLines(FileFor("ground"), map.listerThings.ThingsInGroup(ThingRequestGroup.HaulableEver)
             .Where(t => t.Spawned && t is not (Corpse or MinifiedThing or UnfinishedThing or Skyfaller) &&
@@ -84,7 +85,7 @@ internal static partial class Trial
             .Select(t => $"{t.thingIDNumber},{(t.TryGetComp<CompForbiddable>().Forbidden ? 1 : 0)}"));
         Log("HOST_PLANTS " + map.listerThings.ThingsInGroup(ThingRequestGroup.Plant).Count);
         File.WriteAllText(FileFor("fixture"), string.Join(",", supply.thingIDNumber, other.thingIDNumber,
-            grass.thingIDNumber, tree.thingIDNumber, team[0].thingIDNumber, team[1].thingIDNumber, goal.x, goal.z));
+            grass.thingIDNumber, tree.thingIDNumber, team[0].thingIDNumber, team[1].thingIDNumber, goal.x, goal.z, berry.thingIDNumber));
         Log("orders fixture ready");
         return true;
     }
@@ -173,7 +174,7 @@ internal static partial class Trial
             case 0:
                 if (elapsed < 1500 || AccessTools.Field(typeof(Viewer), "_buildingThings").GetValue(null) is true) return;
                 var f = File.ReadAllText(FileFor("fixture")).Split(',').Select(int.Parse).ToArray();
-                var ids = f.Take(6).ToHashSet();
+                var ids = new HashSet<int> { f[0], f[1], f[2], f[3], f[4], f[5], f[8] };
                 var items = File.ReadAllLines(FileFor("ground")).Select(line => line.Split(','))
                     .ToDictionary(row => int.Parse(row[0]), row => row[1] == "1");
                 Log("GUEST_PLANTS " + map.listerThings.ThingsInGroup(ThingRequestGroup.Plant).Count);
@@ -191,12 +192,17 @@ internal static partial class Trial
                 }
                 Log($"GROUND_ITEMS count={total} missing={items.Count} mismatches={bad}");
                 if (bad != 0 || items.Count != 0) { Finish("ground discrepancy"); return; }
-                if (things.Count != 6) { Finish("incomplete fixture count=" + things.Count); return; }
+                bool expectGrass = RimSphere.Client.RimSphereMod.Settings.SyncDecorativeWildPlants;
+                if (expectGrass && !things.ContainsKey(f[2])) { Finish("expected grass missing"); return; }
+                if (!expectGrass && things.ContainsKey(f[2])) { Finish("decorative grass was not filtered"); return; }
+                foreach (int req in new[] { f[0], f[1], f[3], f[4], f[5], f[8] })
+                    if (!things.ContainsKey(req)) { Finish("incomplete fixture missing=" + req); return; }
                 supply = things[f[0]];
                 if (!Matches(supply, false) || !Matches(things[f[1]], true)) { Finish("initial forbidden or overlay mismatch"); return; }
                 Log("ITEM_INITIAL");
-                if (things[f[2]] is not Plant { sown: false, Growth: Grass } ||
-                    things[f[3]] is not Plant { sown: false, Growth: Tree }) { Finish("wild growth mismatch"); return; }
+                if (things[f[8]] is not Plant { sown: false } gBerry || MathF.Abs(gBerry.Growth - Grass) > 0.02f ||
+                    things[f[3]] is not Plant { sown: false } gTree || MathF.Abs(gTree.Growth - Tree) > 0.02f)
+                { Finish("wild growth mismatch"); return; }
                 Log("WILD_PLANTS");
                 teamIds = [f[4], f[5]];
                 team = teamIds.Select(i => (Pawn)things[i]).ToArray();

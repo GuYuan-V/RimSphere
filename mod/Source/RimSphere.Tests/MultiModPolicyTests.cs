@@ -52,6 +52,7 @@ public sealed class MultiModPolicyTests
     public void Evaluate_AllowsClientOnlyUiAndChineseMods_WithZeroMismatch()
     {
         var policy = new ModPolicyConfig();
+        policy.ClientOptionalAllowlist.Add("jaxe.rimhud");
         var serverMods = new List<ModDescriptor>
         {
             new() { PackageId = "ludeon.rimworld", Name = "Core", Category = ModCategory.OfficialDlc, LoadOrderIndex = 0 },
