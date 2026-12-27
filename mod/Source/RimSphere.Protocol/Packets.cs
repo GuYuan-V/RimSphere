@@ -271,6 +271,7 @@ public sealed class SettlementRegisterPacket : IPacket
     public int TileId { get; set; }
     public int LayerId { get; set; }
     public bool CoopOpen { get; set; }
+    public bool MapChanged { get; set; }
 
     public void Write(BinaryPackWriter w)
     {
@@ -279,6 +280,7 @@ public sealed class SettlementRegisterPacket : IPacket
         w.WriteVarInt32(TileId);
         w.WriteVarInt32(LayerId);
         w.WriteBool(CoopOpen);
+        if (MapChanged) w.WriteBool(true);
     }
 
     public static SettlementRegisterPacket Read(ref BinaryPackReader r) => new()
@@ -287,7 +289,8 @@ public sealed class SettlementRegisterPacket : IPacket
         SettlementName = r.ReadString(),
         TileId = r.ReadVarInt32(),
         LayerId = r.ReadVarInt32(),
-        CoopOpen = r.ReadBool()
+        CoopOpen = r.ReadBool(),
+        MapChanged = r.Remaining > 0 && r.ReadBool()
     };
 }
 

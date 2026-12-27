@@ -19,6 +19,7 @@ public static class ReplicaHostSampler
     {
         public required string SettlementKey { get; init; }
         public Map? Map;
+        public bool HadBoundMap;
         public uint Sequence;
         public readonly List<MapDeltaEvent> PendingEvents = new();
         public readonly Dictionary<int, Thing> ChangedForbids = new();
@@ -192,7 +193,7 @@ public static class ReplicaHostSampler
 
         if (!SessionsByKey.TryGetValue(pkt.SettlementKey, out var session))
         {
-            session = new StreamSession { SettlementKey = pkt.SettlementKey, Map = map };
+            session = new StreamSession { SettlementKey = pkt.SettlementKey, Map = map, HadBoundMap = map != null };
             SessionsByKey[pkt.SettlementKey] = session;
             if (map != null)
             {
@@ -206,6 +207,7 @@ public static class ReplicaHostSampler
             if (map != null)
             {
                 session.ResetForMap(map);
+                session.HadBoundMap = true;
                 SessionsByMap[map] = session;
                 TrackExistingProjectiles(session, map);
             }
@@ -440,7 +442,32 @@ public static class ReplicaHostSampler
             if (session.Map != targetMap)
             {
                 if (session.Map != null) SessionsByMap.Remove(session.Map);
+                if (session.HadBoundMap && session.ViewerCount > session.HostileFoggedViewers.Count)
+                {
+                    session.Map = null;
+                    session.FriendlyViewers.Clear();
+                    RimSphereRuntime.RegisterOrSyncLocalHomeSettlement(mapChanged: true);
+                    string newName = UI.ColonyName.Read(targetMap);
+                    RimSphereLog.Info("REPLICA", $"房主地图已切换至 {targetMap.Tile}（{newName}），已通知共管玩家重新申请加入共管。");
+                    Messages.Message($"已切换至新地图「{newName}」，已通知共管队友重新申请加入。", MessageTypeDefOf.NeutralEvent, false);
+                    if (session.HostileFoggedViewers.Count > 0)
+                    {
+                        session.ResetForMap(targetMap);
+                        session.HadBoundMap = true;
+                        SessionsByMap[targetMap] = session;
+                        TrackExistingProjectiles(session, targetMap);
+                        foreach (string attackerId in session.HostileFoggedViewers)
+                            SendInitialSnapshot(session, attackerId, isHostileFogged: true);
+                    }
+                    else
+                    {
+                        SessionsByKey.Remove(session.SettlementKey);
+                        IsSamplingAny = SessionsByKey.Count > 0;
+                    }
+                    continue;
+                }
                 session.ResetForMap(targetMap);
+                session.HadBoundMap = true;
                 SessionsByMap[targetMap] = session;
                 TrackExistingProjectiles(session, targetMap);
                 RimSphereRuntime.RegisterOrSyncLocalHomeSettlement();

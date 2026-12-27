@@ -11,6 +11,7 @@ public enum ColonyPermissionFlags : byte
     ManageLogistics = 1 << 4,
     SpeedHint = 1 << 5,
     DeveloperTools = 1 << 6,
+    RequestGravshipLaunch = 1 << 7,
 
     DefaultCoopMember = View | ControlOwnGuests | ControlHostPawns | BuildAndPlan | ManageLogistics | SpeedHint,
     DefaultAllyVisitor = View | ControlOwnGuests
@@ -289,6 +290,7 @@ public sealed class PermissionUpdatePacket : IPacket
     public string TargetPlayerId { get; set; } = string.Empty; // A specific, currently approved member.
     public ColonyPermissionFlags Permissions { get; set; }
     public List<int> LockedHostPawnIds { get; set; } = new();
+    public bool RevokeMembership { get; set; }
 
     public void Write(BinaryPackWriter w)
     {
@@ -296,6 +298,7 @@ public sealed class PermissionUpdatePacket : IPacket
         w.WriteString(TargetPlayerId);
         w.WriteByte((byte)Permissions);
         w.WriteList(LockedHostPawnIds, static (bw, id) => bw.WriteVarInt32(id));
+        if (RevokeMembership) w.WriteByte(1);
     }
 
     public static PermissionUpdatePacket Read(ref BinaryPackReader r)
@@ -309,6 +312,7 @@ public sealed class PermissionUpdatePacket : IPacket
         int count = r.ReadListCount();
         p.LockedHostPawnIds = new List<int>(count);
         for (int i = 0; i < count; i++) p.LockedHostPawnIds.Add(r.ReadVarInt32());
+        p.RevokeMembership = r.Remaining == 1 && r.ReadByte() == 1;
         return p;
     }
 }

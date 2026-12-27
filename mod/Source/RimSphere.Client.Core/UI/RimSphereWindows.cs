@@ -122,6 +122,7 @@ public sealed class Dialog_JoinRimSphere : Window
         doCloseX = true;
         forcePause = true;
         absorbInputAroundWindow = true;
+        RimSphereMod.Settings.SyncSteamDefaults(writeIfChanged: false);
         _playerName = RimSphereMod.Settings.PlayerName;
         _address = RimSphereMod.Settings.LastServerAddress;
         _mode = RimSphereRuntime.ActiveMode;
@@ -202,6 +203,29 @@ public sealed class Dialog_JoinRimSphere : Window
         else
         {
             _playerName = list.TextEntryLabeled("RimSphere_PlayerName".Translate() + " ", _playerName);
+            if (SteamIdentity.TryRead(out ulong steamId, out string steamName))
+            {
+                string formattedId = PlayerIdentityRules.FormatSteamPlayerId(steamId);
+                Rect idRow = list.GetRect(24f);
+                bool canReset = steamName.Length > 0 && !string.Equals(_playerName, steamName, StringComparison.Ordinal);
+                Rect labelRect = canReset ? new Rect(idRow.x, idRow.y, idRow.width - 96f, idRow.height) : idRow;
+                GUI.color = new Color(0.72f, 0.88f, 1f);
+                Text.Anchor = TextAnchor.MiddleLeft;
+                Widgets.Label(labelRect, $"Steam 已识别：{steamName}（{formattedId}）".Truncate(labelRect.width));
+                Text.Anchor = TextAnchor.UpperLeft;
+                GUI.color = Color.white;
+                if (canReset && Widgets.ButtonText(new Rect(idRow.xMax - 92f, idRow.y + 1f, 92f, 22f), "用 Steam 名"))
+                {
+                    _playerName = steamName;
+                    RimSphereMod.Settings.ResetToSteamName();
+                }
+            }
+            else
+            {
+                GUI.color = new Color(0.75f, 0.78f, 0.82f);
+                Widgets.Label(list.GetRect(22f), "Steam 未登录（将使用默认名称 Colonist，连接后由服务端分配 ID）");
+                GUI.color = Color.white;
+            }
             _address = list.TextEntryLabeled("RimSphere_ServerAddress".Translate() + " ", _address);
             _password = list.TextEntryLabeled("RimSphere_Password".Translate() + " ", _password);
             list.Gap(6f);
@@ -280,12 +304,13 @@ public sealed class Dialog_JoinRimSphere : Window
             : RimSphereRuntime.LastStatusMessage);
         GUI.color = new Color(0.75f, 0.9f, 1f);
         int errCount = RimSphereLog.ErrorCount;
-        Rect status = list.GetRect(28f);
+        float statusHeight = statusText.Contains("新地图", StringComparison.Ordinal) ? 44f : 28f;
+        Rect status = list.GetRect(statusHeight);
         var message = status.LeftPart(0.74f);
-        Widgets.Label(message, statusText.Truncate(message.width));
+        Widgets.Label(message, statusHeight > 28f ? statusText : statusText.Truncate(message.width));
         TooltipHandler.TipRegion(message, statusText);
         GUI.color = errCount > 0 ? new Color(1f, 0.68f, 0.65f) : Color.white;
-        if (Widgets.ButtonText(status.RightPart(0.25f), errCount > 0 ? $"运行日志 ({errCount})" : "运行日志"))
+        if (Widgets.ButtonText(new Rect(status.x + status.width * 0.75f, status.y, status.width * 0.25f, 28f), errCount > 0 ? $"运行日志 ({errCount})" : "运行日志"))
             Find.WindowStack.Add(new Dialog_RimSphereLogs());
         GUI.color = Color.white;
 
@@ -761,15 +786,26 @@ public sealed class RimSphereMainTabWindow : MainTabWindow
         list.Gap(6f);
         if (RimSphereRuntime.IsConnected)
         {
-            var comp = Current.Game?.GetComponent<RimSphereGameComponent>();
-            bool coopOpen = comp?.CoopOpen ?? false;
-            Rect actionRow = list.GetRect(26f);
-            Rect coopBtnRect = actionRow.LeftHalf().ContractedBy(2f, 0f);
-            if (Widgets.ButtonText(coopBtnRect, coopOpen ? "共管：已开放" : "共管：已关闭"))
-                RimSphereRuntime.ToggleLocalCoopOpen();
-            TooltipHandler.TipRegion(coopBtnRect, "若好友选择「加入他人殖民地（纯共管模式）」，请先点击此处切换为「共管：已开放」。");
-            if (Widgets.ButtonText(actionRow.RightHalf().ContractedBy(2f, 0f), "遇袭一键呼救"))
-                RimSphereRuntime.BroadcastRaidHelp();
+            bool isPureCoop = RimSphereRuntime.ActiveMode == PlayMode.PureCoop ||
+                Replica.ReplicaClientManager.ShouldIsolatePureCoopReplica;
+            if (!isPureCoop)
+            {
+                var comp = Current.Game?.GetComponent<RimSphereGameComponent>();
+                bool coopOpen = comp?.CoopOpen ?? false;
+                Rect actionRow = list.GetRect(26f);
+                Rect coopBtnRect = actionRow.LeftHalf().ContractedBy(2f, 0f);
+                if (Widgets.ButtonText(coopBtnRect, coopOpen ? "共管：已开放" : "共管：已关闭"))
+                    RimSphereRuntime.ToggleLocalCoopOpen();
+                TooltipHandler.TipRegion(coopBtnRect, "若好友选择「加入他人殖民地（纯共管模式）」，请先点击此处切换为「共管：已开放」。");
+                if (Widgets.ButtonText(actionRow.RightHalf().ContractedBy(2f, 0f), "遇袭一键呼救"))
+                    RimSphereRuntime.BroadcastRaidHelp();
+                list.Gap(4f);
+                int blockedCount = CoopAccess.BlockedCount;
+                Rect blockBtnRect = list.GetRect(24f).ContractedBy(2f, 0f);
+                if (Widgets.ButtonText(blockBtnRect, blockedCount > 0 ? $"共管黑名单（{blockedCount}）" : "共管黑名单"))
+                    CoopAccess.OpenBlocklist();
+                TooltipHandler.TipRegion(blockBtnRect, "查看或解除已拉黑的玩家；被拉黑的玩家发起共管申请时会自动静默拒绝。");
+            }
 
             if (Replica.ReplicaClientManager.HasActiveReplica)
             {
@@ -812,11 +848,25 @@ public sealed class RimSphereMainTabWindow : MainTabWindow
             }
             else if (!isMine && RimSphereRuntime.IsConnected && ownerOnline)
             {
-                string btnLabel = s.CoopOpen ? "加入共管" : "申请观察";
-                if (Widgets.ButtonText(row.RightPart(0.32f), btnLabel))
+                bool alreadyViewing = CoopAccess.IsManagingColony(s.SettlementKey) ||
+                    (Replica.ReplicaClientManager.HasActiveReplica &&
+                     string.Equals(Replica.ReplicaClientManager.ActiveSettlementKey, s.SettlementKey, StringComparison.OrdinalIgnoreCase));
+                if (alreadyViewing)
                 {
-                    if (s.CoopOpen) RimSphereRuntime.RequestCoopJoin(s.SettlementKey);
-                    else Replica.ReplicaClientManager.SubscribeToColony(s.SettlementKey, requestControl: false);
+                    GUI.color = new Color(0.65f, 0.92f, 0.82f);
+                    Text.Anchor = TextAnchor.MiddleCenter;
+                    Widgets.Label(row.RightPart(0.32f), CoopAccess.IsManagingColony(s.SettlementKey) ? "共管中" : "观战中");
+                    Text.Anchor = TextAnchor.UpperLeft;
+                    GUI.color = Color.white;
+                }
+                else
+                {
+                    string btnLabel = s.CoopOpen ? "加入共管" : "申请观察";
+                    if (Widgets.ButtonText(row.RightPart(0.32f), btnLabel))
+                    {
+                        if (s.CoopOpen) RimSphereRuntime.RequestCoopJoin(s.SettlementKey);
+                        else Replica.ReplicaClientManager.SubscribeToColony(s.SettlementKey, requestControl: false);
+                    }
                 }
             }
         }

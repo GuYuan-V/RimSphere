@@ -204,4 +204,72 @@ public sealed class Round27FixesTests
         Assert.True(c1.SupportsViewport);
         Assert.True(c2.SupportsViewport);
     }
+
+    [Fact]
+    public void SettlementRegisterPacketRoundTripsOptionalMapChangedFlag()
+    {
+        var plain = new SettlementRegisterPacket
+        {
+            SettlementKey = "k", SettlementName = "Home", TileId = 7, LayerId = 0, CoopOpen = true, MapChanged = false
+        };
+        var plainBytes = PacketRegistry.SerializePayload(plain);
+        var plainRead = Assert.IsType<SettlementRegisterPacket>(PacketRegistry.DeserializePayload(plain.Type, plainBytes));
+        Assert.False(plainRead.MapChanged);
+
+        var switched = new SettlementRegisterPacket
+        {
+            SettlementKey = "k", SettlementName = "Landing", TileId = 1021, LayerId = 0, CoopOpen = true, MapChanged = true
+        };
+        var switchedBytes = PacketRegistry.SerializePayload(switched);
+        var switchedRead = Assert.IsType<SettlementRegisterPacket>(PacketRegistry.DeserializePayload(switched.Type, switchedBytes));
+        Assert.True(switchedRead.MapChanged);
+        Assert.Equal(1021, switchedRead.TileId);
+        Assert.True(switchedBytes.Length > plainBytes.Length);
+    }
+
+    [Fact]
+    public async Task HostMapSwitchNotifiesCoopViewersToReapplyAndKeepsColonyOpen()
+    {
+        await using var server = new RimSphereServerHost(new ServerConfig
+        {
+            BindAddress = "127.0.0.1", Port = 0, DatabasePath = ":memory:",
+            EnforceModPolicy = false, EnableLanDiscovery = false, EnableMotionPreview = false
+        }, _ => { }, sessionOnlySettlements: true);
+        server.Start();
+
+        using var host = new Peer(server.BoundPort, "Host", PlayMode.Independent);
+        using var guest = new Peer(server.BoundPort, "Guest", PlayMode.PureCoop);
+        await host.WelcomeAsync();
+        await guest.WelcomeAsync();
+
+        host.Send(new SettlementRegisterPacket { SettlementKey = "ship", SettlementName = "轨道飞船", TileId = 10, LayerId = 1, CoopOpen = true });
+        await guest.Next<SettlementListPacket>(p => p.Settlements.Any(s => s.SettlementKey == "ship" && s.LayerId == 1));
+
+        guest.Send(new CoopJoinRequestPacket { TargetSettlementKey = "ship" });
+        await host.Next<CoopJoinRequestPacket>(r => r.RequesterPlayerId == guest.PlayerId);
+        host.Send(new CoopJoinDecisionPacket { TargetSettlementKey = "ship", RequesterPlayerId = guest.PlayerId, Approved = true });
+        Assert.True((await guest.Next<CoopJoinDecisionPacket>()).Approved);
+        Assert.True(server.ReplicaRouter.HasViewer("ship", guest.PlayerId));
+
+        // Host lands on a new map and sends MapChanged = true.
+        host.Send(new SettlementRegisterPacket
+        {
+            SettlementKey = "ship", SettlementName = "逆重飞船着陆点",
+            TileId = 1021, LayerId = 0, CoopOpen = true, MapChanged = true
+        });
+        var notice = await guest.Next<ServerNoticePacket>(n => n.Code == "HOST_MAP_CHANGED");
+        Assert.Contains("逆重飞船着陆点", notice.Message);
+        Assert.False(server.ReplicaRouter.HasViewer("ship", guest.PlayerId));
+
+        var updated = await guest.Next<SettlementListPacket>(p =>
+            p.Settlements.Any(s => s.SettlementKey == "ship" && s.TileId == 1021 && s.LayerId == 0 && s.CoopOpen));
+        Assert.Equal("逆重飞船着陆点", Assert.Single(updated.Settlements).SettlementName);
+
+        // Guest can immediately re-apply and be approved on the new map.
+        guest.Send(new CoopJoinRequestPacket { TargetSettlementKey = "ship" });
+        await host.Next<CoopJoinRequestPacket>(r => r.RequesterPlayerId == guest.PlayerId);
+        host.Send(new CoopJoinDecisionPacket { TargetSettlementKey = "ship", RequesterPlayerId = guest.PlayerId, Approved = true });
+        Assert.True((await guest.Next<CoopJoinDecisionPacket>()).Approved);
+        Assert.True(server.ReplicaRouter.HasViewer("ship", guest.PlayerId));
+    }
 }

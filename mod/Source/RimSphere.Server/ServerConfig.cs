@@ -32,6 +32,7 @@ public sealed class ServerConfig
     public int MaxTransferMarketValue { get; set; } = 250000;
     public int MaxPacketsPerSecond { get; set; } = 200;
     public int MaxBurstPackets { get; set; } = 400;
+    public int CoopJoinRejectCooldownSeconds { get; set; } = 30;
 
     public WorldParamsDto WorldParams { get; set; } = new()
     {

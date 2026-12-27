@@ -9,6 +9,7 @@
   "LanDiscoveryPort": 25671,
   "EnableMotionPreview": true,
   "BlockDevMode": false,
+  "CoopJoinRejectCooldownSeconds": 30,
   "RequiredGameVersionPrefix": "1.7",
   "DatabasePath": "server_data/rimsphere.db",
   "AdminPlayerIds": [],

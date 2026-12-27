@@ -1,7 +1,7 @@
 #Requires -Version 7.3
 param(
     [ValidatePattern('^[A-Za-z0-9][A-Za-z0-9._-]*$')]
-    [string]$Version = '6.12',
+    [string]$Version = '6.14',
     [ValidateSet('win-x64', 'linux-x64')]
     [string[]]$Platform = @('win-x64', 'linux-x64'),
     [string]$OutDir = (Join-Path $PSScriptRoot '../dist')

@@ -223,7 +223,7 @@ public static partial class ReplicaClientManager
         return 0;
     }
 
-    public static void OnHostColonyClosed(string reason)
+    public static void OnHostColonyClosed(string reason, bool reopenJoinMenu = false)
     {
         if (!HasActiveReplica && string.IsNullOrEmpty(ActiveSettlementKey) &&
             !_bootstrappingPureCoopPlay && _pendingEntrySnapshot == null &&
@@ -231,9 +231,10 @@ public static partial class ReplicaClientManager
             return;
 
         string msg = string.IsNullOrWhiteSpace(reason) ? "房主已离开当前殖民地，实时镜像已关闭。" : reason;
+        UI.CoopAccess.Left();
         if (ShouldIsolatePureCoopReplica || _bootstrappingPureCoopPlay)
         {
-            RimSphereRuntime.SetPendingMenuStatus(msg);
+            RimSphereRuntime.SetPendingMenuStatus(msg, reopenJoinMenu);
             CloseReplica(notifyServer: false);
         }
         else
@@ -608,7 +609,7 @@ public static partial class ReplicaClientManager
             if (i < snap.FogGrid.Length && snap.FogGrid[i] != 0)
                 map.fogGrid.Refog(CellRect.SingleCell(c));
         }
-        if (ModsConfig.OdysseyActive)
+        if (ModsConfig.OdysseyActive && snap.HostRenderWorld && map.Biome?.inVacuum == true)
         {
             try { map.GetComponent<VacuumComponent>()?.RebuildData(); }
             catch (Exception ex) { RimSphereLog.Warn("REPLICA", $"重建真空网格失败：{ex.Message}"); }

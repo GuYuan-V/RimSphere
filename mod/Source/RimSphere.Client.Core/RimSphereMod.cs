@@ -9,6 +9,7 @@ namespace RimSphere.Client;
 public sealed partial class RimSphereSettings : ModSettings
 {
     public string PlayerName = string.Empty;
+    public bool CustomPlayerName = false;
     public string LastServerAddress = "127.0.0.1:25670";
     public string PlayerId = string.Empty;
     public string AuthToken = string.Empty;
@@ -28,11 +29,13 @@ public sealed partial class RimSphereSettings : ModSettings
     public bool ShowChatPopups = true;
     public float OnlineHudPosX = -1f;
     public float OnlineHudPosY = -1f;
+    public List<string> BlockedCoopPlayers = new();
 
     public override void ExposeData()
     {
         base.ExposeData();
         Scribe_Values.Look(ref PlayerName, "playerName", string.Empty);
+        Scribe_Values.Look(ref CustomPlayerName, "customPlayerName", false);
         Scribe_Values.Look(ref LastServerAddress, "lastServerAddress", "127.0.0.1:25670");
         Scribe_Values.Look(ref PlayerId, "playerId", string.Empty);
         Scribe_Values.Look(ref AuthToken, "authToken", string.Empty);
@@ -53,14 +56,60 @@ public sealed partial class RimSphereSettings : ModSettings
         Scribe_Values.Look(ref ShowChatPopups, "showChatPopups", true);
         Scribe_Values.Look(ref OnlineHudPosX, "onlineHudPosX", -1f);
         Scribe_Values.Look(ref OnlineHudPosY, "onlineHudPosY", -1f);
+        Scribe_Collections.Look(ref BlockedCoopPlayers, "blockedCoopPlayers", LookMode.Value);
+        BlockedCoopPlayers ??= new List<string>();
     }
 
     public void EnsureDefaults()
     {
-        if (string.IsNullOrWhiteSpace(PlayerName))
-            PlayerName = Environment.UserName ?? "Colonist";
+        SyncSteamDefaults(writeIfChanged: false);
         if (string.IsNullOrWhiteSpace(LastServerAddress))
             LastServerAddress = "127.0.0.1:25670";
+    }
+
+    public bool SyncSteamDefaults(bool writeIfChanged = false)
+    {
+        bool allowSteam = !SteamIdentity.IsCoopLabProfile();
+        string steamName = allowSteam ? SteamIdentity.SteamPersonaName : string.Empty;
+        string resolved = RimSphere.Transport.PlayerIdentityRules.ResolveDefaultPlayerName(
+            PlayerName, CustomPlayerName, steamName, Environment.UserName, allowSteam);
+        if (string.Equals(PlayerName, resolved, StringComparison.Ordinal))
+            return false;
+        PlayerName = resolved;
+        if (writeIfChanged) Write();
+        return true;
+    }
+
+    public void ApplyUserEditedName(string? rawInput)
+    {
+        string cleaned = RimSphere.Transport.PlayerIdentityRules.SanitizeDisplayName(rawInput);
+        bool allowSteam = !SteamIdentity.IsCoopLabProfile();
+        string steamName = allowSteam ? SteamIdentity.SteamPersonaName : string.Empty;
+        if (cleaned.Length == 0)
+        {
+            CustomPlayerName = false;
+            PlayerName = steamName.Length > 0 ? steamName : RimSphere.Transport.PlayerIdentityRules.OfflineFallbackName;
+        }
+        else if (steamName.Length > 0 && string.Equals(cleaned, steamName, StringComparison.Ordinal))
+        {
+            CustomPlayerName = false;
+            PlayerName = cleaned;
+        }
+        else
+        {
+            CustomPlayerName = true;
+            PlayerName = cleaned;
+        }
+    }
+
+    public bool ResetToSteamName()
+    {
+        if (!SteamIdentity.TryRead(out _, out string steamName) || steamName.Length == 0)
+            return false;
+        PlayerName = steamName;
+        CustomPlayerName = false;
+        Write();
+        return true;
     }
 }
 
@@ -103,8 +152,9 @@ public sealed class RimSphereMod : Mod
 
         DiscoverExternalCompatModules();
         LongEventHandler.ExecuteWhenFinished(Client.Compat.ModContentIndex.Begin);
+        LongEventHandler.ExecuteWhenFinished(() => Settings.SyncSteamDefaults(writeIfChanged: true));
         AppDomain.CurrentDomain.ProcessExit += (_, _) => RimSphereRuntime.StopLocalDedicatedServer();
-        RimSphereLog.Info("CLIENT", $"星环共境 v6.12 loaded (RimWorld {VersionControl.CurrentVersionStringWithRev}, Protocol v{RimSphere.Protocol.ProtocolConstants.ProtocolVersion})");
+        RimSphereLog.Info("CLIENT", $"星环共境 v6.14 loaded (RimWorld {VersionControl.CurrentVersionStringWithRev}, Protocol v{RimSphere.Protocol.ProtocolConstants.ProtocolVersion})");
     }
 
     private static void DiscoverExternalCompatModules()
@@ -157,9 +207,37 @@ public sealed class RimSphereMod : Mod
         var view = new Rect(0, 0, inRect.width - 20f, Math.Max(inRect.height, _settingsHeight));
         Widgets.BeginScrollView(inRect, ref _settingsScroll, view);
         list.Begin(view);
-        Settings.PlayerName = list.TextEntryLabeled("RimSphere_PlayerName".Translate() + " ", Settings.PlayerName);
-        Settings.LastServerAddress = list.TextEntryLabeled("RimSphere_ServerAddress".Translate() + " ", Settings.LastServerAddress);
+        string prevName = Settings.PlayerName;
+        string editedName = list.TextEntryLabeled("RimSphere_PlayerName".Translate() + " ", Settings.PlayerName);
         bool en = LanguageDatabase.activeLanguage?.folderName == "English";
+        if (!string.Equals(editedName, prevName, StringComparison.Ordinal))
+        {
+            Settings.PlayerName = editedName;
+            string currentSteam = SteamIdentity.SteamPersonaName;
+            Settings.CustomPlayerName = !string.IsNullOrWhiteSpace(editedName) &&
+                !string.Equals(editedName.Trim(), currentSteam, StringComparison.Ordinal);
+        }
+        if (SteamIdentity.TryRead(out ulong steamId, out string steamName))
+        {
+            string formattedId = RimSphere.Transport.PlayerIdentityRules.FormatSteamPlayerId(steamId);
+            Rect steamRow = list.GetRect(24f);
+            bool showReset = steamName.Length > 0 && !string.Equals(Settings.PlayerName, steamName, StringComparison.Ordinal);
+            Rect textRect = showReset ? new Rect(steamRow.x, steamRow.y, steamRow.width - 130f, steamRow.height) : steamRow;
+            GUI.color = new Color(0.72f, 0.88f, 1f);
+            Text.Anchor = TextAnchor.MiddleLeft;
+            Widgets.Label(textRect, (en ? $"Steam detected: {steamName} ({formattedId})" : $"Steam 已识别：{steamName}（{formattedId}）").Truncate(textRect.width));
+            Text.Anchor = TextAnchor.UpperLeft;
+            GUI.color = Color.white;
+            if (showReset && Widgets.ButtonText(new Rect(steamRow.xMax - 124f, steamRow.y, 124f, 22f), en ? "Use Steam name" : "使用 Steam 名称"))
+                Settings.ResetToSteamName();
+        }
+        else if (!SteamIdentity.IsCoopLabProfile())
+        {
+            GUI.color = new Color(0.75f, 0.78f, 0.82f);
+            list.Label(en ? "Steam offline: defaults to Colonist with a server-assigned ID." : "Steam 未登录：离线模式将使用默认名称 Colonist 并由服务端分配玩家 ID");
+            GUI.color = Color.white;
+        }
+        Settings.LastServerAddress = list.TextEntryLabeled("RimSphere_ServerAddress".Translate() + " ", Settings.LastServerAddress);
         list.GapLine();
         list.CheckboxLabeled(en ? "Reconnect when loading a save" : "读档时自动重连上次服务器", ref Settings.AutoReconnectOnLoad);
         list.CheckboxLabeled(en ? "Open new colonies for co-op by default" : "新殖民地默认开放共管", ref Settings.AllowCoopJoinDefault);

@@ -170,7 +170,7 @@ public sealed partial class CoopPresenceTests
 
         PermissionUpdatePacket Grant(string key, string id) => new()
         {
-            SettlementKey = key, TargetPlayerId = id, Permissions = Rights.DeveloperTools | Rights.BuildAndPlan | (Rights)128
+            SettlementKey = key, TargetPlayerId = id, Permissions = Rights.DeveloperTools | Rights.BuildAndPlan | Rights.RequestGravshipLaunch
         };
         Rights Current() => server.GetEffectivePermissions(Home, guest.Id);
 
@@ -184,10 +184,11 @@ public sealed partial class CoopPresenceTests
         Assert.Empty(guest.Inbox.OfType<CoopJoinDecisionPacket>());
 
         Assert.False(Rights.DefaultCoopMember.HasFlag(Rights.DeveloperTools));
-        await Join(host, guest, Rights.ControlHostPawns | Rights.DeveloperTools | (Rights)128);
+        Assert.False(Rights.DefaultCoopMember.HasFlag(Rights.RequestGravshipLaunch));
+        await Join(host, guest, Rights.ControlHostPawns | Rights.DeveloperTools | Rights.RequestGravshipLaunch);
         var initial = await host.Wait<PermissionUpdatePacket>(p => p.TargetPlayerId == guest.Id);
         Assert.Equal(Home, initial.SettlementKey);
-        Assert.Equal(Rights.View | Rights.ControlHostPawns, initial.Permissions);
+        Assert.Equal(Rights.View | Rights.ControlHostPawns | Rights.RequestGravshipLaunch, initial.Permissions);
         Assert.Equal(initial.Permissions, (await guest.Wait<CoopJoinDecisionPacket>()).GrantedPermissions);
 
         // Neither the member, an unrelated owner nor a wildcard may change this grant.
@@ -203,7 +204,7 @@ public sealed partial class CoopPresenceTests
         Assert.Empty(guest.Inbox.OfType<PermissionUpdatePacket>());
 
         host.Send(Grant(Home, guest.Id));
-        var expected = Rights.View | Rights.BuildAndPlan | (blocked ? Rights.None : Rights.DeveloperTools);
+        var expected = Rights.View | Rights.BuildAndPlan | Rights.RequestGravshipLaunch | (blocked ? Rights.None : Rights.DeveloperTools);
         var effective = await guest.Wait<PermissionUpdatePacket>();
         Assert.Equal(guest.Id, effective.TargetPlayerId);
         Assert.Equal(Home, effective.SettlementKey);

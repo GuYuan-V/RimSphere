@@ -3,6 +3,7 @@ using System.Text;
 using System.Text.Json;
 using Microsoft.Data.Sqlite;
 using RimSphere.Protocol;
+using RimSphere.Transport;
 
 namespace RimSphere.Server;
 
@@ -238,6 +239,8 @@ public sealed class ServerDatabase : IDisposable
         lock (_dbLock)
         {
             bool isNewPlayer = string.IsNullOrWhiteSpace(requestedPlayerId);
+            if (!isNewPlayer && !PlayerIdentityRules.IsValidRequestedPlayerId(requestedPlayerId))
+                return new AuthResult(false, RejectReason.InvalidName, "Invalid PlayerId format.", "", "", PlayerRole.Player, 100, false);
             string playerId = isNewPlayer ? "p_" + Guid.NewGuid().ToString("N")[..12] : requestedPlayerId.Trim();
 
             using var select = _conn.CreateCommand();
@@ -253,7 +256,7 @@ public sealed class ServerDatabase : IDisposable
                 reader.Close();
                 string issuedToken = GenerateToken();
                 string tokenHash = HashToken(issuedToken);
-                PlayerRole role = configuredAdmins.Contains(playerId) ? PlayerRole.SuperAdmin : PlayerRole.Player;
+                PlayerRole role = PlayerIdentityRules.MatchesAdminEntry(configuredAdmins, playerId) ? PlayerRole.SuperAdmin : PlayerRole.Player;
 
                 // Promote the very first player on a fresh database to SuperAdmin if no admin is configured.
                 if (role == PlayerRole.Player && configuredAdmins.Count == 0 && CountPlayersLocked() == 0)
@@ -300,7 +303,7 @@ public sealed class ServerDatabase : IDisposable
                 return new AuthResult(false, RejectReason.Banned, detail, playerId, "", storedRole, rep, false);
             }
 
-            if (configuredAdmins.Contains(playerId) && storedRole < PlayerRole.SuperAdmin)
+            if (PlayerIdentityRules.MatchesAdminEntry(configuredAdmins, playerId) && storedRole < PlayerRole.SuperAdmin)
                 storedRole = PlayerRole.SuperAdmin;
 
             // Detect Save-Load rollback (same save GUID moving backwards in game ticks by > 600 ticks / 10s).

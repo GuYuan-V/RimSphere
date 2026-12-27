@@ -33,10 +33,18 @@ public static class RimSphereRuntime
     private static string _registeredName = "";
     private static int _registeredTileId = -1;
     private static int _registeredLayerId = -1;
+    private static float _lastCoopJoinRequestAt;
+    private static string _lastCoopJoinRequestKey = "";
     private static string _pendingMenuStatus = string.Empty;
+    private static bool _reopenJoinOnMenu;
+    private static bool _pendingReopenJoinDialog;
     private static string _localPassword = "";
 
-    internal static void SetPendingMenuStatus(string message) => _pendingMenuStatus = message ?? string.Empty;
+    internal static void SetPendingMenuStatus(string message, bool reopenJoinDialog = false)
+    {
+        _pendingMenuStatus = message ?? string.Empty;
+        _reopenJoinOnMenu = reopenJoinDialog;
+    }
     private static LanServerBeacon? _hostRoom;
     private static string? _pendingListing;
     internal static bool LanVisible { get; private set; }
@@ -119,9 +127,14 @@ public static class RimSphereRuntime
             ConnectionAddress = ServerAccounts.Address(host, port);
             _publicConnection = viaSteam;
             var account = RimSphereMod.Settings.AccountFor(ConnectionAddress);
-            RimSphereMod.Settings.PlayerName = (playerName ?? string.Empty).Trim();
+            RimSphereMod.Settings.SyncSteamDefaults(writeIfChanged: false);
+            RimSphereMod.Settings.ApplyUserEditedName(playerName);
             RimSphereMod.Settings.LastServerAddress = ConnectionAddress;
             RimSphereMod.Settings.Write();
+
+            bool allowSteam = !SteamIdentity.IsCoopLabProfile();
+            string effectivePlayerId = PlayerIdentityRules.ResolveEffectivePlayerId(account.PlayerId, SteamIdentity.SteamId64, allowSteam);
+            string effectiveAuthToken = string.IsNullOrWhiteSpace(account.PlayerId) ? string.Empty : account.AuthToken;
 
             _manualDisconnect = false;
             _lastPassword = password ?? string.Empty;
@@ -142,8 +155,8 @@ public static class RimSphereRuntime
                 SupportsWalkRoutes = mode == PlayMode.PureCoop && RimSphereMod.Settings.EnableRoutePlayback,
                 ProtocolVersion = ProtocolConstants.ProtocolVersion,
                 GameVersion = VersionControl.CurrentVersionStringWithRev,
-                PlayerId = account.PlayerId,
-                AuthToken = account.AuthToken,
+                PlayerId = effectivePlayerId,
+                AuthToken = effectiveAuthToken,
                 DisplayName = RimSphereMod.Settings.PlayerName,
                 Password = password ?? string.Empty,
                 RequestedMode = mode,
@@ -172,12 +185,19 @@ public static class RimSphereRuntime
             _pendingLocalAutoConnectAt > 0f || LocalServerRunning;
         if (!active) return;
         RimSphereLog.Info("CLIENT", "已返回主菜单，结束上一局联机。");
+        bool reopen = _reopenJoinOnMenu;
+        _reopenJoinOnMenu = false;
         DisconnectCore("已返回主菜单", sceneUnloaded: true);
         if (LocalServerRunning) StopLocalDedicatedServer();
         if (!string.IsNullOrEmpty(_pendingMenuStatus))
         {
             LastStatusMessage = _pendingMenuStatus;
             _pendingMenuStatus = string.Empty;
+        }
+        if (reopen)
+        {
+            ActiveMode = PlayMode.PureCoop;
+            _pendingReopenJoinDialog = true;
         }
     }
 
@@ -206,6 +226,8 @@ public static class RimSphereRuntime
         ServerDescription = _registeredName = "";
         _registeredTileId = -1;
         _registeredLayerId = -1;
+        _lastCoopJoinRequestAt = 0f;
+        _lastCoopJoinRequestKey = "";
         IsConnecting = false;
         Welcomed = false;
         _nextHeartbeatRealtime = 0f;
@@ -282,6 +304,16 @@ public static class RimSphereRuntime
         {
             _nextAutoReconnectRealtime = 0f;
             StartConnection(ConnectionAddress, RimSphereMod.Settings.PlayerName, _lastPassword, ActiveMode, retry: true, _publicConnection);
+        }
+
+        if (_pendingReopenJoinDialog && Current.ProgramState == ProgramState.Entry &&
+            !LongEventHandler.AnyEventNowOrWaiting && Find.WindowStack != null)
+        {
+            _pendingReopenJoinDialog = false;
+            if (!Find.WindowStack.IsOpen<UI.Dialog_JoinRimSphere>())
+                Find.WindowStack.Add(new UI.Dialog_JoinRimSphere());
+            if (!string.IsNullOrEmpty(LastStatusMessage))
+                Messages.Message(LastStatusMessage, MessageTypeDefOf.NeutralEvent, false);
         }
 
         if (IsConnected && Current.ProgramState == ProgramState.Playing && Current.Game != null)
@@ -430,8 +462,13 @@ public static class RimSphereRuntime
 
             case ServerNoticePacket notice:
                 AddSystemChat($"[{notice.Code}] {notice.Message}");
-                if (string.Equals(notice.Code, "HOST_LEFT_COLONY", StringComparison.OrdinalIgnoreCase))
-                    Replica.ReplicaClientManager.OnHostColonyClosed(notice.Message);
+                if (string.Equals(notice.Code, "HOST_LEFT_COLONY", StringComparison.OrdinalIgnoreCase) ||
+                    string.Equals(notice.Code, "HOST_MAP_CHANGED", StringComparison.OrdinalIgnoreCase) ||
+                    string.Equals(notice.Code, "COOP_KICKED", StringComparison.OrdinalIgnoreCase))
+                {
+                    bool mapChanged = string.Equals(notice.Code, "HOST_MAP_CHANGED", StringComparison.OrdinalIgnoreCase);
+                    Replica.ReplicaClientManager.OnHostColonyClosed(notice.Message, reopenJoinMenu: mapChanged);
+                }
                 else
                     Messages.Message(notice.Message, notice.IsWarning ? MessageTypeDefOf.RejectInput : MessageTypeDefOf.NeutralEvent, false);
                 break;
@@ -559,13 +596,22 @@ public static class RimSphereRuntime
 
     private static void HandleIncomingCoopRequest(CoopJoinRequestPacket req)
     {
-        AddSystemChat($"[共管申请] {req.RequesterName} 申请加入你的殖民地共同操作与规划。");
-        UI.CoopAccess.Request(req);
+        if (UI.CoopAccess.Request(req))
+            AddSystemChat($"[共管申请] {req.RequesterName} 申请加入你的殖民地共同操作与规划。");
     }
 
     public static void RequestCoopJoin(string targetSettlementKey)
     {
         if (!IsConnected || string.IsNullOrWhiteSpace(targetSettlementKey)) return;
+        float now = UnityEngine.Time.realtimeSinceStartup;
+        if (now - _lastCoopJoinRequestAt < 2f &&
+            string.Equals(_lastCoopJoinRequestKey, targetSettlementKey, StringComparison.OrdinalIgnoreCase))
+        {
+            Messages.Message("已发送共管申请，请稍候...", MessageTypeDefOf.NeutralEvent, false);
+            return;
+        }
+        _lastCoopJoinRequestAt = now;
+        _lastCoopJoinRequestKey = targetSettlementKey;
         Transport.Send(new CoopJoinRequestPacket
         {
             SupportsCompactRoutes = true,
@@ -651,7 +697,9 @@ public static class RimSphereRuntime
         });
     }
 
-    public static void RegisterOrSyncLocalHomeSettlement()
+    public static void RegisterOrSyncLocalHomeSettlement() => RegisterOrSyncLocalHomeSettlement(false);
+
+    internal static void RegisterOrSyncLocalHomeSettlement(bool mapChanged)
     {
         if (Replica.ReplicaClientManager.ShouldIsolatePureCoopReplica) return;
         var world = Current.Game?.World;
@@ -672,7 +720,8 @@ public static class RimSphereRuntime
             SettlementName = _registeredName,
             TileId = _registeredTileId,
             LayerId = _registeredLayerId,
-            CoopOpen = comp?.CoopOpen ?? RimSphereMod.Settings.AllowCoopJoinDefault
+            CoopOpen = comp?.CoopOpen ?? RimSphereMod.Settings.AllowCoopJoinDefault,
+            MapChanged = mapChanged
         });
 
         SendColonyHeartbeatIfReady();

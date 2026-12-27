@@ -68,6 +68,7 @@ public sealed class RimSphereServerHost : IAsyncDisposable
     private readonly ConcurrentDictionary<string, ClientSession> _allConnections = new();
     private readonly ConcurrentDictionary<string, string> _settlementOwners = new(StringComparer.OrdinalIgnoreCase);
     private readonly ConcurrentDictionary<string, ActiveWarBattle> _activeBattles = new(StringComparer.OrdinalIgnoreCase);
+    private readonly Dictionary<string, long> _coopRejectCooldownUntil = new(StringComparer.OrdinalIgnoreCase);
     private readonly object _streamChanges = new();
     private readonly bool _sessionOnlySettlements;
     private readonly Action<string> _log;
@@ -779,6 +780,7 @@ public sealed class RimSphereServerHost : IAsyncDisposable
             }
 
             bool changed = session.Hosting?.Key != row.SettlementKey;
+            bool notifiedAny = false;
             if (changed)
             {
                 RetireColony(session);
@@ -787,12 +789,33 @@ public sealed class RimSphereServerHost : IAsyncDisposable
                 session.PendingCoopKey = string.Empty;
                 session.LeaveCoop();
             }
+            else if (reg.MapChanged)
+            {
+                foreach (string id in ReplicaRouter.GetViewers(row.SettlementKey))
+                {
+                    if (IsAttacker(row.SettlementKey, id)) continue;
+                    if (_sessionsByPlayerId.TryGetValue(id, out var viewer) && viewer.Connection.IsConnected)
+                    {
+                        viewer.Connection.TryEnqueue(new ServerNoticePacket
+                        {
+                            Code = "HOST_MAP_CHANGED",
+                            Message = $"房主已切换至新地图「{row.SettlementName}」，请重新申请加入共管。",
+                            IsWarning = false
+                        });
+                    }
+                    StopViewing(row.SettlementKey, id);
+                    notifiedAny = true;
+                }
+            }
             _settlementOwners[row.SettlementKey] = session.PlayerId;
             session.Hosting = new(row.SettlementKey, row.CoopOpen, session.Hosting?.UnderRaid == true);
             session.ActiveSettlementKey = row.SettlementKey;
-            if (changed)
+            if (changed || notifiedAny)
             {
                 BroadcastPlayerList();
+            }
+            if (changed)
+            {
                 // A defender can sign in before the save is ready to stream.
                 foreach (var battle in _activeBattles.Values)
                     if (battle.Phase == WarBattlePhase.Active && battle.SettlementKey == row.SettlementKey &&
@@ -1041,6 +1064,21 @@ public sealed class RimSphereServerHost : IAsyncDisposable
         }
     }
 
+    private static string CoopCooldownKey(string playerId, string settlementKey) => $"{playerId}\0{settlementKey}";
+
+    private void RecordCoopRejectCooldown(string playerId, string settlementKey)
+    {
+        int sec = Config.CoopJoinRejectCooldownSeconds;
+        if (sec <= 0 || string.IsNullOrEmpty(playerId) || string.IsNullOrEmpty(settlementKey)) return;
+        long now = Environment.TickCount64;
+        if (_coopRejectCooldownUntil.Count > 256)
+        {
+            foreach (var stale in _coopRejectCooldownUntil.Where(kv => kv.Value <= now).Select(kv => kv.Key).ToArray())
+                _coopRejectCooldownUntil.Remove(stale);
+        }
+        _coopRejectCooldownUntil[CoopCooldownKey(playerId, settlementKey)] = now + sec * 1000L;
+    }
+
     private void HandleCoopJoinRequest(ClientSession requester, CoopJoinRequestPacket req)
     {
         lock (_streamChanges)
@@ -1058,7 +1096,49 @@ public sealed class RimSphereServerHost : IAsyncDisposable
                 });
                 return;
             }
-            requester.PendingCoopKey = req.TargetSettlementKey;
+            string targetKey = owner.Hosting.Key;
+            if (requester.IsManaging(targetKey))
+            {
+                requester.Connection.TryEnqueue(new CoopJoinDecisionPacket
+                {
+                    TargetSettlementKey = targetKey,
+                    RequesterPlayerId = requester.PlayerId,
+                    Approved = false,
+                    Reason = "你当前已在该殖民地共管中。"
+                });
+                return;
+            }
+            if (StringComparer.OrdinalIgnoreCase.Equals(requester.PendingCoopKey, targetKey))
+            {
+                requester.Connection.TryEnqueue(new CoopJoinDecisionPacket
+                {
+                    TargetSettlementKey = targetKey,
+                    RequesterPlayerId = requester.PlayerId,
+                    Approved = false,
+                    Reason = "你的共管申请正在等待房主确认，请勿重复发送。"
+                });
+                return;
+            }
+            if (Config.CoopJoinRejectCooldownSeconds > 0 &&
+                _coopRejectCooldownUntil.TryGetValue(CoopCooldownKey(requester.PlayerId, targetKey), out long untilMs))
+            {
+                long remainMs = untilMs - Environment.TickCount64;
+                if (remainMs > 0)
+                {
+                    int remainSec = Math.Max(1, (int)Math.Ceiling(remainMs / 1000.0));
+                    requester.Connection.TryEnqueue(new CoopJoinDecisionPacket
+                    {
+                        TargetSettlementKey = targetKey,
+                        RequesterPlayerId = requester.PlayerId,
+                        Approved = false,
+                        Reason = $"共管申请冷却中，请 {remainSec} 秒后再试。"
+                    });
+                    return;
+                }
+                _coopRejectCooldownUntil.Remove(CoopCooldownKey(requester.PlayerId, targetKey));
+            }
+            requester.PendingCoopKey = targetKey;
+            req.TargetSettlementKey = targetKey;
             requester.SupportsCompactRoutes = requester.SupportsWalkRoutes && req.SupportsCompactRoutes;
             // This is a connection capability, not an instruction for the owner.
             req.SupportsCompactRoutes = false;
@@ -1077,6 +1157,7 @@ public sealed class RimSphereServerHost : IAsyncDisposable
                 !requester.Connection.IsConnected ||
                 !StringComparer.OrdinalIgnoreCase.Equals(requester.PendingCoopKey, dec.TargetSettlementKey)) return;
             requester.PendingCoopKey = string.Empty;
+            bool hostRejected = !dec.Approved;
             if (dec.Approved && current.Hosting?.Open != true)
             {
                 dec.Approved = false;
@@ -1090,6 +1171,10 @@ public sealed class RimSphereServerHost : IAsyncDisposable
             }
             dec.TargetSettlementKey = host.Hosting!.Key;
             dec.RequesterPlayerId = requester.PlayerId;
+            if (dec.Approved)
+                _coopRejectCooldownUntil.Remove(CoopCooldownKey(requester.PlayerId, dec.TargetSettlementKey));
+            else if (hostRejected)
+                RecordCoopRejectCooldown(requester.PlayerId, dec.TargetSettlementKey);
             // Legacy approvals omit a grant. Developer access always requires
             // a second, targeted grant after membership is established.
             dec.GrantedPermissions = !dec.Approved ? ColonyPermissionFlags.None :
@@ -1117,6 +1202,7 @@ public sealed class RimSphereServerHost : IAsyncDisposable
 
     private void HandlePermissionUpdate(ClientSession host, PermissionUpdatePacket upd)
     {
+        bool revoked = false;
         lock (_streamChanges)
         {
             if (!TryGetLiveHost(upd.SettlementKey, out var current) || current != host ||
@@ -1124,16 +1210,33 @@ public sealed class RimSphereServerHost : IAsyncDisposable
                 !_sessionsByPlayerId.TryGetValue(upd.TargetPlayerId, out var target) || target == host ||
                 !IsCurrentMember(target, upd.SettlementKey)) return;
 
-            target.CoopPermissions = NormalizeGrant(upd.Permissions, !Config.BlockDevMode);
-            var effective = MemberGrant(target);
-            target.Connection.TryEnqueue(effective);
-            host.Connection.TryEnqueue(effective);
+            if (upd.RevokeMembership)
+            {
+                string settlementKey = current.Hosting!.Key;
+                StopViewing(settlementKey, target.PlayerId);
+                RecordCoopRejectCooldown(target.PlayerId, settlementKey);
+                target.Connection.TryEnqueue(new ServerNoticePacket
+                {
+                    Code = "COOP_KICKED",
+                    Message = "房主已将你移出当前共管殖民地。",
+                    IsWarning = true
+                });
+                revoked = true;
+            }
+            else
+            {
+                target.CoopPermissions = NormalizeGrant(upd.Permissions, !Config.BlockDevMode);
+                var effective = MemberGrant(target);
+                target.Connection.TryEnqueue(effective);
+                host.Connection.TryEnqueue(effective);
+            }
         }
+        if (revoked) BroadcastPlayerList();
     }
 
     private static ColonyPermissionFlags NormalizeGrant(ColonyPermissionFlags requested, bool allowDeveloper)
     {
-        var allowed = ColonyPermissionFlags.DefaultCoopMember;
+        var allowed = ColonyPermissionFlags.DefaultCoopMember | ColonyPermissionFlags.RequestGravshipLaunch;
         if (allowDeveloper) allowed |= ColonyPermissionFlags.DeveloperTools;
         return (requested & allowed) | ColonyPermissionFlags.View;
     }
