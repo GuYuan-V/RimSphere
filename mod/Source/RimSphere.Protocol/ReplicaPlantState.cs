@@ -33,4 +33,21 @@ public static class ReplicaPlantState
     public static int VisualStage(float growth, bool harvestable) =>
         (int)(Math.Clamp(growth, 0f, 1f) * 40) |
         (growth < 0.0001f ? 64 : 0) | (growth > 0.999f ? 128 : 0) | (harvestable ? 256 : 0);
+
+    public static float QuantizeWildGrowth(float growth, float minHarvestGrowth = 0f, bool harvestableNow = false)
+    {
+        if (!float.IsFinite(growth)) return growth;
+        if (growth >= 0.999f) return 1f;
+        if (growth <= 0.0001f) return 0f;
+        float q = MathF.Floor(growth * 64f) / 64f;
+        if (q < 0.0001f) q = 1f / 64f;
+        if (minHarvestGrowth > 0f)
+        {
+            if (harvestableNow && q < minHarvestGrowth)
+                q = MathF.Min(1f, MathF.Ceiling(minHarvestGrowth * 64f) / 64f);
+            else if (!harvestableNow && q >= minHarvestGrowth)
+                q = MathF.Max(0f, MathF.Floor(minHarvestGrowth * 64f - 0.0001f) / 64f);
+        }
+        return Math.Clamp(q, 0f, 1f);
+    }
 }

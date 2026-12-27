@@ -17,14 +17,60 @@ namespace RimSphere.Client.UI;
 [HarmonyPatch(typeof(MapInterface), nameof(MapInterface.MapInterfaceOnGUI_BeforeMainTabs))]
 public static class Patch_ReplicaHudBanner
 {
+    private static int _lastProgressFrame = -1;
+
     public static void Postfix()
     {
         if (Find.ScreenshotModeHandler?.FiltersCurrentEvent == true) return;
         if (ReplicaClientManager.IsReplicaMap(Find.CurrentMap))
             DrawReplicaBanner();
 
+        DrawSnapshotProgressBar();
         DrawOnlinePlayersHud();
         ChatAlerts.Draw();
+    }
+
+    internal static void DrawSnapshotProgressBar()
+    {
+        if (Find.ScreenshotModeHandler?.FiltersCurrentEvent == true || _lastProgressFrame == Time.frameCount) return;
+        if (!ReplicaClientManager.TryGetSnapshotProgress(out var prog)) return;
+        _lastProgressFrame = Time.frameCount;
+
+        bool worldMode = (Find.World?.renderer?.wantedMode ?? RimWorld.Planet.WorldRenderMode.None) != RimWorld.Planet.WorldRenderMode.None;
+        bool hasMapBanner = !worldMode && ReplicaClientManager.IsReplicaMap(Find.CurrentMap) && RimSphereMod.Settings.ShowReplicaBanner;
+        float w = 440f;
+        float h = 38f;
+        float x = (Verse.UI.screenWidth - w) * 0.5f;
+        float y = hasMapBanner ? 48f : 12f;
+        Rect box = new Rect(x, y, w, h);
+
+        Widgets.DrawBoxSolidWithOutline(box, new Color(0.06f, 0.12f, 0.20f, 0.92f), new Color(0.42f, 0.78f, 1f, 0.95f), 1);
+
+        int pct = prog.TotalChunks > 0 ? Math.Clamp((int)MathF.Round(prog.ReceivedChunks * 100f / prog.TotalChunks), 0, 100) : 0;
+        string title = prog.IsMapSwitch ? "房主已切换地图，正在同步快照" : "正在同步基地快照";
+        string label = $"{title} {prog.ReceivedChunks}/{prog.TotalChunks} ({pct}%) · {prog.ElapsedSeconds:0.0}s";
+
+        GameFont prevFont = Text.Font;
+        TextAnchor prevAnchor = Text.Anchor;
+        Color prevColor = GUI.color;
+        try
+        {
+            Text.Font = GameFont.Small;
+            Text.Anchor = TextAnchor.MiddleCenter;
+            GUI.color = Color.white;
+            Widgets.Label(new Rect(box.x + 10f, box.y + 2f, box.width - 20f, box.height - 10f), label);
+        }
+        finally
+        {
+            Text.Font = prevFont;
+            Text.Anchor = prevAnchor;
+            GUI.color = prevColor;
+        }
+
+        Rect barBg = new Rect(box.x + 10f, box.yMax - 9f, box.width - 20f, 5f);
+        Widgets.DrawBoxSolid(barBg, new Color(0.14f, 0.22f, 0.30f, 0.95f));
+        float fillFrac = prog.TotalChunks > 0 ? Mathf.Clamp01((float)prog.ReceivedChunks / prog.TotalChunks) : 0f;
+        Widgets.DrawBoxSolid(new Rect(barBg.x, barBg.y, barBg.width * fillFrac, barBg.height), new Color(0.35f, 0.80f, 1f, 1f));
     }
 
     private static void DrawReplicaBanner()
@@ -264,4 +310,10 @@ public static class Patch_ReplicaHudBanner
         pingMs < 80 ? new Color(0.55f, 0.96f, 0.62f)
         : pingMs < 180 ? new Color(1f, 0.84f, 0.42f)
         : new Color(1f, 0.48f, 0.45f);
+}
+
+[HarmonyPatch(typeof(WorldInterface), nameof(WorldInterface.WorldInterfaceOnGUI))]
+public static class Patch_ReplicaWorldSnapshotProgress
+{
+    public static void Postfix() => Patch_ReplicaHudBanner.DrawSnapshotProgressBar();
 }

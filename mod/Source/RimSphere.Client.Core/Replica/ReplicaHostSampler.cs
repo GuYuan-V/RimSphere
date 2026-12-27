@@ -111,6 +111,7 @@ public static class ReplicaHostSampler
 
     private const float ActiveSampleIntervalSec = 0.05f;
     private const float IdleSampleIntervalSec = 0.125f;
+    private const float MapSwitchDebounceSec = 0.35f;
     private static float _nextSampleRealtime;
 
     /// <summary>Fast-path flag checked as line 1 of Harmony hooks; false = zero idle overhead.</summary>
@@ -290,7 +291,7 @@ public static class ReplicaHostSampler
             s.Shots.Track(thing, Find.TickManager.TicksGame);
             return;
         }
-        if (ShouldSkipThing(thing)) return;
+        if (ShouldSkipThing(thing) || IsFilteredDecorativeGroundcover(thing, thing.Map)) return;
 
         if (thing is Pawn pawn)
         {
@@ -329,7 +330,7 @@ public static class ReplicaHostSampler
     public static void NotifyThingDespawned(Thing thing, Map map)
     {
         if (!IsSamplingAny || thing == null || map == null || !SessionsByMap.TryGetValue(map, out var s)) return;
-        if (ShouldSkipThing(thing)) return;
+        if (ShouldSkipThing(thing) || IsFilteredDecorativeGroundcover(thing, map)) return;
 
         if (thing is Plant) s.WildPlants.Forget(thing.thingIDNumber);
         s.LastSentPawns.Remove(thing.thingIDNumber);
@@ -462,7 +463,7 @@ public static class ReplicaHostSampler
                     if (!ReferenceEquals(session.PendingSwitchMap, targetMap))
                     {
                         session.PendingSwitchMap = targetMap;
-                        session.PendingSwitchAt = now + 0.75f;
+                        session.PendingSwitchAt = now + MapSwitchDebounceSec;
                         continue;
                     }
                     if (now < session.PendingSwitchAt)
@@ -613,6 +614,8 @@ public static class ReplicaHostSampler
                     }
 
                     var sig = new PawnSignature(qx, qz, rot, hp, moodBucket, flags, pathSig, route);
+                    if (known && hp != prev.Hp && session.ViewerCount > session.HostileFoggedViewers.Count)
+                        session.NextEnvSyncRealtime = Math.Min(session.NextEnvSyncRealtime, now + 0.25f);
                     bool changed = !known || prev != sig;
                     bool promoted = moving && interval < last.Interval;
                     if (!changed && !refresh && !promoted && !pathChanged && !(moving && speedChanged))
@@ -904,9 +907,15 @@ public static class ReplicaHostSampler
         }
 
         // Things (buildings, blueprints, frames, items, plants).
+        int skippedGroundcover = 0;
         foreach (Thing t in map.listerThings.AllThings)
         {
             if (t == null || !t.Spawned || t is Pawn || ShouldSkipThing(t)) continue;
+            if (IsFilteredDecorativeGroundcover(t, map))
+            {
+                skippedGroundcover++;
+                continue;
+            }
 
             int snapStack = t is Fire snapFire ? EncodeFireSize(snapFire) : session.WildPlants.SpawnValue(t);
             if (t is Fire) session.LastFireSizes[t.thingIDNumber] = snapStack;
@@ -1001,6 +1010,7 @@ public static class ReplicaHostSampler
                 (x, z) => IsCellOpaqueForLos(map, x, z));
         }
 
+            ReplicaSnapshotPolicy.SortThingsForCompression(outboundSnap.Things);
             byte[] encoded = outboundSnap.Encode();
             uint snapId = ++_snapshotCounter;
             var chunks = MapSnapshotData.SplitIntoChunks(session.SettlementKey, targetViewerId, snapId, encoded);
@@ -1021,7 +1031,7 @@ public static class ReplicaHostSampler
             }
 
             string targetDesc = string.IsNullOrEmpty(targetViewerId) ? "all-friendly" : targetViewerId;
-            RimSphereLog.Info("REPLICA", $"已发送基地快照 #{snapId}（{encoded.Length:N0} B 原始，迷雾={isHostileFogged}，{chunks.Count} 片，{outboundSnap.Things.Count} 物体，{outboundSnap.Pawns.Count} 小人）-> {targetDesc}");
+            RimSphereLog.Info("REPLICA", $"已发送基地快照 #{snapId}（{encoded.Length:N0} B 原始，迷雾={isHostileFogged}，{chunks.Count} 片，{outboundSnap.Things.Count} 物体，跳过装饰野草={skippedGroundcover}，{outboundSnap.Pawns.Count} 小人）-> {targetDesc}");
         }
         catch (Exception ex)
         {
@@ -1221,6 +1231,30 @@ public static class ReplicaHostSampler
         var context = map.pathing.For(pawn);
         return !PathUtility.BlocksDiagonalMovement(from.x, to.z, context, false) &&
                !PathUtility.BlocksDiagonalMovement(to.x, from.z, context, false);
+    }
+
+    internal static bool IsFilteredDecorativeGroundcover(Thing t, Map? map)
+    {
+        if (RimSphereMod.Settings.SyncDecorativeWildPlants) return false;
+        if (t is not Plant p || p.def?.plant is not { } props) return false;
+        bool blocksWindOrLight = p.def.blockWind || p.def.blockLight || p.def.altitudeLayer >= AltitudeLayer.Building;
+        bool hasSpecialComp = p.def.HasComp(typeof(CompGlower)) || p.def.HasComp(typeof(CompSpawnSubplant));
+        bool hasDesignation = map?.designationManager?.DesignationOn(p) != null;
+        bool isBurning = p.HasAttachment(ThingDefOf.Fire);
+        return ReplicaSnapshotPolicy.IsDecorativeWildGroundcover(
+            isPlant: true,
+            isSown: p.sown,
+            isTree: props.IsTree,
+            harvestable: props.Harvestable,
+            hasHarvestThing: props.harvestedThingDef != null,
+            warnIfMarkedForCut: props.warnIfMarkedForCut,
+            standable: p.def.passability == Traversability.Standable,
+            pathCost: p.def.pathCost,
+            fillPercent: p.def.fillPercent,
+            blocksWindOrLight: blocksWindOrLight,
+            hasSpecialComp: hasSpecialComp,
+            hasDesignation: hasDesignation,
+            isBurning: isBurning);
     }
 
     private static bool ShouldSkipThing(Thing t)

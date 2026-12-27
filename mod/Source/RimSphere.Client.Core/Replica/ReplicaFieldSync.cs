@@ -52,8 +52,13 @@ internal static class ReplicaFieldSync
             {
                 float growth = p.Growth;
                 if (!p.sown && float.IsFinite(growth))
+                {
                     _sent.TryAdd(p.thingIDNumber, (ReplicaPlantState.VisualStage(growth, p.HarvestableNow),
                         p.def.useHitPoints ? p.HitPoints : -1));
+                    float packedGrowth = ReplicaPlantState.QuantizeWildGrowth(
+                        growth, p.def.plant?.harvestMinGrowth ?? 0f, p.HarvestableNow);
+                    return ReplicaPlantState.Pack(packedGrowth, false);
+                }
                 return ReplicaPlantState.Pack(growth, p.sown);
             }
             catch (Exception ex)
@@ -82,6 +87,7 @@ internal static class ReplicaFieldSync
                     _sent.Remove(id);
                     continue;
                 }
+                if (ReplicaHostSampler.IsFilteredDecorativeGroundcover(p, map)) continue;
                 try
                 {
                     float growth = p.Growth;

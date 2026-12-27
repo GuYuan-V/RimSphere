@@ -444,7 +444,7 @@ public sealed class MapSnapshotData
         string targetViewerId,
         uint snapshotId,
         byte[] encodedSnapshot,
-        int chunkSize = 180 * 1024)
+        int chunkSize = 128 * 1024)
     {
         int total = Math.Max(1, (encodedSnapshot.Length + chunkSize - 1) / chunkSize);
         var chunks = new List<ReplicaSnapshotChunkPacket>(total);

@@ -55,6 +55,55 @@ public static partial class ReplicaClientManager
         public List<RemoteLetterDto>? PendingMail;
         public byte[]?[] Chunks = Array.Empty<byte[]?>();
         public int ReceivedCount;
+        public int ReceivedBytes;
+        public float StartedAtRealtime;
+        public bool IsMapSwitch;
+    }
+
+    public readonly record struct SnapshotSyncProgress(
+        string SettlementKey,
+        int ReceivedChunks,
+        int TotalChunks,
+        int ReceivedBytes,
+        bool IsMapSwitch,
+        float ElapsedSeconds);
+
+    public static bool TryGetSnapshotProgress(out SnapshotSyncProgress progress)
+    {
+        SnapshotAssembly? selected = null;
+        string selectedKey = string.Empty;
+        if (!string.IsNullOrEmpty(ActiveSettlementKey) &&
+            PendingAssemblies.TryGetValue(ActiveSettlementKey, out var activeAsm) &&
+            activeAsm.ReceivedCount > 0 && activeAsm.ReceivedCount < activeAsm.TotalChunks)
+        {
+            selected = activeAsm;
+            selectedKey = ActiveSettlementKey;
+        }
+        else
+        {
+            foreach (var kv in PendingAssemblies)
+            {
+                if (kv.Value.ReceivedCount > 0 && kv.Value.ReceivedCount < kv.Value.TotalChunks)
+                {
+                    selected = kv.Value;
+                    selectedKey = kv.Key;
+                    break;
+                }
+            }
+        }
+        if (selected == null)
+        {
+            progress = default;
+            return false;
+        }
+        progress = new SnapshotSyncProgress(
+            selectedKey,
+            selected.ReceivedCount,
+            selected.TotalChunks,
+            selected.ReceivedBytes,
+            selected.IsMapSwitch,
+            Math.Max(0f, Time.realtimeSinceStartup - selected.StartedAtRealtime));
+        return true;
     }
 
     public sealed class PuppetVisualState
@@ -472,7 +521,9 @@ public static partial class ReplicaClientManager
                 SnapshotId = chunk.SnapshotId,
                 PendingMail = mail,
                 TotalChunks = Math.Max((ushort)1, chunk.TotalChunks),
-                Chunks = new byte[Math.Max((ushort)1, chunk.TotalChunks)][]
+                Chunks = new byte[Math.Max((ushort)1, chunk.TotalChunks)][],
+                StartedAtRealtime = Time.realtimeSinceStartup,
+                IsMapSwitch = HasActiveReplica && string.Equals(ActiveSettlementKey, chunk.SettlementKey, StringComparison.OrdinalIgnoreCase)
             };
             PendingAssemblies[chunk.SettlementKey] = asm;
         }
@@ -482,7 +533,15 @@ public static partial class ReplicaClientManager
             if (chunk.ChunkIndex + 1 == asm.TotalChunks)
                 asm.SupportsViewport = chunk.SupportsViewport && !chunk.IsHostileFoggedViewer;
             asm.Chunks[chunk.ChunkIndex] = chunk.ChunkBytes;
+            asm.ReceivedBytes += chunk.ChunkBytes?.Length ?? 0;
             asm.ReceivedCount++;
+            if (asm.ReceivedCount == 1 && asm.TotalChunks > 1)
+            {
+                string msg = asm.IsMapSwitch
+                    ? $"房主已切换地图，正在同步快照 (1/{asm.TotalChunks})..."
+                    : $"正在接收基地快照 (1/{asm.TotalChunks})...";
+                Messages.Message(msg, MessageTypeDefOf.NeutralEvent, false);
+            }
         }
 
         if (asm.ReceivedCount < asm.TotalChunks) return;
@@ -1581,6 +1640,11 @@ public static partial class ReplicaClientManager
                     pawn = PawnGenerator.GeneratePawn(new PawnGenerationRequest(kind, ReplicaHostility.FactionFor(look.FactionTag),
                         PawnGenerationContext.NonPlayer, forceGenerateNewPawn: true, allowDead: false, allowDowned: !colonist,
                         canGeneratePawnRelations: false, fixedGender: colonist && look.Gender is 1 or 2 ? (Gender)look.Gender : null));
+                    if (pawn.health?.hediffSet != null)
+                    {
+                        pawn.health.hediffSet.hediffs.Clear();
+                        pawn.health.hediffSet.DirtyCache();
+                    }
                     if (attempt == 1) ApplyFallbackPawnAppearance(pawn, snap, look);
                     RestoreReplicaGear(pawn, snap, look, generated: true);
                 }
@@ -1760,6 +1824,11 @@ public static partial class ReplicaClientManager
                         if (!pcell.InBounds(map)) break;
                         var passenger = TravelPortraits.TakeLanding(ev, out bool locked);
                         Pawn newPawn = passenger ?? PawnGenerator.GeneratePawn(new PawnGenerationRequest(pk, pf, PawnGenerationContext.NonPlayer, forceGenerateNewPawn: true, allowDead: false, allowDowned: true));
+                        if (passenger == null && newPawn.health?.hediffSet != null)
+                        {
+                            newPawn.health.hediffSet.hediffs.Clear();
+                            newPawn.health.hediffSet.DirtyCache();
+                        }
                         if (!string.IsNullOrEmpty(ev.Label) && (passenger == null || newPawn.Name == null))
                             newPawn.Name = new NameSingle(ev.Label);
                         try { ReplicaPawnRegistration.Spawn(map, newPawn, pcell, new Rot4(ev.Rotation), ev.ThingId, passenger != null); }

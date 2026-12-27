@@ -215,6 +215,8 @@ internal static class ReplicaReadouts
         ApplyNeeds(state);
         try { ReplicaWorkScheduleSync.Bind(state); }
         catch (Exception ex) { Log.WarningOnce($"[RimSphere] 初始化工作和作息失败：{ex}", 507718); }
+        try { ReplicaPawnSync.Bind(state); }
+        catch (Exception ex) { Log.WarningOnce($"[RimSphere] 初始化角色健康失败：{ex}", 507783); }
     }
 
     public static void ApplyOrders(ReplicaClientManager.PuppetVisualState state)

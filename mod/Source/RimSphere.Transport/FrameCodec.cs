@@ -70,7 +70,10 @@ public static class FrameCodec
 
         if (rawPayload.Length >= ProtocolConstants.BrotliThresholdBytes)
         {
-            byte[] compressed = CompressBrotli(rawPayload);
+            CompressionLevel level = type == PacketType.ReplicaSnapshotChunk
+                ? CompressionLevel.Optimal
+                : CompressionLevel.Fastest;
+            byte[] compressed = CompressBrotli(rawPayload, level);
             if (compressed.Length + 8 < rawPayload.Length)
             {
                 compression = CompressionKind.Brotli;
@@ -168,10 +171,10 @@ public static class FrameCodec
         return ms.ToArray();
     }
 
-    private static byte[] CompressBrotli(byte[] raw)
+    private static byte[] CompressBrotli(byte[] raw, CompressionLevel level = CompressionLevel.Fastest)
     {
         using var ms = new MemoryStream(raw.Length / 2);
-        using (var bs = new BrotliStream(ms, CompressionLevel.Fastest, leaveOpen: true))
+        using (var bs = new BrotliStream(ms, level, leaveOpen: true))
         {
             bs.Write(raw, 0, raw.Length);
         }
