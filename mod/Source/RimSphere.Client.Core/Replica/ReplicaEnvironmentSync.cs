@@ -61,6 +61,7 @@ internal static class ReplicaEnvironmentSync
         ReplicaModMapCompSync.ResetHostMap(map);
         ReplicaModFleckSync.ResetHostMap(map);
         ReplicaModVisualThingSync.ResetHostMap(map);
+        ReplicaQuestSync.ResetHostMap(map);
     }
 
     private const int FastGasDeltaCap = 512;

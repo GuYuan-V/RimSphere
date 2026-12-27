@@ -845,5 +845,120 @@ internal static partial class Trial
                 visReset.Invoke(null, [home]);
             }
         }
+
+        // 8. Round 41: Quest sync + idle 0-byte dedup + host-authoritative dismiss/accept
+        var qSync = typeof(Viewer).Assembly.GetType("RimSphere.Client.Replica.ReplicaQuestSync", true)!;
+        var qCap = AccessTools.Method(qSync, "Capture")!;
+        var qApply = AccessTools.Method(qSync, "Apply")!;
+        var qExec = AccessTools.Method(qSync, "Execute")!;
+        var qReset = AccessTools.Method(qSync, "ResetHostMap")!;
+        var qClear = AccessTools.Method(qSync, "Clear")!;
+        var qFind = AccessTools.Method(qSync, "FindSynced")!;
+        var hostComp = Current.Game?.GetComponent<RimSphere.Client.RimSphereGameComponent>();
+        string origHostKey = hostComp?.SettlementKey ?? string.Empty;
+        string hostKey = string.IsNullOrEmpty(origHostKey) ? "probe-home" : origHostKey;
+        Quest? probeQuest = null;
+        var prevShellProp = AccessTools.Field(typeof(Viewer), "_shellGame")!;
+        var prevShell = prevShellProp.GetValue(null);
+        try
+        {
+            if (hostComp != null && string.IsNullOrEmpty(origHostKey))
+                hostComp.SettlementKey = hostKey;
+            qReset.Invoke(null, [home]);
+            qClear.Invoke(null, null);
+
+            probeQuest = Quest.MakeRaw();
+            probeQuest.name = "Probe Relic Quest";
+            probeQuest.description = "Verify quest sync and remote accept.";
+            probeQuest.challengeRating = 2;
+            probeQuest.appearanceTick = Find.TickManager.TicksGame;
+            probeQuest.acceptanceExpireTick = Find.TickManager.TicksGame + 60000;
+            var choicePart = new QuestPart_Choice { quest = probeQuest };
+            var rewardChoice = new QuestPart_Choice.Choice();
+            var silverReward = new Reward_Items();
+            var silver = ThingMaker.MakeThing(ThingDefOf.Silver);
+            silver.stackCount = 50;
+            silverReward.items.Add(silver);
+            rewardChoice.rewards.Add(silverReward);
+            choicePart.choices.Add(rewardChoice);
+            probeQuest.AddPart(choicePart);
+            Find.QuestManager.Add(probeQuest);
+
+            ReplicaQuests? WireQuests(ReplicaQuests? src)
+            {
+                if (src == null) return null;
+                using var qw = new BinaryPackWriter();
+                ReplicaColonyStatus.Write(qw, new ReplicaColonyStatus { Quests = src });
+                var qr = new BinaryPackReader(qw.WrittenSpan);
+                return ReplicaColonyStatus.Read(ref qr)?.Quests;
+            }
+
+            // Capture on host (not in pure-coop shell) -> wire -> apply on replica (in pure-coop shell)
+            prevShellProp.SetValue(null, null);
+            var q1 = WireQuests((ReplicaQuests?)qCap.Invoke(null, [home, true]));
+            var qIdle = (ReplicaQuests?)qCap.Invoke(null, [home, false]);
+            bool idleOk = qIdle == null;
+
+            prevShellProp.SetValue(null, Current.Game);
+            if (q1 != null) qApply.Invoke(null, [replica, q1]);
+            var synced1 = (ReplicaQuestEntry?)qFind.Invoke(null, [probeQuest.id]);
+            bool snapOk = synced1 != null &&
+                synced1.Name == "Probe Relic Quest" &&
+                synced1.State == (byte)QuestState.NotYetAccepted &&
+                synced1.Choices.Count == 1 &&
+                synced1.Choices[0].RewardLines.Count > 0;
+
+            // Execute dismiss on host -> sync update to replica
+            prevShellProp.SetValue(null, null);
+            var dismissCmd = new RemoteCommandPacket
+            {
+                RequestId = "pq-dismiss",
+                SettlementKey = hostKey,
+                Kind = RemoteCommandKind.EditQuest,
+                Label = "dismiss",
+                IntValue = -1
+            };
+            dismissCmd.ClickedThingIds.Add(probeQuest.id);
+            string? dismissErr = (string?)qExec.Invoke(null, [home, dismissCmd]);
+            var q2 = WireQuests((ReplicaQuests?)qCap.Invoke(null, [home, false]));
+            prevShellProp.SetValue(null, Current.Game);
+            if (q2 != null) qApply.Invoke(null, [replica, q2]);
+            var synced2 = (ReplicaQuestEntry?)qFind.Invoke(null, [probeQuest.id]);
+            bool dismissOk = dismissErr == null && probeQuest.dismissed && synced2 != null &&
+                (synced2.Flags & ReplicaQuestFlags.Dismissed) != 0;
+
+            // Execute accept (choice 0) on host -> sync Ongoing state to replica
+            prevShellProp.SetValue(null, null);
+            var acceptCmd = new RemoteCommandPacket
+            {
+                RequestId = "pq-accept",
+                SettlementKey = hostKey,
+                Kind = RemoteCommandKind.EditQuest,
+                Label = "accept",
+                IntValue = 0
+            };
+            acceptCmd.ClickedThingIds.Add(probeQuest.id);
+            string? acceptErr = (string?)qExec.Invoke(null, [home, acceptCmd]);
+            var q3 = WireQuests((ReplicaQuests?)qCap.Invoke(null, [home, false]));
+            prevShellProp.SetValue(null, Current.Game);
+            if (q3 != null) qApply.Invoke(null, [replica, q3]);
+            var synced3 = (ReplicaQuestEntry?)qFind.Invoke(null, [probeQuest.id]);
+            bool acceptOk = acceptErr == null && probeQuest.State == QuestState.Ongoing && synced3 != null &&
+                synced3.State == (byte)QuestState.Ongoing;
+
+            bool qAllOk = snapOk && idleOk && dismissOk && acceptOk;
+            if (!qAllOk)
+                Log($"MIRROR_QUEST_DIAG snapOk={snapOk} idleOk={idleOk} dismissOk={dismissOk} dismissErr='{dismissErr}' acceptOk={acceptOk} acceptErr='{acceptErr}' state={probeQuest.State}");
+            SingleAssert("MIRROR_QUEST_SYNC", qAllOk);
+        }
+        finally
+        {
+            if (hostComp != null) hostComp.SettlementKey = origHostKey;
+            prevShellProp.SetValue(null, prevShell);
+            if (probeQuest != null && Find.QuestManager.Contains(probeQuest))
+                Find.QuestManager.Remove(probeQuest);
+            qClear.Invoke(null, null);
+            qReset.Invoke(null, [home]);
+        }
     }
 }

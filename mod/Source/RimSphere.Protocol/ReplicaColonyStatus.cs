@@ -28,6 +28,7 @@ public sealed class ReplicaColonyStatus
     public ReplicaCargo? Cargo { get; set; }
     public ReplicaThreatForecast? Forecast { get; set; }
     public ReplicaEnvironment? Environment { get; set; }
+    public ReplicaQuests? Quests { get; set; }
     // Full copy for joining. Subsequent turret changes use the faster combat stream.
     public ReplicaTurrets? Turrets { get; set; }
     // One bit per cell, only when exploration changes or a recovery refresh is due.
@@ -56,6 +57,7 @@ public sealed class ReplicaColonyStatus
                 Cargo = Cargo,
                 Forecast = Forecast,
                 Environment = Environment,
+                Quests = Quests,
                 Turrets = Turrets,
                 FogMask = FogMask
             };
@@ -79,6 +81,7 @@ public sealed class ReplicaColonyStatus
         copy.Cargo ??= prior.Cargo;
         copy.Forecast ??= prior.Forecast;
         copy.Environment = ReplicaEnvironment.Merge(prior.Environment, copy.Environment);
+        copy.Quests ??= prior.Quests;
         copy.Turrets ??= prior.Turrets;
         return copy;
     }
@@ -167,6 +170,7 @@ public sealed class ReplicaColonyStatus
         }
         status.Forecast?.WriteTail(w, limit);
         status.Environment?.WriteTail(w, limit);
+        status.Quests?.WriteTail(w, limit);
     }
 
     public static ReplicaColonyStatus? Read(ref BinaryPackReader r)
@@ -207,6 +211,7 @@ public sealed class ReplicaColonyStatus
         status.Cargo?.ReadVisuals(ref r);
         status.Forecast = ReplicaThreatForecast.ReadTail(ref r);
         status.Environment = ReplicaEnvironment.ReadTail(ref r);
+        status.Quests = ReplicaQuests.ReadTail(ref r);
         return status;
     }
 }

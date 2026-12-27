@@ -69,6 +69,7 @@ public static partial class RemoteControlHost
                     SendReply(cmd, rejection == null, rejection ?? string.Empty);
                     break;
                 case RemoteCommandKind.RefreshColonyPanels:
+                    ReplicaQuestSync.ForceNextCapture(map);
                     ReplicaHostSampler.RequestPanelRefresh(map);
                     return;
                 case RemoteCommandKind.DraftToggle:
@@ -101,6 +102,11 @@ public static partial class RemoteControlHost
                 case RemoteCommandKind.SetResearchProject:
                     string? researchError = ReplicaResearchSync.Execute(map, cmd);
                     SendReply(cmd, researchError == null, researchError ?? string.Empty);
+                    ReplicaHostSampler.RequestPanelRefresh(map);
+                    break;
+                case RemoteCommandKind.EditQuest:
+                    string? questError = ReplicaQuestSync.Execute(map, cmd);
+                    SendReply(cmd, questError == null, questError ?? string.Empty);
                     ReplicaHostSampler.RequestPanelRefresh(map);
                     break;
                 case RemoteCommandKind.EditZone:

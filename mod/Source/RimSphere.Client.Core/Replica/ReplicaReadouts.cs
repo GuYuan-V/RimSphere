@@ -92,6 +92,8 @@ internal static class ReplicaReadouts
         catch (Exception ex) { Log.WarningOnce($"[RimSphere] 特殊物品读取失败：{ex}", 507777); }
         try { status.Environment = ReplicaEnvironmentSync.CaptureWithViews(map, initial, views); }
         catch (Exception ex) { Log.WarningOnce($"[RimSphere] 环境与气体读取失败：{ex}", 507791); }
+        try { status.Quests = ReplicaQuestSync.Capture(map, initial); }
+        catch (Exception ex) { Log.WarningOnce($"[RimSphere] 任务读取失败：{ex}", 507793); }
         return status;
     }
 
@@ -177,6 +179,8 @@ internal static class ReplicaReadouts
         catch (Exception ex) { Log.WarningOnce($"[RimSphere] 特殊物品同步失败：{ex}", 507778); }
         try { ReplicaEnvironmentSync.Apply(map, status.Environment); }
         catch (Exception ex) { Log.WarningOnce($"[RimSphere] 环境与气体同步失败：{ex}", 507792); }
+        try { ReplicaQuestSync.Apply(map, status.Quests); }
+        catch (Exception ex) { Log.WarningOnce($"[RimSphere] 任务同步失败：{ex}", 507794); }
 
         if (updateSummary)
         {
@@ -219,6 +223,7 @@ internal static class ReplicaReadouts
         ReplicaPawnSync.Clear();
         ReplicaFieldSync.Clear();
         ReplicaCargoSync.Clear();
+        ReplicaQuestSync.Clear();
         TurretSync.Clear();
         ComponentBridge.Clear();
     }

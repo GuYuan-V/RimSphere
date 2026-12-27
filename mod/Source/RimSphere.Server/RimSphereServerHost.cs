@@ -1474,6 +1474,9 @@ public sealed class RimSphereServerHost : IAsyncDisposable
                 cmd.ClickedThingIds[0] <= 0 || cmd.PawnIds.Count > 0)) ||
             (cmd.Kind == RemoteCommandKind.EditPawn && (cmd.PawnEdit == null || cmd.PawnIds.Count != 1)) ||
             (cmd.Kind == RemoteCommandKind.EditBill && cmd.BillEdit == null) ||
+            (cmd.Kind == RemoteCommandKind.EditQuest && (cmd.ClickedThingIds.Count != 1 || cmd.ClickedThingIds[0] <= 0 ||
+                cmd.PawnIds.Count > 1 || cmd.IntValue is < -1 or > 16 ||
+                cmd.Label is not ("accept" or "dismiss" or "undismiss" or "delete"))) ||
             (cmd.Kind == RemoteCommandKind.ToggleForbid && cmd.ClickedThingIds.Count is < 1 or > 2048))
         {
             sender.Connection.TryEnqueue(new RemoteReplyPacket
@@ -1714,6 +1717,7 @@ public sealed class RimSphereServerHost : IAsyncDisposable
             => perms.HasFlag(ColonyPermissionFlags.BuildAndPlan | ColonyPermissionFlags.ControlHostPawns),
         RemoteCommandKind.DesignateBuild or RemoteCommandKind.DesignateOrder
             or RemoteCommandKind.SetResearchProject or RemoteCommandKind.EditComponent or RemoteCommandKind.EditTurret
+            or RemoteCommandKind.EditQuest
             => perms.HasFlag(ColonyPermissionFlags.BuildAndPlan),
         _ => false
     };
