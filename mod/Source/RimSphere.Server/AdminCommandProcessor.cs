@@ -158,7 +158,7 @@ public sealed class AdminCommandProcessor
         if (parts.Length < 2) return (false, "Usage: /config get | /config set <json>");
         string sub = parts[1].ToLowerInvariant();
         if (sub == "get")
-            return (true, JsonSerializer.Serialize(_host.Config.ToLiveDto(), JsonOpts));
+            return (true, JsonSerializer.Serialize(_host.Config.ToLiveDto(_host.GetKnownPlayersSnapshot()), JsonOpts));
         if (sub == "set")
         {
             int idx = trimmed.IndexOf("set", StringComparison.OrdinalIgnoreCase);
@@ -185,16 +185,61 @@ public sealed class AdminCommandProcessor
         string title = isBan ? "禁用模组" : "客户端可选白名单模组";
         if (parts.Length < 2 || parts[1].Equals("list", StringComparison.OrdinalIgnoreCase))
         {
-            if (set.Count == 0) return (true, $"{title}：无。");
-            return (true, $"{title}（{set.Count}）：{string.Join(", ", set.OrderBy(x => x, StringComparer.OrdinalIgnoreCase))}");
+            var sb = new StringBuilder();
+            if (set.Count == 0) sb.Append($"{title}（全局）：无。");
+            else sb.Append($"{title}（全局 {set.Count}）：{string.Join(", ", set.OrderBy(x => x, StringComparer.OrdinalIgnoreCase))}");
+            if (isBan && _host.Config.ModPolicy.ScopedBlockedMods.Count > 0)
+            {
+                sb.AppendLine();
+                sb.Append($"按玩家禁用（{_host.Config.ModPolicy.ScopedBlockedMods.Count}）：");
+                sb.Append(string.Join("；", _host.Config.ModPolicy.ScopedBlockedMods
+                    .OrderBy(kv => kv.Key, StringComparer.OrdinalIgnoreCase)
+                    .Select(kv => $"{kv.Key}=[{string.Join(",", kv.Value.OrderBy(p => p, StringComparer.OrdinalIgnoreCase))}]")));
+            }
+            return (true, sb.ToString());
         }
-        if (parts.Length < 3) return (false, $"Usage: {cmdName} list | add <packageId> | remove <packageId>");
+        if (parts.Length < 3)
+            return (false, isBan
+                ? "Usage: /modban list | add <packageId> [p1,p2,...] | remove <packageId> [playerId]"
+                : $"Usage: {cmdName} list | add <packageId> | remove <packageId>");
         string action = parts[1].ToLowerInvariant();
         string pkg = parts[2].Trim().ToLowerInvariant();
         if (string.IsNullOrWhiteSpace(pkg)) return (false, "PackageId cannot be empty.");
+
+        if (isBan && parts.Length >= 4 && !string.IsNullOrWhiteSpace(parts[3]))
+        {
+            var players = parts[3].Split(',', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries);
+            if (action == "add")
+            {
+                if (set.Contains(pkg))
+                    return (false, $"{pkg} 已在全局禁用名单中，请先移除全局禁用后再设置指定玩家。");
+                if (!_host.Config.ModPolicy.ScopedBlockedMods.TryGetValue(pkg, out var targets))
+                    _host.Config.ModPolicy.ScopedBlockedMods[pkg] = targets = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+                foreach (var p in players) targets.Add(p);
+                bool saved = _host.Config.SaveIfBound();
+                _host.Database.WriteAudit("INFO", "MOD_BAN", callerId, $"add {pkg} players={string.Join(",", players)}");
+                int kicked = _host.EnforceBlockedModsOnConnectedClients();
+                return (true, $"已对指定玩家（{string.Join(", ", players)}）禁用 {pkg}{(saved ? "（已保存）" : "")}{(kicked > 0 ? $"，已断开 {kicked} 名玩家" : "")}。");
+            }
+            if (action is "remove" or "del" or "rm")
+            {
+                if (!_host.Config.ModPolicy.ScopedBlockedMods.TryGetValue(pkg, out var targets))
+                    return (false, $"{pkg} 没有按玩家禁用记录。");
+                int removedCount = 0;
+                foreach (var p in players)
+                    if (targets.Remove(p)) removedCount++;
+                if (targets.Count == 0) _host.Config.ModPolicy.ScopedBlockedMods.Remove(pkg);
+                if (removedCount == 0) return (false, $"{pkg} 的禁用列表中未找到指定玩家。");
+                bool saved = _host.Config.SaveIfBound();
+                _host.Database.WriteAudit("INFO", "MOD_BAN", callerId, $"remove {pkg} players={string.Join(",", players)}");
+                return (true, $"已从 {pkg} 的按玩家禁用列表移除 {removedCount} 人{(saved ? "（已保存）" : "")}。");
+            }
+        }
+
         if (action == "add")
         {
             set.Add(pkg);
+            if (isBan) _host.Config.ModPolicy.ScopedBlockedMods.Remove(pkg);
             bool saved = _host.Config.SaveIfBound();
             _host.Database.WriteAudit("INFO", isBan ? "MOD_BAN" : "MOD_ALLOW", callerId, $"{action} {pkg}");
             int kicked = isBan ? _host.EnforceBlockedModsOnConnectedClients() : 0;
@@ -203,12 +248,15 @@ public sealed class AdminCommandProcessor
         if (action is "remove" or "del" or "rm")
         {
             bool removed = set.Remove(pkg);
-            if (!removed) return (false, $"{pkg} 不在{title}中。");
+            bool removedScoped = isBan && _host.Config.ModPolicy.ScopedBlockedMods.Remove(pkg);
+            if (!removed && !removedScoped) return (false, $"{pkg} 不在{title}中。");
             bool saved = _host.Config.SaveIfBound();
             _host.Database.WriteAudit("INFO", isBan ? "MOD_BAN" : "MOD_ALLOW", callerId, $"{action} {pkg}");
             return (true, $"已将 {pkg} 从{title}移除{(saved ? "（已保存）" : "")}。");
         }
-        return (false, $"Usage: {cmdName} list | add <packageId> | remove <packageId>");
+        return (false, isBan
+            ? "Usage: /modban list | add <packageId> [p1,p2,...] | remove <packageId> [playerId]"
+            : $"Usage: {cmdName} list | add <packageId> | remove <packageId>");
     }
 
     private (bool, string) HandleDevMode(string[] parts, string callerId)

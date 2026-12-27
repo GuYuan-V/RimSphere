@@ -287,7 +287,7 @@ internal static partial class ReplicaBillSync
     internal static bool CanEdit(Building_WorkTable table) =>
         table.Map == _map && _map == ReplicaClientManager.ActiveMap && RimSphereRuntime.IsConnected &&
         _map?.Parent is LiveReplicaMapParent parent && parent.SettlementKey == ReplicaClientManager.ActiveSettlementKey &&
-        (ReplicaClientManager.CurrentPermissions & ColonyPermissionFlags.ManageLogistics) != 0 &&
+        ReplicaClientManager.CurrentPermissions.CanManageBillsAndForbid() &&
         ReplicaClientManager.TryGetRemoteId(table, out int id) && Views.TryGetValue(id, out var view) &&
         !view.Incomplete && view.Table == table && view.Revision > 0;
 

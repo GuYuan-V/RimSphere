@@ -144,8 +144,13 @@ internal static partial class TravelSync
         Find.WorldSelector.SelectedTile = destination;
     }
 
-    private static bool Allowed(TravelGroupDto g) => !g.Locked && g.Kind != TravelKind.Flight &&
-        ReplicaClientManager.CurrentPermissions.HasFlag(ColonyPermissionFlags.ControlHostPawns);
+    private static bool Allowed(TravelGroupDto g)
+    {
+        if (g.Locked || g.Kind == TravelKind.Flight) return false;
+        return g.ShuttleDef.Length != 0
+            ? ReplicaClientManager.CurrentPermissions.CanUseShuttle()
+            : ReplicaClientManager.CurrentPermissions.CanControlHostPawns();
+    }
     private static bool CurrentGroup(TravelGroupDto g) => Allowed(g) && ReplicaClientManager.HasActiveReplica &&
         (g.Kind == TravelKind.Boarded ? Ground.GetValueOrDefault(g.Id)?.Version :
             Markers.GetValueOrDefault((g.Kind, g.Id))?.State.Version) == g.Version;
@@ -156,7 +161,10 @@ internal static partial class TravelSync
         Command_Action Button(string label, string desc, Texture2D icon, Action action)
         {
             var command = new Command_Action { defaultLabel = label, defaultDesc = desc, icon = icon, action = action };
-            if (!Allowed(g)) command.Disable(g.Locked ? "有成员已被房主锁定" : "需要房主授予小人控制权限");
+            if (!Allowed(g))
+                command.Disable(g.Locked
+                    ? "有成员已被房主锁定"
+                    : g.ShuttleDef.Length != 0 ? "需要房主授予穿梭机操控权限" : "需要房主授予小人控制权限");
             return command;
         }
         if (g.ShuttleDef.Length != 0)
@@ -265,13 +273,13 @@ internal static partial class TravelSync
             var objects = Find.WorldObjects?.ObjectsAt(target)?.ToList();
             if (objects != null && objects.Count > 0)
             {
-                bool hasLaunchPerm = ReplicaClientManager.CurrentPermissions.HasFlag(ColonyPermissionFlags.RequestGravshipLaunch);
+                bool hasAttackPerm = ReplicaClientManager.CurrentPermissions.CanShuttleAttackOrVisit();
                 var settlement = objects.OfType<Settlement>().FirstOrDefault(s => s.Faction != Faction.OfPlayer);
                 if (settlement != null)
                 {
-                    if (!hasLaunchPerm)
+                    if (!hasAttackPerm)
                     {
-                        Reject("需要房主在「权限」中开启「飞船发射与穿梭机进攻/访问据点」权限。");
+                        Reject("需要房主在「权限」中开启「穿梭机进攻与访问据点/任务点」权限。");
                         return;
                     }
                     var options = new List<FloatMenuOption>();
@@ -297,9 +305,9 @@ internal static partial class TravelSync
                 var site = objects.OfType<Site>().FirstOrDefault();
                 if (site != null)
                 {
-                    if (!hasLaunchPerm)
+                    if (!hasAttackPerm)
                     {
-                        Reject("需要房主在「权限」中开启「飞船发射与穿梭机进攻/访问据点」权限。");
+                        Reject("需要房主在「权限」中开启「穿梭机进攻与访问据点/任务点」权限。");
                         return;
                     }
                     var options = new List<FloatMenuOption>
@@ -316,9 +324,9 @@ internal static partial class TravelSync
                         mp.def.validLaunchTarget && mp is not LiveReplicaMapParent);
                     if (spaceParent != null)
                     {
-                        if (!hasLaunchPerm)
+                        if (!hasAttackPerm)
                         {
-                            Reject("需要房主在「权限」中开启「飞船发射与穿梭机进攻/访问据点」权限。");
+                            Reject("需要房主在「权限」中开启「穿梭机进攻与访问据点/任务点」权限。");
                             return;
                         }
                         if (target.LayerDef == PlanetLayerDefOf.Orbit)

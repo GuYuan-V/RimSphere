@@ -320,6 +320,9 @@ public static partial class RemoteControlHost
 
     private static void ExecuteFloatMenuInvoke(Map map, RemoteCommandPacket cmd)
     {
+        if (World.GravshipCoopGuard.TryHandleDirectLaunchRequest(map, cmd))
+            return;
+
         var pawns = ResolveControllablePawns(map, cmd);
         if (pawns.Count == 0)
         {

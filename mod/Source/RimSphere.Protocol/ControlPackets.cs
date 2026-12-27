@@ -1,20 +1,167 @@
 namespace RimSphere.Protocol;
 
 [Flags]
-public enum ColonyPermissionFlags : byte
+public enum ColonyPermissionFlags : uint
 {
     None = 0,
-    View = 1 << 0,
-    ControlOwnGuests = 1 << 1,
-    ControlHostPawns = 1 << 2,
-    BuildAndPlan = 1 << 3,
-    ManageLogistics = 1 << 4,
-    SpeedHint = 1 << 5,
-    DeveloperTools = 1 << 6,
-    RequestGravshipLaunch = 1 << 7,
+    View = 1u << 0,
+    ControlOwnGuests = 1u << 1,
+    ControlHostPawns = 1u << 2,
+    BuildAndPlan = 1u << 3,
+    ManageLogistics = 1u << 4,
+    SpeedHint = 1u << 5,
+    DeveloperTools = 1u << 6,
+    RequestGravshipLaunch = 1u << 7,
 
-    DefaultCoopMember = View | ControlOwnGuests | ControlHostPawns | BuildAndPlan | ManageLogistics | SpeedHint,
+    // Fine-grained permissions (Round 43 / v6.27)
+    ManageResearch = 1u << 8,
+    AcceptQuests = 1u << 9,
+    CancelQuests = 1u << 10,
+    UseShuttle = 1u << 11,
+    ShuttleHostileAttack = 1u << 12,
+    ManageWorkSchedule = 1u << 13,
+    ManageZonesAndStorage = 1u << 14,
+    ManageBillsAndForbid = 1u << 15,
+    ManageTurretsAndComponents = 1u << 16,
+
+    /// <summary>
+    /// Marks explicit fine-grained evaluation so legacy 8-bit masks without this flag
+    /// retain umbrella compatibility while granular masks evaluate every bit independently.
+    /// </summary>
+    Granular = 1u << 24,
+
+    AllGrantableWithoutDev =
+        View | ControlOwnGuests | ControlHostPawns | BuildAndPlan | ManageLogistics | SpeedHint |
+        RequestGravshipLaunch | ManageResearch | AcceptQuests | CancelQuests | UseShuttle |
+        ShuttleHostileAttack | ManageWorkSchedule | ManageZonesAndStorage | ManageBillsAndForbid |
+        ManageTurretsAndComponents | Granular,
+
+    DefaultCoopMember =
+        View | ControlOwnGuests | ControlHostPawns | BuildAndPlan | ManageLogistics | SpeedHint |
+        ManageResearch | AcceptQuests | UseShuttle | ManageWorkSchedule | ManageZonesAndStorage |
+        ManageBillsAndForbid | ManageTurretsAndComponents | Granular,
+
     DefaultAllyVisitor = View | ControlOwnGuests
+}
+
+public static class ColonyPermissionHelper
+{
+    public static bool IsGranular(this ColonyPermissionFlags perms) =>
+        (perms & ColonyPermissionFlags.Granular) != 0 || ((uint)perms >> 8) != 0;
+
+    public static bool CanControlHostPawns(this ColonyPermissionFlags perms) =>
+        (perms & ColonyPermissionFlags.ControlHostPawns) != 0;
+
+    public static bool CanControlOwnGuests(this ColonyPermissionFlags perms) =>
+        (perms & ColonyPermissionFlags.ControlOwnGuests) != 0;
+
+    public static bool CanBuildAndPlan(this ColonyPermissionFlags perms) =>
+        (perms & ColonyPermissionFlags.BuildAndPlan) != 0;
+
+    public static bool CanRequestGravshipLaunch(this ColonyPermissionFlags perms) =>
+        (perms & ColonyPermissionFlags.RequestGravshipLaunch) != 0;
+
+    public static bool CanManageResearch(this ColonyPermissionFlags perms) =>
+        perms.IsGranular()
+            ? (perms & ColonyPermissionFlags.ManageResearch) != 0
+            : (perms & ColonyPermissionFlags.BuildAndPlan) != 0;
+
+    public static bool CanManageTurretsAndComponents(this ColonyPermissionFlags perms) =>
+        perms.IsGranular()
+            ? (perms & ColonyPermissionFlags.ManageTurretsAndComponents) != 0
+            : (perms & ColonyPermissionFlags.BuildAndPlan) != 0;
+
+    public static bool CanManageWorkSchedule(this ColonyPermissionFlags perms) =>
+        perms.IsGranular()
+            ? (perms & ColonyPermissionFlags.ManageWorkSchedule) != 0
+            : (perms & ColonyPermissionFlags.ManageLogistics) != 0;
+
+    public static bool CanManageZonesAndStorage(this ColonyPermissionFlags perms) =>
+        perms.IsGranular()
+            ? (perms & ColonyPermissionFlags.ManageZonesAndStorage) != 0
+            : (perms & ColonyPermissionFlags.ManageLogistics) != 0;
+
+    public static bool CanPlanZones(this ColonyPermissionFlags perms) =>
+        perms.IsGranular()
+            ? (perms & ColonyPermissionFlags.ManageZonesAndStorage) != 0
+            : (perms & ColonyPermissionFlags.BuildAndPlan) != 0;
+
+    public static bool CanManageBillsAndForbid(this ColonyPermissionFlags perms) =>
+        perms.IsGranular()
+            ? (perms & ColonyPermissionFlags.ManageBillsAndForbid) != 0
+            : (perms & ColonyPermissionFlags.ManageLogistics) != 0;
+
+    public static bool CanAcceptQuests(this ColonyPermissionFlags perms) =>
+        perms.IsGranular()
+            ? (perms & ColonyPermissionFlags.AcceptQuests) != 0
+            : (perms & ColonyPermissionFlags.BuildAndPlan) != 0;
+
+    public static bool CanCancelQuests(this ColonyPermissionFlags perms) =>
+        perms.IsGranular()
+            ? (perms & ColonyPermissionFlags.CancelQuests) != 0
+            : (perms & ColonyPermissionFlags.BuildAndPlan) != 0;
+
+    public static bool CanUseShuttle(this ColonyPermissionFlags perms) =>
+        perms.IsGranular()
+            ? (perms & ColonyPermissionFlags.UseShuttle) != 0
+            : (perms & ColonyPermissionFlags.ControlHostPawns) != 0;
+
+    public static bool CanShuttleAttackOrVisit(this ColonyPermissionFlags perms) =>
+        perms.IsGranular()
+            ? (perms & ColonyPermissionFlags.ShuttleHostileAttack) != 0
+            : (perms & ColonyPermissionFlags.RequestGravshipLaunch) != 0;
+
+    public static bool HasAnyLogisticsPermission(this ColonyPermissionFlags perms) =>
+        perms.CanManageWorkSchedule() || perms.CanManageZonesAndStorage() || perms.CanManageBillsAndForbid();
+
+    /// <summary>
+    /// Converts a legacy 8-bit umbrella grant into its equivalent explicit granular mask
+    /// so editors and UI toggles accurately reflect effective permissions.
+    /// </summary>
+    public static ColonyPermissionFlags ToGranular(this ColonyPermissionFlags perms)
+    {
+        if (perms.IsGranular())
+            return perms | ColonyPermissionFlags.Granular;
+
+        var result = (perms & (ColonyPermissionFlags.View |
+                               ColonyPermissionFlags.ControlOwnGuests |
+                               ColonyPermissionFlags.ControlHostPawns |
+                               ColonyPermissionFlags.BuildAndPlan |
+                               ColonyPermissionFlags.ManageLogistics |
+                               ColonyPermissionFlags.SpeedHint |
+                               ColonyPermissionFlags.DeveloperTools |
+                               ColonyPermissionFlags.RequestGravshipLaunch))
+                     | ColonyPermissionFlags.Granular;
+
+        if ((perms & ColonyPermissionFlags.BuildAndPlan) != 0)
+            result |= ColonyPermissionFlags.ManageResearch |
+                      ColonyPermissionFlags.ManageTurretsAndComponents |
+                      ColonyPermissionFlags.AcceptQuests |
+                      ColonyPermissionFlags.CancelQuests;
+        if ((perms & ColonyPermissionFlags.ManageLogistics) != 0)
+            result |= ColonyPermissionFlags.ManageWorkSchedule |
+                      ColonyPermissionFlags.ManageZonesAndStorage |
+                      ColonyPermissionFlags.ManageBillsAndForbid;
+        if ((perms & ColonyPermissionFlags.ControlHostPawns) != 0)
+            result |= ColonyPermissionFlags.UseShuttle;
+        if ((perms & ColonyPermissionFlags.RequestGravshipLaunch) != 0)
+            result |= ColonyPermissionFlags.ShuttleHostileAttack;
+        return result;
+    }
+
+    /// <summary>
+    /// Keeps legacy umbrella bits aligned when toggling granular flags from the editor.
+    /// </summary>
+    public static ColonyPermissionFlags SyncLegacyBits(this ColonyPermissionFlags perms)
+    {
+        if (!perms.IsGranular()) return perms;
+        bool anyLog = (perms & (ColonyPermissionFlags.ManageWorkSchedule |
+                                ColonyPermissionFlags.ManageZonesAndStorage |
+                                ColonyPermissionFlags.ManageBillsAndForbid)) != 0;
+        if (anyLog) perms |= ColonyPermissionFlags.ManageLogistics;
+        else perms &= ~ColonyPermissionFlags.ManageLogistics;
+        return perms;
+    }
 }
 
 public enum RemoteCommandKind : byte
@@ -277,25 +424,81 @@ public sealed class CoopJoinDecisionPacket : IPacket
     // A dedicated server's defaults can differ from the save the owner actually loaded.
     public WorldParamsDto? HostWorld { get; set; }
 
+    private const byte JoinExtMagic0 = 0x7D;
+    private const byte JoinExtMagic1 = 0xE7;
+    private const byte JoinNoWorldSentinel = 0xFF;
+
     public void Write(BinaryPackWriter w)
     {
         w.WriteString(TargetSettlementKey);
         w.WriteString(RequesterPlayerId);
         w.WriteBool(Approved);
-        w.WriteByte((byte)GrantedPermissions);
+        w.WriteByte((byte)((uint)GrantedPermissions & 0xFFu));
         w.WriteString(Reason);
-        if (Approved) HostWorld?.Write(w);
+        if (!Approved) return;
+        uint ext = (uint)GrantedPermissions >> 8;
+        if (HostWorld != null)
+        {
+            HostWorld.Write(w);
+            if (ext != 0)
+            {
+                w.WriteByte(JoinExtMagic0);
+                w.WriteByte(JoinExtMagic1);
+                w.WriteVarUInt32(ext);
+            }
+        }
+        else if (ext != 0)
+        {
+            w.WriteByte(JoinNoWorldSentinel);
+            w.WriteByte(JoinExtMagic0);
+            w.WriteByte(JoinExtMagic1);
+            w.WriteVarUInt32(ext);
+        }
     }
 
-    public static CoopJoinDecisionPacket Read(ref BinaryPackReader r) => new()
+    public static CoopJoinDecisionPacket Read(ref BinaryPackReader r)
     {
-        TargetSettlementKey = r.ReadString(),
-        RequesterPlayerId = r.ReadString(),
-        Approved = r.ReadBool(),
-        GrantedPermissions = (ColonyPermissionFlags)r.ReadByte(),
-        Reason = r.ReadString(),
-        HostWorld = r.Remaining > 0 ? WorldParamsDto.Read(ref r) : null
-    };
+        var pkt = new CoopJoinDecisionPacket
+        {
+            TargetSettlementKey = r.ReadString(),
+            RequesterPlayerId = r.ReadString(),
+            Approved = r.ReadBool(),
+            GrantedPermissions = (ColonyPermissionFlags)r.ReadByte(),
+            Reason = r.ReadString()
+        };
+        if (r.Remaining > 0)
+        {
+            bool noWorldExt = false;
+            if (r.Remaining >= 4)
+            {
+                var peek = r;
+                if (peek.ReadByte() == JoinNoWorldSentinel &&
+                    peek.ReadByte() == JoinExtMagic0 &&
+                    peek.ReadByte() == JoinExtMagic1)
+                {
+                    uint ext = peek.ReadVarUInt32();
+                    pkt.GrantedPermissions |= (ColonyPermissionFlags)(ext << 8);
+                    r = peek;
+                    noWorldExt = true;
+                }
+            }
+            if (!noWorldExt)
+            {
+                pkt.HostWorld = WorldParamsDto.Read(ref r);
+                if (r.Remaining >= 3)
+                {
+                    var tail = r;
+                    if (tail.ReadByte() == JoinExtMagic0 && tail.ReadByte() == JoinExtMagic1)
+                    {
+                        uint ext = tail.ReadVarUInt32();
+                        pkt.GrantedPermissions |= (ColonyPermissionFlags)(ext << 8);
+                        r = tail;
+                    }
+                }
+            }
+        }
+        return pkt;
+    }
 }
 
 public sealed class PermissionUpdatePacket : IPacket
@@ -313,9 +516,15 @@ public sealed class PermissionUpdatePacket : IPacket
     {
         w.WriteString(SettlementKey);
         w.WriteString(TargetPlayerId);
-        w.WriteByte((byte)Permissions);
+        w.WriteByte((byte)((uint)Permissions & 0xFFu));
         w.WriteList(LockedHostPawnIds, static (bw, id) => bw.WriteVarInt32(id));
-        if (RevokeMembership) w.WriteByte(1);
+        uint ext = (uint)Permissions >> 8;
+        if (RevokeMembership || ext != 0)
+        {
+            byte tailFlags = (byte)((RevokeMembership ? 1 : 0) | (ext != 0 ? 2 : 0));
+            w.WriteByte(tailFlags);
+            if (ext != 0) w.WriteVarUInt32(ext);
+        }
     }
 
     public static PermissionUpdatePacket Read(ref BinaryPackReader r)
@@ -329,7 +538,13 @@ public sealed class PermissionUpdatePacket : IPacket
         int count = r.ReadListCount();
         p.LockedHostPawnIds = new List<int>(count);
         for (int i = 0; i < count; i++) p.LockedHostPawnIds.Add(r.ReadVarInt32());
-        p.RevokeMembership = r.Remaining == 1 && r.ReadByte() == 1;
+        if (r.Remaining > 0)
+        {
+            byte tailFlags = r.ReadByte();
+            p.RevokeMembership = (tailFlags & 1) != 0;
+            if ((tailFlags & 2) != 0 && r.Remaining > 0)
+                p.Permissions |= (ColonyPermissionFlags)(r.ReadVarUInt32() << 8);
+        }
         return p;
     }
 }

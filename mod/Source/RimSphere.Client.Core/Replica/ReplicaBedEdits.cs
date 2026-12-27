@@ -15,8 +15,8 @@ internal static class ReplicaBuildingCommand
         if (!RimSphereRuntime.IsConnected) return;
         if (!target.Spawned || target.Map != ReplicaClientManager.ActiveMap ||
             target.Map != Find.CurrentMap || !ReplicaClientManager.TryGetRemoteId(target, out int id) ||
-            (rights & ColonyPermissionFlags.ManageLogistics) == 0 ||
-            (pawn != null && !rights.HasFlag(ColonyPermissionFlags.ControlHostPawns)))
+            !rights.CanManageZonesAndStorage() ||
+            (pawn != null && !rights.CanControlHostPawns()))
         {
             Messages.Message("当前没有操作这座建筑的权限。", MessageTypeDefOf.RejectInput, false);
             return;

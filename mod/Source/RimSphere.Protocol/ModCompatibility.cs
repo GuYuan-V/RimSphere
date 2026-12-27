@@ -42,6 +42,13 @@ public sealed class ModDescriptor
     };
 }
 
+public sealed class KnownPlayerRefDto
+{
+    public string PlayerId { get; set; } = string.Empty;
+    public string DisplayName { get; set; } = string.Empty;
+    public bool Online { get; set; }
+}
+
 /// <summary>
 /// Defines which mods are required identically vs allowed to vary per client
 /// (e.g., Chinese translation packs, pure UI/HUD/camera mods, audio/texture packs).
@@ -61,6 +68,8 @@ public sealed class ServerLiveConfigDto
     public bool AutoAllowClientOptionalMods { get; set; } = true;
     public bool ExemptAdminsFromBlockedMods { get; set; } = true;
     public List<string> BlockedModIds { get; set; } = new();
+    public Dictionary<string, List<string>> ScopedBlockedMods { get; set; } = new(StringComparer.OrdinalIgnoreCase);
+    public List<KnownPlayerRefDto> KnownPlayers { get; set; } = new();
     public List<string> ClientOptionalAllowlist { get; set; } = new();
     public int CoopJoinRejectCooldownSeconds { get; set; } = 30;
     public int NewColonyProtectionHours { get; set; } = 24;
@@ -77,9 +86,14 @@ public sealed class ModPolicyConfig
     public bool ExemptAdminsFromBlockedMods { get; set; } = true;
 
     /// <summary>
-    /// PackageIds (lowercase) explicitly banned for clients (configured per server by the host/admin).
+    /// PackageIds (lowercase) explicitly banned for all non-exempt clients.
     /// </summary>
     public HashSet<string> BlockedModIds { get; set; } = new(StringComparer.OrdinalIgnoreCase);
+
+    /// <summary>
+    /// PackageIds (lowercase) banned only for specific target playerIds (supports steam:ID &amp; bare 17-digit Steam64 ID).
+    /// </summary>
+    public Dictionary<string, HashSet<string>> ScopedBlockedMods { get; set; } = new(StringComparer.OrdinalIgnoreCase);
 
     /// <summary>
     /// PackageIds (lowercase) explicitly allowed to differ between server and clients.
@@ -105,8 +119,115 @@ public sealed class ModPolicyConfig
         "_cn"
     };
 
+    public bool HasAnyBlockedRules =>
+        BlockedModIds.Count > 0 || ScopedBlockedMods.Any(kv => kv.Value != null && kv.Value.Count > 0);
+
     public bool IsBlocked(string packageId) =>
         !string.IsNullOrWhiteSpace(packageId) && BlockedModIds.Contains(packageId.Trim());
+
+    public bool IsBlockedForPlayer(string packageId, string? playerId, bool isAdmin = false)
+    {
+        if (string.IsNullOrWhiteSpace(packageId)) return false;
+        if (isAdmin && ExemptAdminsFromBlockedMods) return false;
+        string pkg = packageId.Trim().ToLowerInvariant();
+        if (BlockedModIds.Contains(pkg)) return true;
+        if (!string.IsNullOrWhiteSpace(playerId) &&
+            ScopedBlockedMods.TryGetValue(pkg, out var targets) &&
+            targets is { Count: > 0 } &&
+            MatchesPlayerEntry(targets, playerId))
+            return true;
+        return false;
+    }
+
+    public List<string> GetEffectiveBlockedModsForPlayer(string? playerId, bool isAdmin = false)
+    {
+        if (isAdmin && ExemptAdminsFromBlockedMods) return new();
+        var result = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        foreach (string id in BlockedModIds)
+            if (!string.IsNullOrWhiteSpace(id)) result.Add(id.Trim().ToLowerInvariant());
+        if (!string.IsNullOrWhiteSpace(playerId))
+        {
+            foreach (var (pkg, targets) in ScopedBlockedMods)
+            {
+                if (!string.IsNullOrWhiteSpace(pkg) && targets is { Count: > 0 } && MatchesPlayerEntry(targets, playerId))
+                    result.Add(pkg.Trim().ToLowerInvariant());
+            }
+        }
+        return result.OrderBy(x => x, StringComparer.OrdinalIgnoreCase).ToList();
+    }
+
+    public static bool MatchesPlayerEntry(IEnumerable<string>? entries, string? playerId)
+    {
+        if (entries == null || string.IsNullOrWhiteSpace(playerId)) return false;
+        string pid = playerId.Trim();
+        string? bareSteam = TryExtractSteam64(pid);
+        foreach (string raw in entries)
+        {
+            if (string.IsNullOrWhiteSpace(raw)) continue;
+            string entry = raw.Trim();
+            if (string.Equals(entry, pid, StringComparison.OrdinalIgnoreCase)) return true;
+            if (bareSteam != null)
+            {
+                string? entrySteam = TryExtractSteam64(entry);
+                if (entrySteam != null && string.Equals(entrySteam, bareSteam, StringComparison.Ordinal))
+                    return true;
+            }
+        }
+        return false;
+    }
+
+    private static string? TryExtractSteam64(string value)
+    {
+        string s = value.StartsWith("steam:", StringComparison.OrdinalIgnoreCase) ? value[6..].Trim() : value.Trim();
+        if (s.Length == 17 && s.All(char.IsDigit)) return s;
+        return null;
+    }
+
+    public static Dictionary<string, HashSet<string>> NormalizeScopedBlockedMods(
+        IDictionary<string, List<string>>? source,
+        ISet<string>? globalBlocked = null)
+    {
+        var result = new Dictionary<string, HashSet<string>>(StringComparer.OrdinalIgnoreCase);
+        if (source == null) return result;
+        foreach (var (rawKey, list) in source)
+        {
+            if (string.IsNullOrWhiteSpace(rawKey) || list == null) continue;
+            string pkg = rawKey.Trim().ToLowerInvariant();
+            if (globalBlocked != null && globalBlocked.Contains(pkg)) continue;
+            var targets = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+            foreach (string rawPid in list)
+            {
+                if (!string.IsNullOrWhiteSpace(rawPid))
+                    targets.Add(rawPid.Trim());
+            }
+            if (targets.Count > 0)
+                result[pkg] = targets;
+        }
+        return result;
+    }
+
+    public static Dictionary<string, HashSet<string>> NormalizeScopedBlockedMods(
+        IDictionary<string, HashSet<string>>? source,
+        ISet<string>? globalBlocked = null)
+    {
+        var result = new Dictionary<string, HashSet<string>>(StringComparer.OrdinalIgnoreCase);
+        if (source == null) return result;
+        foreach (var (rawKey, set) in source)
+        {
+            if (string.IsNullOrWhiteSpace(rawKey) || set == null) continue;
+            string pkg = rawKey.Trim().ToLowerInvariant();
+            if (globalBlocked != null && globalBlocked.Contains(pkg)) continue;
+            var targets = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+            foreach (string rawPid in set)
+            {
+                if (!string.IsNullOrWhiteSpace(rawPid))
+                    targets.Add(rawPid.Trim());
+            }
+            if (targets.Count > 0)
+                result[pkg] = targets;
+        }
+        return result;
+    }
 
     public bool IsAllowlisted(string packageId)
     {
@@ -153,25 +274,33 @@ public static class ModPolicyEvaluator
     public static ModCompatibilityReport Evaluate(
         IReadOnlyList<ModDescriptor> serverMods,
         IReadOnlyList<ModDescriptor> clientMods,
-        ModPolicyConfig policy) => Evaluate(serverMods, clientMods, policy, isAdmin: false);
+        ModPolicyConfig policy) => Evaluate(serverMods, clientMods, policy, isAdmin: false, playerId: null);
+
+    public static ModCompatibilityReport Evaluate(
+        IReadOnlyList<ModDescriptor> serverMods,
+        IReadOnlyList<ModDescriptor> clientMods,
+        ModPolicyConfig policy,
+        bool isAdmin) => Evaluate(serverMods, clientMods, policy, isAdmin, playerId: null);
 
     /// <summary>
     /// Evaluates whether a client's active mod list is compatible with the server's required core mods
-    /// and blocked-mod blacklist. Pure client UI/localization mods are transparently permitted unless blocked.
+    /// and blocked-mod blacklist (both global and per-player scoped bans). Pure client UI/localization
+    /// mods are transparently permitted unless blocked for this player.
     /// </summary>
     public static ModCompatibilityReport Evaluate(
         IReadOnlyList<ModDescriptor> serverMods,
         IReadOnlyList<ModDescriptor> clientMods,
         ModPolicyConfig policy,
-        bool isAdmin)
+        bool isAdmin,
+        string? playerId)
     {
         var report = new ModCompatibilityReport();
 
-        if (!(isAdmin && policy.ExemptAdminsFromBlockedMods) && policy.BlockedModIds.Count > 0)
+        if (!(isAdmin && policy.ExemptAdminsFromBlockedMods) && policy.HasAnyBlockedRules)
         {
             foreach (var mod in clientMods.OrderBy(m => m.LoadOrderIndex))
             {
-                if (policy.IsBlocked(mod.PackageId))
+                if (policy.IsBlockedForPlayer(mod.PackageId, playerId, isAdmin))
                     report.BlockedMods.Add(mod);
             }
         }
@@ -179,7 +308,7 @@ public static class ModPolicyEvaluator
         if (serverMods.Count == 0)
         {
             foreach (var mod in clientMods.OrderBy(m => m.LoadOrderIndex))
-                if (IsClientOptional(mod, policy) && !policy.IsBlocked(mod.PackageId))
+                if (IsClientOptional(mod, policy) && !policy.IsBlockedForPlayer(mod.PackageId, playerId, isAdmin))
                     report.AllowedClientOnlyMods.Add(mod);
 
             report.IsCompatible = report.BlockedMods.Count == 0;

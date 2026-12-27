@@ -593,9 +593,13 @@ internal static class ReplicaQuestSync
     {
         if (!RimSphereRuntime.IsConnected || !ReplicaClientManager.HasActiveReplica)
             return;
-        if ((ReplicaClientManager.CurrentPermissions & ColonyPermissionFlags.BuildAndPlan) == 0)
+        bool isAccept = action == "accept";
+        bool allowed = isAccept
+            ? ReplicaClientManager.CurrentPermissions.CanAcceptQuests()
+            : ReplicaClientManager.CurrentPermissions.CanCancelQuests();
+        if (!allowed)
         {
-            Messages.Message("没有操作房主任务的权限（需建造与规划权限）。", MessageTypeDefOf.RejectInput, false);
+            Messages.Message(isAccept ? "没有自行接受任务的权限。" : "没有忽略或删除任务的权限。", MessageTypeDefOf.RejectInput, false);
             return;
         }
         var cmd = new RemoteCommandPacket
@@ -613,9 +617,9 @@ internal static class ReplicaQuestSync
 
     private static void PromptAccept(ReplicaQuestEntry q, int choiceIndex, bool requiresAccepter)
     {
-        if ((ReplicaClientManager.CurrentPermissions & ColonyPermissionFlags.BuildAndPlan) == 0)
+        if (!ReplicaClientManager.CurrentPermissions.CanAcceptQuests())
         {
-            Messages.Message("没有操作房主任务的权限（需建造与规划权限）。", MessageTypeDefOf.RejectInput, false);
+            Messages.Message("没有自行接受任务的权限。", MessageTypeDefOf.RejectInput, false);
             return;
         }
         if (!requiresAccepter)
@@ -784,7 +788,8 @@ internal static class ReplicaQuestSync
         Rect viewDetail = new(0f, 0f, outDetail.width - 16f, Math.Max(outDetail.height, _lastDetailHeight));
         Widgets.BeginScrollView(outDetail, ref _detailScroll, viewDetail);
         float curY = 0f;
-        bool hasPerm = (ReplicaClientManager.CurrentPermissions & ColonyPermissionFlags.BuildAndPlan) != 0;
+        bool canAcceptPerm = ReplicaClientManager.CurrentPermissions.CanAcceptQuests();
+        bool canCancelPerm = ReplicaClientManager.CurrentPermissions.CanCancelQuests();
         var st = (QuestState)selected.State;
         bool hist = IsHistorical(st);
         bool dismissed = (selected.Flags & ReplicaQuestFlags.Dismissed) != 0;
@@ -797,13 +802,17 @@ internal static class ReplicaQuestSync
         // Dismiss / Restore / Delete icon button
         Rect dismissRect = new(viewDetail.width - 36f, curY, 32f, 32f);
         Texture2D? icon = (!hist && dismissed) ? _resumeIcon : _dismissIcon;
+        if (!canCancelPerm) GUI.color = Color.grey;
         if (icon != null && Widgets.ButtonImage(dismissRect, icon))
         {
             if (hist) SendEdit(selected.Id, "delete");
             else SendEdit(selected.Id, dismissed ? "undismiss" : "dismiss");
         }
+        GUI.color = Color.white;
         if (Mouse.IsOver(dismissRect))
-            TooltipHandler.TipRegion(dismissRect, hist ? "DeleteQuest".Translate() : (dismissed ? "UnDismissQuest".Translate() : "DismissQuest".Translate()));
+            TooltipHandler.TipRegion(dismissRect, canCancelPerm
+                ? (hist ? "DeleteQuest".Translate() : (dismissed ? "UnDismissQuest".Translate() : "DismissQuest".Translate()))
+                : "需「忽略/删除任务」权限");
 
         curY += Text.LineHeight + 22f;
         float beforeButtonsY = curY;
@@ -812,13 +821,13 @@ internal static class ReplicaQuestSync
         if (st == QuestState.NotYetAccepted && selected.Choices.Count == 0)
         {
             Rect btn = new(0f, curY, 180f, 40f);
-            bool canAccept = (selected.Flags & ReplicaQuestFlags.CanAccept) != 0 && hasPerm;
+            bool canAccept = (selected.Flags & ReplicaQuestFlags.CanAccept) != 0 && canAcceptPerm;
             if (!canAccept) GUI.color = Color.grey;
             if (Widgets.ButtonText(btn, "AcceptQuest".Translate()))
                 PromptAccept(selected, -1, (selected.Flags & ReplicaQuestFlags.RequiresAccepter) != 0);
             GUI.color = Color.white;
-            if (!hasPerm)
-                TooltipHandler.TipRegion(btn, "需「建造与规划」权限");
+            if (!canAcceptPerm)
+                TooltipHandler.TipRegion(btn, "需「自行接受任务」权限");
             else if ((selected.Flags & ReplicaQuestFlags.CanAccept) == 0 && !string.IsNullOrEmpty(selected.UnmetReason))
                 TooltipHandler.TipRegion(btn, selected.UnmetReason);
             curY += 44f;
@@ -905,7 +914,7 @@ internal static class ReplicaQuestSync
         if (selected.Choices.Count > 0)
         {
             curY += 14f;
-            bool canAccept = (selected.Flags & ReplicaQuestFlags.CanAccept) != 0 && hasPerm;
+            bool canAccept = (selected.Flags & ReplicaQuestFlags.CanAccept) != 0 && canAcceptPerm;
             for (int c = 0; c < selected.Choices.Count; c++)
             {
                 var ch = selected.Choices[c];
@@ -931,6 +940,8 @@ internal static class ReplicaQuestSync
                     if (Widgets.ButtonText(acceptBtn, "AcceptQuestFor".Translate() + ":"))
                         PromptAccept(selected, ch.Index, ch.RequiresAccepter);
                     GUI.color = Color.white;
+                    if (!canAcceptPerm)
+                        TooltipHandler.TipRegion(acceptBtn, "需「自行接受任务」权限");
                 }
                 float contentY = card.y + 8f;
                 if (resolvedDefs.Count > 0)

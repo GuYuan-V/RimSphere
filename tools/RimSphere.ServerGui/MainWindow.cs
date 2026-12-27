@@ -63,7 +63,7 @@ internal sealed class MainWindow : Window
 
     public MainWindow()
     {
-        Title = "星环共境服务端管理器 v6.26 (RimSphere Server GUI)";
+        Title = "星环共境服务端管理器 v6.27 (RimSphere Server GUI)";
         Width = 940;
         Height = 680;
         MinWidth = 780;
@@ -123,7 +123,7 @@ internal sealed class MainWindow : Window
                         Spacing = 2,
                         Children =
                         {
-                            new TextBlock { Text = "星环共境服务端管理器 v6.26", FontSize = 18, FontWeight = FontWeight.Bold },
+                            new TextBlock { Text = "星环共境服务端管理器 v6.27", FontSize = 18, FontWeight = FontWeight.Bold },
                             _statusBadge
                         }
                     }
@@ -197,7 +197,7 @@ internal sealed class MainWindow : Window
         reqRow.Children.Add(_requiredModsSummary);
         panel.Children.Add(reqRow);
 
-        panel.Children.Add(new TextBlock { Text = "禁用模组", FontWeight = FontWeight.SemiBold, TextWrapping = TextWrapping.Wrap });
+        panel.Children.Add(new TextBlock { Text = "禁用模组（支持「modId @p1,p2」仅对指定玩家禁用）", FontWeight = FontWeight.SemiBold, TextWrapping = TextWrapping.Wrap });
         var quickBan = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 8 };
         var removeBan = new Button { Content = "移除选中" };
         removeBan.Click += (_, _) => RemoveSelected(_blockedList, _blockedMods);
@@ -335,6 +335,9 @@ internal sealed class MainWindow : Window
 
         _blockedMods.Clear();
         foreach (var id in _config.ModPolicy.BlockedModIds.OrderBy(x => x, StringComparer.OrdinalIgnoreCase)) _blockedMods.Add(id);
+        foreach (var (pkg, players) in ModPolicyConfig.NormalizeScopedBlockedMods(_config.ModPolicy.ScopedBlockedMods, _config.ModPolicy.BlockedModIds)
+                     .OrderBy(kv => kv.Key, StringComparer.OrdinalIgnoreCase))
+            _blockedMods.Add($"{pkg} @{string.Join(",", players.OrderBy(p => p, StringComparer.OrdinalIgnoreCase))}");
         _allowMods.Clear();
         foreach (var id in _config.ModPolicy.ClientOptionalAllowlist.OrderBy(x => x, StringComparer.OrdinalIgnoreCase)) _allowMods.Add(id);
         _adminIds.Clear();
@@ -348,12 +351,43 @@ internal sealed class MainWindow : Window
         _requiredModsSummary.Text = $"核心模组清单：{count} 个";
     }
 
+    private static (List<string> Global, Dictionary<string, List<string>> Scoped) ParseBlockedEntries(IEnumerable<string> entries)
+    {
+        var global = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        var scoped = new Dictionary<string, HashSet<string>>(StringComparer.OrdinalIgnoreCase);
+        foreach (string raw in entries)
+        {
+            if (string.IsNullOrWhiteSpace(raw)) continue;
+            string line = raw.Trim();
+            int at = line.IndexOf('@');
+            if (at > 0)
+            {
+                string pkg = line[..at].Trim().ToLowerInvariant();
+                var players = line[(at + 1)..].Split(',', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries);
+                if (pkg.Length > 0 && players.Length > 0)
+                {
+                    if (!scoped.TryGetValue(pkg, out var set))
+                        scoped[pkg] = set = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+                    foreach (var p in players) set.Add(p);
+                }
+            }
+            else
+            {
+                global.Add(line.ToLowerInvariant());
+            }
+        }
+        var normScoped = ModPolicyConfig.NormalizeScopedBlockedMods(scoped, global)
+            .ToDictionary(kv => kv.Key, kv => kv.Value.OrderBy(p => p, StringComparer.OrdinalIgnoreCase).ToList(), StringComparer.OrdinalIgnoreCase);
+        return (global.OrderBy(x => x, StringComparer.OrdinalIgnoreCase).ToList(), normScoped);
+    }
+
     private ServerLiveConfigDto BuildLiveDtoFromUi(bool updateRequiredMods)
     {
         int.TryParse(_maxPlayersBox.Text, out int maxPlayers);
         int.TryParse(_cooldownBox.Text, out int cooldown);
         int.TryParse(_protHoursBox.Text, out int prot);
         int.TryParse(_warPrepBox.Text, out int prep);
+        var (globalBans, scopedBans) = ParseBlockedEntries(_blockedMods);
         return new ServerLiveConfigDto
         {
             ServerName = (_serverNameBox.Text ?? "").Trim(),
@@ -367,7 +401,8 @@ internal sealed class MainWindow : Window
             RequireCoreLoadOrderMatch = _orderCheck.IsChecked == true,
             AutoAllowClientOptionalMods = _autoOptCheck.IsChecked == true,
             ExemptAdminsFromBlockedMods = _exemptAdminCheck.IsChecked == true,
-            BlockedModIds = _blockedMods.ToList(),
+            BlockedModIds = globalBans,
+            ScopedBlockedMods = scopedBans,
             ClientOptionalAllowlist = _allowMods.ToList(),
             CoopJoinRejectCooldownSeconds = Math.Clamp(cooldown, 0, 3600),
             NewColonyProtectionHours = Math.Clamp(prot, 0, 720),
@@ -527,6 +562,7 @@ internal sealed class MainWindow : Window
         _config.Port = port;
         _config.AdminPlayerIds = new HashSet<string>(_adminIds.Where(s => !string.IsNullOrWhiteSpace(s)), StringComparer.OrdinalIgnoreCase);
 
+        var (globalBans, scopedBans) = ParseBlockedEntries(_blockedMods);
         var dto = new ServerLiveConfigDto
         {
             ServerName = (_serverNameBox.Text ?? "").Trim(),
@@ -540,7 +576,8 @@ internal sealed class MainWindow : Window
             RequireCoreLoadOrderMatch = _orderCheck.IsChecked == true,
             AutoAllowClientOptionalMods = _autoOptCheck.IsChecked == true,
             ExemptAdminsFromBlockedMods = _exemptAdminCheck.IsChecked == true,
-            BlockedModIds = _blockedMods.ToList(),
+            BlockedModIds = globalBans,
+            ScopedBlockedMods = scopedBans,
             ClientOptionalAllowlist = _allowMods.ToList(),
             CoopJoinRejectCooldownSeconds = Math.Clamp(cooldown, 0, 3600),
             NewColonyProtectionHours = Math.Clamp(prot, 0, 720),
@@ -565,6 +602,7 @@ internal sealed class MainWindow : Window
         _config.ModPolicy.AutoAllowClientOptionalMods = dto.AutoAllowClientOptionalMods;
         _config.ModPolicy.ExemptAdminsFromBlockedMods = dto.ExemptAdminsFromBlockedMods;
         _config.ModPolicy.BlockedModIds = new HashSet<string>(dto.BlockedModIds, StringComparer.OrdinalIgnoreCase);
+        _config.ModPolicy.ScopedBlockedMods = ModPolicyConfig.NormalizeScopedBlockedMods(dto.ScopedBlockedMods, _config.ModPolicy.BlockedModIds);
         _config.ModPolicy.ClientOptionalAllowlist = new HashSet<string>(dto.ClientOptionalAllowlist, StringComparer.OrdinalIgnoreCase);
         _config.CoopJoinRejectCooldownSeconds = dto.CoopJoinRejectCooldownSeconds;
         _config.NewColonyProtectionHours = dto.NewColonyProtectionHours;

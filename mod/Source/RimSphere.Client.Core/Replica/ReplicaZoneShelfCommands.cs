@@ -73,8 +73,8 @@ internal static partial class ReplicaZoneSync
             };
             if (disabled != null) button.Disable(disabled);
             else if (label != "SelectAllLinked" &&
-                     (ReplicaClientManager.CurrentPermissions & ColonyPermissionFlags.BuildAndPlan) == 0)
-                button.Disable("需要规划权限。");
+                     !ReplicaClientManager.CurrentPermissions.CanPlanZones())
+                button.Disable("需要区域与储存权限。");
             return button;
         }
         if (reason == null && link.Count < 2)

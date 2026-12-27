@@ -18,6 +18,7 @@ internal sealed class RoomOptionsDialog : Window
     private string _name, _description, _port, _maxPlayers, _password, _address = "";
     private bool _lan, _steam, _blockDevMode, _enforceModPolicy, _exemptAdmins, _changePassword;
     private readonly List<string> _blockedMods;
+    private readonly Dictionary<string, HashSet<string>> _scopedTargets = new(StringComparer.OrdinalIgnoreCase);
     private readonly List<string> _optionalMods;
     private Dictionary<string, ModCatalogHelper.ModEntry>? _modLookup;
     private string _banInput = "";
@@ -60,6 +61,16 @@ internal sealed class RoomOptionsDialog : Window
         _enforceModPolicy = options.EnforceModPolicy;
         _exemptAdmins = options.ExemptAdminsFromBlockedMods;
         _blockedMods = new List<string>(options.BlockedModIds ?? []);
+        if (options.ScopedBlockedMods != null)
+        {
+            foreach (var (pkg, players) in ModPolicyConfig.NormalizeScopedBlockedMods(options.ScopedBlockedMods))
+            {
+                _scopedTargets[pkg] = players;
+                if (!_blockedMods.Any(x => string.Equals(x, pkg, StringComparison.OrdinalIgnoreCase)))
+                    _blockedMods.Add(pkg);
+            }
+            _blockedMods.Sort(StringComparer.OrdinalIgnoreCase);
+        }
         _optionalMods = new List<string>(options.ClientOptionalAllowlist ?? []);
         _started = started;
         _autoConnect = autoConnect;
@@ -132,6 +143,7 @@ internal sealed class RoomOptionsDialog : Window
         if (!int.TryParse(_maxPlayers, out int maxPlayers) || maxPlayers is < 1 or > 256)
         { Reject("最大人数范围为 1 到 256。"); return; }
 
+        SplitBlockedMods(_blockedMods, _scopedTargets, out var globalBans, out var scopedBans);
         var choice = new RimSphereRuntime.HostOptions(
             _name.Trim(),
             _description.Trim(),
@@ -144,8 +156,9 @@ internal sealed class RoomOptionsDialog : Window
             _changePassword,
             _enforceModPolicy,
             _exemptAdmins,
-            _blockedMods,
-            _optionalMods);
+            globalBans,
+            _optionalMods,
+            scopedBans);
         if (!RimSphereRuntime.LaunchConfigured(out string msg, _autoConnect, _newWorld, choice))
         { Reject(msg); return; }
         Close();
@@ -216,7 +229,8 @@ internal sealed class RoomOptionsDialog : Window
 
         _modLookup ??= ModCatalogHelper.BuildLookupByPackageId();
         float listH = Math.Max(110f, (rect.yMax - y - 106f) * 0.55f);
-        DrawEditableList(new Rect(rect.x, y, rect.width, listH), _blockedMods, ref _banScroll, "暂无禁用模组。", _modLookup);
+        DrawScopedBlockedList(new Rect(rect.x, y, rect.width, listH), _blockedMods, _scopedTargets, ref _banScroll,
+            "暂无禁用模组。", _modLookup, MergeKnownPlayers(null));
         y += listH + 10f;
 
         GUI.color = new Color(0.68f, 0.92f, 0.80f);
@@ -244,6 +258,7 @@ internal sealed class RoomOptionsDialog : Window
     {
         int port = int.TryParse(_port, out int p) && p is >= 1 and <= 65535 ? p : ProtocolConstants.DefaultPort;
         int maxPlayers = int.TryParse(_maxPlayers, out int mp) && mp is >= 1 and <= 256 ? mp : 32;
+        SplitBlockedMods(_blockedMods, _scopedTargets, out var globalBans, out var scopedBans);
         return new ServerConfigExport.PortableServerConfig
         {
             ServerName = string.IsNullOrWhiteSpace(_name) ? "星环共境" : _name.Trim(),
@@ -258,7 +273,8 @@ internal sealed class RoomOptionsDialog : Window
             ModPolicy = new ModPolicyConfig
             {
                 ExemptAdminsFromBlockedMods = _exemptAdmins,
-                BlockedModIds = new HashSet<string>(_blockedMods, StringComparer.OrdinalIgnoreCase),
+                BlockedModIds = new HashSet<string>(globalBans, StringComparer.OrdinalIgnoreCase),
+                ScopedBlockedMods = ModPolicyConfig.NormalizeScopedBlockedMods(scopedBans),
                 ClientOptionalAllowlist = new HashSet<string>(_optionalMods, StringComparer.OrdinalIgnoreCase)
             }
         };
@@ -280,9 +296,150 @@ internal sealed class RoomOptionsDialog : Window
         _enforceModPolicy = cfg.EnforceModPolicy;
         _exemptAdmins = cfg.ModPolicy.ExemptAdminsFromBlockedMods;
         _blockedMods.Clear();
+        _scopedTargets.Clear();
         _blockedMods.AddRange(cfg.ModPolicy.BlockedModIds.OrderBy(x => x, StringComparer.OrdinalIgnoreCase));
+        foreach (var (pkg, players) in ModPolicyConfig.NormalizeScopedBlockedMods(cfg.ModPolicy.ScopedBlockedMods, cfg.ModPolicy.BlockedModIds))
+        {
+            _scopedTargets[pkg] = players;
+            if (!_blockedMods.Any(x => string.Equals(x, pkg, StringComparison.OrdinalIgnoreCase)))
+                _blockedMods.Add(pkg);
+        }
+        _blockedMods.Sort(StringComparer.OrdinalIgnoreCase);
         _optionalMods.Clear();
         _optionalMods.AddRange(cfg.ModPolicy.ClientOptionalAllowlist.OrderBy(x => x, StringComparer.OrdinalIgnoreCase));
+    }
+
+    internal static void SplitBlockedMods(
+        List<string> combined,
+        Dictionary<string, HashSet<string>> scopedTargets,
+        out List<string> globalBans,
+        out Dictionary<string, List<string>> scopedBans)
+    {
+        globalBans = new List<string>();
+        scopedBans = new Dictionary<string, List<string>>(StringComparer.OrdinalIgnoreCase);
+        foreach (string raw in combined)
+        {
+            if (string.IsNullOrWhiteSpace(raw)) continue;
+            string pkg = raw.Trim().ToLowerInvariant();
+            if (scopedTargets.TryGetValue(pkg, out var targets) && targets is { Count: > 0 })
+                scopedBans[pkg] = targets.Where(s => !string.IsNullOrWhiteSpace(s)).Select(s => s.Trim())
+                    .Distinct(StringComparer.OrdinalIgnoreCase).OrderBy(s => s, StringComparer.OrdinalIgnoreCase).ToList();
+            else
+                globalBans.Add(pkg);
+        }
+        globalBans = globalBans.Distinct(StringComparer.OrdinalIgnoreCase).OrderBy(s => s, StringComparer.OrdinalIgnoreCase).ToList();
+    }
+
+    internal static List<KnownPlayerRefDto> MergeKnownPlayers(IReadOnlyList<KnownPlayerRefDto>? serverKnown)
+    {
+        var map = new Dictionary<string, KnownPlayerRefDto>(StringComparer.OrdinalIgnoreCase);
+        if (serverKnown != null)
+        {
+            foreach (var p in serverKnown)
+            {
+                if (string.IsNullOrWhiteSpace(p.PlayerId)) continue;
+                map[p.PlayerId] = new KnownPlayerRefDto
+                {
+                    PlayerId = p.PlayerId,
+                    DisplayName = string.IsNullOrWhiteSpace(p.DisplayName) ? p.PlayerId : p.DisplayName,
+                    Online = p.Online
+                };
+            }
+        }
+        foreach (var p in RimSphereRuntime.Players)
+        {
+            if (string.IsNullOrWhiteSpace(p.PlayerId)) continue;
+            map[p.PlayerId] = new KnownPlayerRefDto
+            {
+                PlayerId = p.PlayerId,
+                DisplayName = string.IsNullOrWhiteSpace(p.DisplayName) ? p.PlayerId : p.DisplayName,
+                Online = p.Online
+            };
+        }
+        return map.Values
+            .OrderByDescending(p => p.Online)
+            .ThenBy(p => p.DisplayName, StringComparer.OrdinalIgnoreCase)
+            .ToList();
+    }
+
+    internal static void DrawScopedBlockedList(
+        Rect area,
+        List<string> items,
+        Dictionary<string, HashSet<string>> scopedTargets,
+        ref Vector2 scroll,
+        string emptyText,
+        Dictionary<string, ModCatalogHelper.ModEntry>? lookup,
+        List<KnownPlayerRefDto> knownPlayers)
+    {
+        Widgets.DrawMenuSection(area);
+        Rect inner = area.ContractedBy(4f);
+        if (items.Count == 0)
+        {
+            GUI.color = new Color(0.75f, 0.78f, 0.82f);
+            Widgets.Label(inner, emptyText);
+            GUI.color = Color.white;
+            return;
+        }
+        const float rowH = 30f;
+        Rect view = new(0, 0, inner.width - 16f, Math.Max(inner.height, items.Count * rowH));
+        Widgets.BeginScrollView(inner, ref scroll, view);
+        int first = Math.Max(0, (int)MathF.Floor((scroll.y - rowH) / rowH));
+        int last = Math.Min(items.Count - 1, (int)MathF.Ceiling((scroll.y + inner.height + rowH) / rowH));
+        for (int i = first; i <= last; i++)
+        {
+            string pkg = items[i];
+            Rect row = new(0, i * rowH, view.width, rowH - 2f);
+            if (i % 2 == 0) Widgets.DrawBoxSolid(row, new Color(0.14f, 0.16f, 0.20f, 0.35f));
+
+            ModCatalogHelper.ModEntry? entry = null;
+            lookup?.TryGetValue(pkg, out entry);
+
+            Rect iconRect = new(row.x + 2f, row.y + 2f, 24f, 24f);
+            ModCatalogHelper.DrawIconBox(iconRect, entry?.Meta, pkg, entry?.Name ?? pkg);
+
+            bool isScoped = scopedTargets.TryGetValue(pkg, out var targets) && targets is { Count: > 0 };
+            const float scopeW = 92f;
+            const float removeW = 58f;
+            float textX = iconRect.xMax + 6f;
+            float textW = Math.Max(40f, row.width - textX - scopeW - removeW - 12f);
+            Text.Anchor = TextAnchor.MiddleLeft;
+            string line = entry != null
+                ? $"{entry.Name} ({pkg}){(entry.WorkshopId > 0 ? $" [工坊:{entry.WorkshopId}]" : "")}"
+                : $"{pkg} [本机未安装]";
+            GUI.color = entry != null ? Color.white : new Color(0.78f, 0.80f, 0.84f);
+            Rect labelRect = new(textX, row.y, textW, row.height);
+            Widgets.Label(labelRect, line.Truncate(textW));
+            Text.Anchor = TextAnchor.UpperLeft;
+            GUI.color = Color.white;
+
+            if (lookup != null && Mouse.IsOver(labelRect))
+                TooltipHandler.TipRegion(labelRect, ModCatalogHelper.BuildTooltipForId(pkg, lookup));
+
+            Rect scopeRect = new(row.xMax - removeW - scopeW - 6f, row.y + 2f, scopeW, row.height - 4f);
+            if (isScoped) GUI.color = new Color(1f, 0.86f, 0.56f);
+            string scopeText = isScoped ? $"指定 {targets!.Count} 人" : "全部玩家";
+            if (Widgets.ButtonText(scopeRect, scopeText))
+            {
+                string title = entry != null ? $"{entry.Name} ({pkg})" : pkg;
+                Find.WindowStack?.Add(new ModScopePlayerDialog(title, pkg, scopedTargets, knownPlayers));
+            }
+            GUI.color = Color.white;
+            if (Mouse.IsOver(scopeRect))
+            {
+                string tip = isScoped
+                    ? "仅对以下玩家禁用：\n" + string.Join("\n", targets!.OrderBy(x => x, StringComparer.OrdinalIgnoreCase))
+                    : "对所有非豁免玩家禁用。点击可切换为指定玩家。";
+                TooltipHandler.TipRegion(scopeRect, tip);
+            }
+
+            if (Widgets.ButtonText(new Rect(row.xMax - removeW, row.y + 2f, removeW, row.height - 4f), "移除"))
+            {
+                scopedTargets.Remove(pkg);
+                items.RemoveAt(i);
+                break;
+            }
+        }
+        Widgets.EndScrollView();
     }
 
     internal static void AddUnique(List<string> target, string rawId)
@@ -356,6 +513,136 @@ internal sealed class RoomOptionsDialog : Window
     }
 
     private static void Reject(string message) => Messages.Message(message, MessageTypeDefOf.RejectInput, false);
+}
+
+internal sealed class ModScopePlayerDialog : Window
+{
+    private readonly string _title;
+    private readonly string _packageId;
+    private readonly Dictionary<string, HashSet<string>> _store;
+    private readonly List<KnownPlayerRefDto> _players;
+    private readonly HashSet<string> _selected;
+    private bool _onlySelected;
+    private string _manualId = "";
+    private Vector2 _scroll;
+
+    public override Vector2 InitialSize => new(520f, 480f);
+
+    public ModScopePlayerDialog(
+        string title,
+        string packageId,
+        Dictionary<string, HashSet<string>> store,
+        List<KnownPlayerRefDto> knownPlayers)
+    {
+        _title = title;
+        _packageId = packageId.Trim().ToLowerInvariant();
+        _store = store;
+        _onlySelected = store.TryGetValue(_packageId, out var existing) && existing is { Count: > 0 };
+        _selected = _onlySelected
+            ? new HashSet<string>(existing!, StringComparer.OrdinalIgnoreCase)
+            : new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+
+        var merged = new Dictionary<string, KnownPlayerRefDto>(StringComparer.OrdinalIgnoreCase);
+        foreach (var p in knownPlayers)
+            if (!string.IsNullOrWhiteSpace(p.PlayerId)) merged[p.PlayerId] = p;
+        foreach (var sid in _selected)
+        {
+            if (!merged.ContainsKey(sid))
+                merged[sid] = new KnownPlayerRefDto { PlayerId = sid, DisplayName = sid, Online = false };
+        }
+        _players = merged.Values
+            .OrderByDescending(p => p.Online)
+            .ThenBy(p => p.DisplayName, StringComparer.OrdinalIgnoreCase)
+            .ToList();
+
+        doCloseX = true;
+        absorbInputAroundWindow = true;
+    }
+
+    public override void DoWindowContents(Rect rect)
+    {
+        Text.Font = GameFont.Medium;
+        Widgets.Label(new Rect(0, 0, rect.width, 32f), ("禁用范围 · " + _title).Truncate(rect.width));
+        Text.Font = GameFont.Small;
+
+        Rect modeRow = new(0, 38f, rect.width, 28f);
+        if (Widgets.ButtonText(modeRow.LeftHalf().ContractedBy(2f, 0f), !_onlySelected ? "【全部非豁免玩家】" : "全部非豁免玩家"))
+            _onlySelected = false;
+        if (Widgets.ButtonText(modeRow.RightHalf().ContractedBy(2f, 0f), _onlySelected ? $"【仅指定玩家 ({_selected.Count})】" : $"仅指定玩家 ({_selected.Count})"))
+            _onlySelected = true;
+
+        Rect body = new(0, 74f, rect.width, rect.height - 122f);
+        if (!_onlySelected)
+        {
+            Widgets.DrawMenuSection(body);
+            GUI.color = new Color(0.84f, 0.88f, 0.94f);
+            Widgets.Label(body.ContractedBy(14f), "当前设置为「对全部非豁免玩家禁用」。\n\n开启「管理员豁免禁用检查」时，管理员不受此禁用影响。\n切换到「仅指定玩家」后，可勾选特定玩家（如玩家 1、2、3），其他玩家仍可正常使用此模组。");
+            GUI.color = Color.white;
+        }
+        else
+        {
+            Rect addRow = new(body.x, body.y, body.width, 26f);
+            _manualId = Widgets.TextField(addRow.LeftPart(0.76f), _manualId);
+            if (Widgets.ButtonText(addRow.RightPart(0.22f), "添加玩家ID") && !string.IsNullOrWhiteSpace(_manualId))
+            {
+                string id = _manualId.Trim();
+                _selected.Add(id);
+                if (!_players.Any(p => string.Equals(p.PlayerId, id, StringComparison.OrdinalIgnoreCase)))
+                    _players.Insert(0, new KnownPlayerRefDto { PlayerId = id, DisplayName = id, Online = false });
+                _manualId = "";
+            }
+            TooltipHandler.TipRegion(addRow, "输入 PlayerId 或 17 位 Steam64 ID");
+
+            Rect listBox = new(body.x, body.y + 34f, body.width, body.height - 34f);
+            Widgets.DrawMenuSection(listBox);
+            Rect inner = listBox.ContractedBy(6f);
+            if (_players.Count == 0)
+            {
+                Widgets.Label(inner, "暂无已知玩家记录，可在上方手动输入 PlayerId 或 Steam64 ID。");
+            }
+            else
+            {
+                Rect view = new(0, 0, inner.width - 16f, Math.Max(inner.height, _players.Count * 28f));
+                Widgets.BeginScrollView(inner, ref _scroll, view);
+                for (int i = 0; i < _players.Count; i++)
+                {
+                    var p = _players[i];
+                    bool check = _selected.Contains(p.PlayerId);
+                    bool next = check;
+                    string label = string.Equals(p.DisplayName, p.PlayerId, StringComparison.OrdinalIgnoreCase)
+                        ? p.PlayerId
+                        : $"{p.DisplayName}（{p.PlayerId}）";
+                    if (p.Online) label += " [在线]";
+                    Widgets.CheckboxLabeled(new Rect(4f, i * 28f, view.width - 8f, 24f), label.Truncate(view.width - 36f), ref next);
+                    if (next != check)
+                    {
+                        if (next) _selected.Add(p.PlayerId);
+                        else _selected.Remove(p.PlayerId);
+                    }
+                }
+                Widgets.EndScrollView();
+            }
+        }
+
+        if (Widgets.ButtonText(new Rect(0, rect.yMax - 36f, 96f, 36f), "取消")) Close();
+        if (Widgets.ButtonText(new Rect(rect.xMax - 120f, rect.yMax - 36f, 120f, 36f), "确定"))
+        {
+            if (_onlySelected)
+            {
+                if (_selected.Count == 0)
+                {
+                    Messages.Message("请至少选择或添加 1 名玩家，或切换为「全部非豁免玩家」。", MessageTypeDefOf.RejectInput, false);
+                    return;
+                }
+                _store[_packageId] = new HashSet<string>(_selected, StringComparer.OrdinalIgnoreCase);
+            }
+            else
+            {
+                _store.Remove(_packageId);
+            }
+            Close();
+        }
+    }
 }
 
 internal sealed class RoomPasswordDialog(string name, Action<string> connect) : Window

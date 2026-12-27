@@ -38,6 +38,67 @@ internal static class GravshipCoopGuard
         });
     }
 
+    internal static bool TryHandleDirectLaunchRequest(Map map, RemoteCommandPacket cmd)
+    {
+        if (cmd.DefName != "GravshipLaunchRequest") return false;
+        if (!ModsConfig.OdysseyActive)
+        {
+            RimSphereRuntime.Transport.Send(new RemoteReplyPacket
+            {
+                RequestId = cmd.RequestId,
+                SettlementKey = cmd.SettlementKey,
+                TargetPlayerId = cmd.SenderPlayerId,
+                Success = false,
+                Message = "房主未启用 Odyssey DLC，无法发射逆重飞船。"
+            });
+            return true;
+        }
+        int consoleId = cmd.ClickedThingIds.Count == 1 ? cmd.ClickedThingIds[0] : 0;
+        var console = consoleId > 0
+            ? map.listerThings.AllThings.FirstOrDefault(t => t.thingIDNumber == consoleId && t.TryGetComp<CompPilotConsole>() != null)
+            : null;
+        if (console == null || !console.Spawned)
+        {
+            RimSphereRuntime.Transport.Send(new RemoteReplyPacket
+            {
+                RequestId = cmd.RequestId,
+                SettlementKey = cmd.SettlementKey,
+                TargetPlayerId = cmd.SenderPlayerId,
+                Success = false,
+                Message = "飞船控制台已不可用。"
+            });
+            return true;
+        }
+        int requestedPawn = cmd.PawnIds.Count == 1 ? cmd.PawnIds[0] : 0;
+        var pawns = map.mapPawns.FreeColonistsSpawned
+            .Where(p => p.thingIDNumber == requestedPawn && !p.Dead && !p.Downed &&
+                        !Control.RemoteControlHost.IsPawnLockedToHost(p.thingIDNumber))
+            .ToList();
+        if (pawns.Count == 0)
+        {
+            pawns = map.mapPawns.FreeColonistsSpawned
+                .Where(p => !p.Dead && !p.Downed &&
+                            !Control.RemoteControlHost.IsPawnLockedToHost(p.thingIDNumber) &&
+                            p.skills?.GetSkill(SkillDefOf.Intellectual)?.TotallyDisabled != true)
+                .Take(1)
+                .ToList();
+        }
+        if (pawns.Count == 0)
+        {
+            RimSphereRuntime.Transport.Send(new RemoteReplyPacket
+            {
+                RequestId = cmd.RequestId,
+                SettlementKey = cmd.SettlementKey,
+                TargetPlayerId = cmd.SenderPlayerId,
+                Success = false,
+                Message = "没有可用于操作控制台的未锁定殖民者。"
+            });
+            return true;
+        }
+        var synthetic = new FloatMenuOption("PilotGravship".Translate().ToString(), () => { });
+        return TryInterceptHostPilotOrder(map, pawns, console.Position.ToVector3Shifted(), console.thingIDNumber, synthetic, cmd);
+    }
+
     internal static bool TryInterceptHostPilotOrder(
         Map map,
         List<Pawn> pawns,
@@ -292,6 +353,7 @@ internal static class GravshipCoopGuard
                         RequestId = Guid.NewGuid().ToString("N")[..10],
                         SettlementKey = ReplicaClientManager.ActiveSettlementKey,
                         Kind = RemoteCommandKind.FloatMenuInvoke,
+                        DefName = "GravshipLaunchRequest",
                         PawnIds = [pilotRemoteId],
                         ClickedThingIds = [consoleRemoteId],
                         ClickX = console.parent.Position.x + 0.5f,
@@ -300,10 +362,8 @@ internal static class GravshipCoopGuard
                     });
                 }
             };
-            if (!ReplicaClientManager.CurrentPermissions.HasFlag(ColonyPermissionFlags.RequestGravshipLaunch))
+            if (!ReplicaClientManager.CurrentPermissions.CanRequestGravshipLaunch())
                 button.Disable("需要房主授予「申请发射逆重飞船」权限（玩家列表 → 权限）");
-            else if (!ReplicaClientManager.CurrentPermissions.HasFlag(ColonyPermissionFlags.ControlHostPawns))
-                button.Disable("需要房主授予小人控制权限");
             yield return button;
         }
     }

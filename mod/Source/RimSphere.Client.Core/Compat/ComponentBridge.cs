@@ -176,9 +176,9 @@ internal static class ComponentBridge
     {
         if (!Mirror(b) || !RimSphereRuntime.IsConnected || Find.CurrentMap != b.Map ||
             !ReplicaClientManager.TryGetRemoteId(b, out int id)) return;
-        if (!ReplicaClientManager.CurrentPermissions.HasFlag(ColonyPermissionFlags.BuildAndPlan))
+        if (!ReplicaClientManager.CurrentPermissions.CanManageTurretsAndComponents())
         {
-            Messages.Message("房主没有开放建筑操作权限。", MessageTypeDefOf.RejectInput, false);
+            Messages.Message("房主没有开放建筑与模组组件操作权限。", MessageTypeDefOf.RejectInput, false);
             return;
         }
         Submit(b, id, key, desired, value);

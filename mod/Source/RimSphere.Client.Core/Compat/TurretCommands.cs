@@ -121,7 +121,7 @@ internal static partial class TurretSync
     }
 
     private static bool Authorized => ReplicaClientManager.ShouldIsolatePureCoopReplica && RimSphereRuntime.IsConnected &&
-        (ReplicaClientManager.CurrentPermissions & ColonyPermissionFlags.BuildAndPlan) != 0;
+        ReplicaClientManager.CurrentPermissions.CanManageTurretsAndComponents();
 
     private static void Send(Building_Turret t, Row row, string key, string value = "", LocalTargetInfo? target = null)
     {
@@ -212,7 +212,7 @@ internal static partial class TurretSync
         {
             var reload = Button(new Command_Action { action = () => Send(t, row, "reload", row.Selected) },
                 "装填", "UI/Buttons/Reload");
-            if ((ReplicaClientManager.CurrentPermissions & ColonyPermissionFlags.ControlHostPawns) == 0)
+            if (!ReplicaClientManager.CurrentPermissions.CanControlHostPawns())
                 reload.Disable("需要炮手控制权限。");
             yield return reload;
         }

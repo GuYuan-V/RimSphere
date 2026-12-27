@@ -265,7 +265,7 @@ internal static partial class TravelSync
 
     internal static string? Execute(Map map, RemoteCommandPacket cmd)
     {
-        if (!cmd.MayControlHostPawns || !TravelStatePacket.ValidOrder(cmd) ||
+        if (!TravelOrders.HasTravelPermission(cmd) || !TravelStatePacket.ValidOrder(cmd) ||
             ReplicaHostSampler.FriendlyStreamKey(map) != cmd.SettlementKey) return "无权控制这支队伍。";
         var group = Capture(map, cmd.SettlementKey).Groups.FirstOrDefault(g =>
             g.Kind.ToString() == cmd.DefName && g.Id == cmd.ClickedThingIds[0]);

@@ -72,7 +72,7 @@ internal static partial class ReplicaZoneSync
     }
 
     private static bool HasPawnControl => ReplicaClientManager.ShouldIsolatePureCoopReplica &&
-        (ReplicaClientManager.CurrentPermissions & ColonyPermissionFlags.ControlHostPawns) != 0;
+        ReplicaClientManager.CurrentPermissions.CanControlHostPawns();
 
     private static void ApplyAssignments(Map map, ReplicaZones.Assignment[] rows, bool same)
     {

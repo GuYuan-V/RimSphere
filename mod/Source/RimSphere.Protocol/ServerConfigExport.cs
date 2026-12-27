@@ -143,20 +143,27 @@ public static class ServerConfigExport
             CoopJoinRejectCooldownSeconds = Math.Clamp(src.CoopJoinRejectCooldownSeconds, 0, 3600),
             WorldParams = src.WorldParams ?? new WorldParamsDto(),
             RequiredMods = (src.RequiredMods ?? new List<ModDescriptor>()).Where(m => m != null && !string.IsNullOrWhiteSpace(m.PackageId)).ToList(),
-            ModPolicy = new ModPolicyConfig
-            {
-                RequireCoreLoadOrderMatch = src.ModPolicy?.RequireCoreLoadOrderMatch ?? true,
-                AutoAllowClientOptionalMods = src.ModPolicy?.AutoAllowClientOptionalMods ?? true,
-                ExemptAdminsFromBlockedMods = src.ModPolicy?.ExemptAdminsFromBlockedMods ?? true,
-                BlockedModIds = NormalizeModSet(src.ModPolicy?.BlockedModIds),
-                ClientOptionalAllowlist = NormalizeModSet(src.ModPolicy?.ClientOptionalAllowlist),
-                LocalizationIdMarkers = (src.ModPolicy?.LocalizationIdMarkers ?? new ModPolicyConfig().LocalizationIdMarkers).ToList()
-            },
+            ModPolicy = CloneModPolicy(src.ModPolicy),
             AdminPlayerIds = new HashSet<string>(
                 (src.AdminPlayerIds ?? Enumerable.Empty<string>()).Where(s => !string.IsNullOrWhiteSpace(s)).Select(s => s.Trim()),
                 StringComparer.OrdinalIgnoreCase)
         };
         return copy;
+    }
+
+    private static ModPolicyConfig CloneModPolicy(ModPolicyConfig? src)
+    {
+        var global = NormalizeModSet(src?.BlockedModIds);
+        return new ModPolicyConfig
+        {
+            RequireCoreLoadOrderMatch = src?.RequireCoreLoadOrderMatch ?? true,
+            AutoAllowClientOptionalMods = src?.AutoAllowClientOptionalMods ?? true,
+            ExemptAdminsFromBlockedMods = src?.ExemptAdminsFromBlockedMods ?? true,
+            BlockedModIds = global,
+            ScopedBlockedMods = ModPolicyConfig.NormalizeScopedBlockedMods(src?.ScopedBlockedMods, global),
+            ClientOptionalAllowlist = NormalizeModSet(src?.ClientOptionalAllowlist),
+            LocalizationIdMarkers = (src?.LocalizationIdMarkers ?? new ModPolicyConfig().LocalizationIdMarkers).ToList()
+        };
     }
 
     private static void Normalize(PortableServerConfig cfg)
@@ -178,6 +185,7 @@ public static class ServerConfigExport
             .ToList();
         cfg.ModPolicy ??= new ModPolicyConfig();
         cfg.ModPolicy.BlockedModIds = NormalizeModSet(cfg.ModPolicy.BlockedModIds);
+        cfg.ModPolicy.ScopedBlockedMods = ModPolicyConfig.NormalizeScopedBlockedMods(cfg.ModPolicy.ScopedBlockedMods, cfg.ModPolicy.BlockedModIds);
         cfg.ModPolicy.ClientOptionalAllowlist = NormalizeModSet(cfg.ModPolicy.ClientOptionalAllowlist);
         cfg.ModPolicy.LocalizationIdMarkers ??= new ModPolicyConfig().LocalizationIdMarkers;
         cfg.AdminPlayerIds = new HashSet<string>(

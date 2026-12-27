@@ -132,9 +132,9 @@ internal static class ReplicaResearchSync
             !ReferenceEquals(manager, Current.Game.researchManager)) return true;
         if (project == null || manager != projection || !RimSphereRuntime.IsConnected ||
             !ReplicaClientManager.HasActiveReplica) return false;
-        if ((ReplicaClientManager.CurrentPermissions & ColonyPermissionFlags.BuildAndPlan) == 0)
+        if (!ReplicaClientManager.CurrentPermissions.CanManageResearch())
         {
-            Messages.Message("没有更改研究项目的规划权限。", MessageTypeDefOf.RejectInput, false);
+            Messages.Message("没有研究项目管理权限。", MessageTypeDefOf.RejectInput, false);
             return false;
         }
         if (manager.IsCurrentProject(project) == start) return false;

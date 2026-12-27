@@ -201,6 +201,25 @@ public sealed class Round29AntiSpamAndLaunchPermTests
     [Fact]
     public async Task HostRevokeMembershipKicksLiveGuestAppliesCooldownAndPreservesWireCompat()
     {
+        // Legacy 8-bit wire-compat check (ext == 0 -> single trailing byte 1 for RevokeMembership)
+        var legacyPkt = new PermissionUpdatePacket
+        {
+            SettlementKey = "base",
+            TargetPlayerId = "p1",
+            Permissions = Rights.View | Rights.ControlHostPawns | Rights.BuildAndPlan | Rights.ManageLogistics
+        };
+        byte[] legacyBaseBytes = PacketRegistry.SerializePayload(legacyPkt);
+        var roundLegacyBase = Assert.IsType<PermissionUpdatePacket>(PacketRegistry.DeserializePayload(legacyPkt.Type, legacyBaseBytes));
+        Assert.False(roundLegacyBase.RevokeMembership);
+
+        legacyPkt.RevokeMembership = true;
+        byte[] legacyRevokeBytes = PacketRegistry.SerializePayload(legacyPkt);
+        Assert.Equal(legacyBaseBytes, legacyRevokeBytes[..^1]);
+        Assert.Equal(1, legacyRevokeBytes[^1]);
+        var roundLegacyRevoke = Assert.IsType<PermissionUpdatePacket>(PacketRegistry.DeserializePayload(legacyPkt.Type, legacyRevokeBytes));
+        Assert.True(roundLegacyRevoke.RevokeMembership);
+
+        // Granular DefaultCoopMember round-trip check
         var basePkt = new PermissionUpdatePacket
         {
             SettlementKey = "base",
@@ -210,13 +229,13 @@ public sealed class Round29AntiSpamAndLaunchPermTests
         byte[] baseBytes = PacketRegistry.SerializePayload(basePkt);
         var roundBase = Assert.IsType<PermissionUpdatePacket>(PacketRegistry.DeserializePayload(basePkt.Type, baseBytes));
         Assert.False(roundBase.RevokeMembership);
+        Assert.Equal(Rights.DefaultCoopMember, roundBase.Permissions);
 
         basePkt.RevokeMembership = true;
         byte[] revokeBytes = PacketRegistry.SerializePayload(basePkt);
-        Assert.Equal(baseBytes, revokeBytes[..^1]);
-        Assert.Equal(1, revokeBytes[^1]);
         var roundRevoke = Assert.IsType<PermissionUpdatePacket>(PacketRegistry.DeserializePayload(basePkt.Type, revokeBytes));
         Assert.True(roundRevoke.RevokeMembership);
+        Assert.Equal(Rights.DefaultCoopMember, roundRevoke.Permissions);
 
         await using var server = StartServer(cooldownSeconds: 30);
         using var host = new Peer(server.BoundPort, "Host");

@@ -112,7 +112,7 @@ internal static class ReplicaItemSync
     }
 
     internal static bool CanEdit(Map map, string settlement) => RimSphereRuntime.IsConnected &&
-        (ReplicaClientManager.CurrentPermissions & ColonyPermissionFlags.ManageLogistics) != 0 &&
+        ReplicaClientManager.CurrentPermissions.CanManageBillsAndForbid() &&
         map == ReplicaClientManager.ActiveMap && map == Find.CurrentMap && !map.Disposed &&
         map.Parent is LiveReplicaMapParent parent && !string.IsNullOrEmpty(settlement) &&
         parent.SettlementKey == settlement && ReplicaClientManager.ActiveSettlementKey == settlement;

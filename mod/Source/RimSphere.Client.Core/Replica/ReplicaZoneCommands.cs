@@ -14,8 +14,8 @@ internal static partial class ReplicaZoneSync
     {
         if (!Active(_map) || _applying) return;
         string? reason = null;
-        if ((ReplicaClientManager.CurrentPermissions & ColonyPermissionFlags.BuildAndPlan) == 0)
-            reason = "房主尚未授予规划权限。";
+        if (!ReplicaClientManager.CurrentPermissions.CanPlanZones())
+            reason = "房主尚未授予区域与储存权限。";
         else if (edit.Cells.Length > ReplicaZoneEdit.MaxEditCells)
             reason = $"单次划区最多支持 {ReplicaZoneEdit.MaxEditCells} 格。";
         else if (!edit.RequiresPlanning || !edit.Valid())

@@ -846,7 +846,26 @@ public static class RimSphereRuntime
         bool EnforceModPolicy = true,
         bool ExemptAdminsFromBlockedMods = true,
         List<string>? BlockedModIds = null,
-        List<string>? ClientOptionalAllowlist = null);
+        List<string>? ClientOptionalAllowlist = null,
+        Dictionary<string, List<string>>? ScopedBlockedMods = null);
+
+    private static Dictionary<string, List<string>> ReadScopedBlockedMods(JsonObject? obj)
+    {
+        var result = new Dictionary<string, List<string>>(StringComparer.OrdinalIgnoreCase);
+        if (obj?["ScopedBlockedMods"] is not JsonObject scoped) return result;
+        foreach (var kv in scoped)
+        {
+            if (string.IsNullOrWhiteSpace(kv.Key) || kv.Value is not JsonArray arr) continue;
+            var players = arr.Select(n => n?.GetValue<string>()?.Trim() ?? string.Empty)
+                .Where(s => s.Length > 0)
+                .Distinct(StringComparer.OrdinalIgnoreCase)
+                .OrderBy(s => s, StringComparer.OrdinalIgnoreCase)
+                .ToList();
+            if (players.Count > 0)
+                result[kv.Key.Trim().ToLowerInvariant()] = players;
+        }
+        return result;
+    }
 
     private static List<string> ReadStringList(JsonObject? obj, string key)
     {
@@ -887,7 +906,8 @@ public static class RimSphereRuntime
             root["EnforceModPolicy"]?.GetValue<bool>() ?? true,
             modPolicy?["ExemptAdminsFromBlockedMods"]?.GetValue<bool>() ?? true,
             ReadStringList(modPolicy, "BlockedModIds"),
-            allowList);
+            allowList,
+            ReadScopedBlockedMods(modPolicy));
     }
 
     public static bool TryLaunchLocalDedicatedServer(out string status, bool autoConnectHost = true, bool startNewWorldAfterConnect = false)
@@ -937,6 +957,15 @@ public static class RimSphereRuntime
                 policyObj["ExemptAdminsFromBlockedMods"] = options.ExemptAdminsFromBlockedMods;
                 if (options.BlockedModIds != null)
                     policyObj["BlockedModIds"] = JsonSerializer.SerializeToNode(options.BlockedModIds.Where(s => !string.IsNullOrWhiteSpace(s)).Select(s => s.Trim().ToLowerInvariant()).Distinct(StringComparer.OrdinalIgnoreCase).ToList());
+                if (options.ScopedBlockedMods != null)
+                {
+                    var normScoped = ModPolicyConfig.NormalizeScopedBlockedMods(options.ScopedBlockedMods,
+                        options.BlockedModIds != null
+                            ? new HashSet<string>(options.BlockedModIds.Select(s => s.Trim().ToLowerInvariant()), StringComparer.OrdinalIgnoreCase)
+                            : null)
+                        .ToDictionary(kv => kv.Key, kv => kv.Value.OrderBy(p => p, StringComparer.OrdinalIgnoreCase).ToList(), StringComparer.OrdinalIgnoreCase);
+                    policyObj["ScopedBlockedMods"] = JsonSerializer.SerializeToNode(normScoped);
+                }
                 if (options.ClientOptionalAllowlist != null)
                     policyObj["ClientOptionalAllowlist"] = JsonSerializer.SerializeToNode(options.ClientOptionalAllowlist.Where(s => !string.IsNullOrWhiteSpace(s)).Select(s => s.Trim().ToLowerInvariant()).Distinct(StringComparer.OrdinalIgnoreCase).ToList());
                 root["ModPolicy"] = policyObj;

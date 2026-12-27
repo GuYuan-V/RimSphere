@@ -32,6 +32,7 @@ public sealed partial class RimSphereSettings : ModSettings
     public float OnlineHudPosX = -1f;
     public float OnlineHudPosY = -1f;
     public List<string> BlockedCoopPlayers = new();
+    public List<string> PermissionPresets = new();
 
     public override void ExposeData()
     {
@@ -62,6 +63,8 @@ public sealed partial class RimSphereSettings : ModSettings
         Scribe_Values.Look(ref OnlineHudPosY, "onlineHudPosY", -1f);
         Scribe_Collections.Look(ref BlockedCoopPlayers, "blockedCoopPlayers", LookMode.Value);
         BlockedCoopPlayers ??= new List<string>();
+        Scribe_Collections.Look(ref PermissionPresets, "permissionPresets", LookMode.Value);
+        PermissionPresets ??= new List<string>();
     }
 
     public void EnsureDefaults()
@@ -158,7 +161,7 @@ public sealed class RimSphereMod : Mod
         LongEventHandler.ExecuteWhenFinished(Client.Compat.ModContentIndex.Begin);
         LongEventHandler.ExecuteWhenFinished(() => Settings.SyncSteamDefaults(writeIfChanged: true));
         AppDomain.CurrentDomain.ProcessExit += (_, _) => RimSphereRuntime.StopLocalDedicatedServer();
-        RimSphereLog.Info("CLIENT", $"星环共境 v6.26 loaded (RimWorld {VersionControl.CurrentVersionStringWithRev}, Protocol v{RimSphere.Protocol.ProtocolConstants.ProtocolVersion})");
+        RimSphereLog.Info("CLIENT", $"星环共境 v6.27 loaded (RimWorld {VersionControl.CurrentVersionStringWithRev}, Protocol v{RimSphere.Protocol.ProtocolConstants.ProtocolVersion})");
     }
 
     private static void DiscoverExternalCompatModules()

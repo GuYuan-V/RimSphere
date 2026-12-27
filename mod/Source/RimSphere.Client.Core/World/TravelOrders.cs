@@ -19,10 +19,21 @@ internal static class TravelOrders
     private static readonly ConditionalWeakTable<Game, Queue<(string Sender, string Id)>> Recent = new();
     [ThreadStatic] private static bool _launching;
 
+    internal static bool IsShuttleAction(string label) =>
+        label is "Board" or "Unload" or "RefuelFromCargo" or "LaunchFromMap" or "LaunchFromCaravan";
+
+    internal static bool HasTravelPermission(RemoteCommandPacket cmd)
+    {
+        bool shuttle = IsShuttleAction(cmd.Label);
+        if (UI.CoopAccess.TryGetMemberPermissions(cmd.SenderPlayerId, cmd.SettlementKey, out var perms))
+            return shuttle ? perms.CanUseShuttle() : perms.CanControlHostPawns();
+        return cmd.MayControlHostPawns;
+    }
+
     internal static string? Execute(Map map, RemoteCommandPacket cmd, TravelGroupDto group)
     {
         if (Current.ProgramState != ProgramState.Playing || Current.Game == null || map.Disposed ||
-            ReplicaClientManager.IsReplicaMap(map) || !cmd.MayControlHostPawns || group.Locked ||
+            ReplicaClientManager.IsReplicaMap(map) || !HasTravelPermission(cmd) || group.Locked ||
             string.IsNullOrEmpty(cmd.SenderPlayerId) ||
             !string.Equals(ReplicaHostSampler.FriendlyStreamKey(map), cmd.SettlementKey, StringComparison.OrdinalIgnoreCase))
             return "没有权限操作这支队伍。";
@@ -252,8 +263,8 @@ internal static class TravelOrders
             }
             else
             {
-                if (!UI.CoopAccess.CanRequestGravshipLaunch(cmd.SenderPlayerId, cmd.SettlementKey))
-                    return "需要房主在「权限」中授予「飞船/穿梭机进攻与访问据点」权限。";
+                if (!UI.CoopAccess.CanShuttleAttackOrVisit(cmd.SenderPlayerId, cmd.SettlementKey))
+                    return "需要房主在「权限」中授予「穿梭机进攻与访问据点」权限。";
                 if (cmd.PackedCells[2] != -1) return "目的地参数无效。";
                 if (Find.WorldObjects.AllWorldObjects.Any(o => o.Tile == destination &&
                         (!o.def.validLaunchTarget || o.RequiresSignalJammerToReach)))

@@ -40,6 +40,8 @@ internal sealed class ServerSettingsDialog : Window
     private string _warPrep = "15";
 
     private List<string> _blockedMods = new();
+    private readonly Dictionary<string, HashSet<string>> _scopedTargets = new(StringComparer.OrdinalIgnoreCase);
+    private List<KnownPlayerRefDto> _knownPlayers = new();
     private List<string> _optionalMods = new();
     private Dictionary<string, ModCatalogHelper.ModEntry>? _modLookup;
     private int _serverRequiredModsCount;
@@ -125,6 +127,16 @@ internal sealed class ServerSettingsDialog : Window
             _newColonyProt = dto.NewColonyProtectionHours.ToString();
             _warPrep = dto.WarPrepMinutes.ToString();
             _blockedMods = (dto.BlockedModIds ?? []).OrderBy(x => x, StringComparer.OrdinalIgnoreCase).ToList();
+            _scopedTargets.Clear();
+            foreach (var (pkg, players) in ModPolicyConfig.NormalizeScopedBlockedMods(dto.ScopedBlockedMods,
+                         new HashSet<string>(_blockedMods, StringComparer.OrdinalIgnoreCase)))
+            {
+                _scopedTargets[pkg] = players;
+                if (!_blockedMods.Any(x => string.Equals(x, pkg, StringComparison.OrdinalIgnoreCase)))
+                    _blockedMods.Add(pkg);
+            }
+            _blockedMods.Sort(StringComparer.OrdinalIgnoreCase);
+            _knownPlayers = dto.KnownPlayers ?? new();
             _optionalMods = (dto.ClientOptionalAllowlist ?? []).OrderBy(x => x, StringComparer.OrdinalIgnoreCase).ToList();
             _serverRequiredModsCount = dto.RequiredModsCount;
             _updateRequiredMods = false;
@@ -285,7 +297,8 @@ internal sealed class ServerSettingsDialog : Window
 
         _modLookup ??= ModCatalogHelper.BuildLookupByPackageId();
         float banH = Math.Max(95f, (rect.yMax - y - 102f) * 0.54f);
-        RoomOptionsDialog.DrawEditableList(new Rect(rect.x, y, rect.width, banH), _blockedMods, ref _banScroll, "暂无禁用模组。", _modLookup);
+        RoomOptionsDialog.DrawScopedBlockedList(new Rect(rect.x, y, rect.width, banH), _blockedMods, _scopedTargets, ref _banScroll,
+            "暂无禁用模组。", _modLookup, RoomOptionsDialog.MergeKnownPlayers(_knownPlayers));
         y += banH + 10f;
 
         GUI.color = new Color(0.68f, 0.92f, 0.80f);
@@ -314,6 +327,7 @@ internal sealed class ServerSettingsDialog : Window
         int.TryParse(_newColonyProt, out int prot);
         int.TryParse(_warPrep, out int prep);
         int maxPlayers = int.TryParse(_maxPlayers, out int mp) && mp is >= 1 and <= 256 ? mp : 32;
+        RoomOptionsDialog.SplitBlockedMods(_blockedMods, _scopedTargets, out var globalBans, out var scopedBans);
         return new ServerConfigExport.PortableServerConfig
         {
             ServerName = string.IsNullOrWhiteSpace(_serverName) ? "星环共境" : _serverName.Trim(),
@@ -333,7 +347,8 @@ internal sealed class ServerSettingsDialog : Window
                 RequireCoreLoadOrderMatch = _requireLoadOrder,
                 AutoAllowClientOptionalMods = _autoAllowOptional,
                 ExemptAdminsFromBlockedMods = _exemptAdmins,
-                BlockedModIds = new HashSet<string>(_blockedMods, StringComparer.OrdinalIgnoreCase),
+                BlockedModIds = new HashSet<string>(globalBans, StringComparer.OrdinalIgnoreCase),
+                ScopedBlockedMods = ModPolicyConfig.NormalizeScopedBlockedMods(scopedBans),
                 ClientOptionalAllowlist = new HashSet<string>(_optionalMods, StringComparer.OrdinalIgnoreCase)
             }
         };
@@ -359,6 +374,14 @@ internal sealed class ServerSettingsDialog : Window
         _newColonyProt = cfg.NewColonyProtectionHours.ToString();
         _warPrep = cfg.WarPrepMinutes.ToString();
         _blockedMods = cfg.ModPolicy.BlockedModIds.OrderBy(x => x, StringComparer.OrdinalIgnoreCase).ToList();
+        _scopedTargets.Clear();
+        foreach (var (pkg, players) in ModPolicyConfig.NormalizeScopedBlockedMods(cfg.ModPolicy.ScopedBlockedMods, cfg.ModPolicy.BlockedModIds))
+        {
+            _scopedTargets[pkg] = players;
+            if (!_blockedMods.Any(x => string.Equals(x, pkg, StringComparison.OrdinalIgnoreCase)))
+                _blockedMods.Add(pkg);
+        }
+        _blockedMods.Sort(StringComparer.OrdinalIgnoreCase);
         _optionalMods = cfg.ModPolicy.ClientOptionalAllowlist.OrderBy(x => x, StringComparer.OrdinalIgnoreCase).ToList();
         if (cfg.RequiredMods.Count > 0)
         {
@@ -377,6 +400,7 @@ internal sealed class ServerSettingsDialog : Window
         int.TryParse(_newColonyProt, out int prot);
         int.TryParse(_warPrep, out int prep);
 
+        RoomOptionsDialog.SplitBlockedMods(_blockedMods, _scopedTargets, out var globalBans, out var scopedBans);
         var dto = new ServerLiveConfigDto
         {
             ServerName = _serverName.Trim(),
@@ -390,7 +414,8 @@ internal sealed class ServerSettingsDialog : Window
             RequireCoreLoadOrderMatch = _requireLoadOrder,
             AutoAllowClientOptionalMods = _autoAllowOptional,
             ExemptAdminsFromBlockedMods = _exemptAdmins,
-            BlockedModIds = _blockedMods,
+            BlockedModIds = globalBans,
+            ScopedBlockedMods = scopedBans,
             ClientOptionalAllowlist = _optionalMods,
             CoopJoinRejectCooldownSeconds = Math.Clamp(cooldown, 0, 3600),
             NewColonyProtectionHours = Math.Clamp(prot, 0, 720),

@@ -193,6 +193,35 @@ public sealed class RimSphereServerHost : IAsyncDisposable
             session.Connection.TryEnqueueEncoded(frame);
     }
 
+    public List<KnownPlayerRefDto> GetKnownPlayersSnapshot()
+    {
+        var map = new Dictionary<string, KnownPlayerRefDto>(StringComparer.OrdinalIgnoreCase);
+        foreach (var session in _sessionsByPlayerId.Values)
+        {
+            if (string.IsNullOrWhiteSpace(session.PlayerId)) continue;
+            map[session.PlayerId] = new KnownPlayerRefDto
+            {
+                PlayerId = session.PlayerId,
+                DisplayName = session.DisplayName,
+                Online = true
+            };
+        }
+        foreach (var (pid, name) in Database.GetKnownPlayers(200))
+        {
+            if (string.IsNullOrWhiteSpace(pid) || map.ContainsKey(pid)) continue;
+            map[pid] = new KnownPlayerRefDto
+            {
+                PlayerId = pid,
+                DisplayName = name,
+                Online = false
+            };
+        }
+        return map.Values
+            .OrderByDescending(p => p.Online)
+            .ThenBy(p => p.DisplayName, StringComparer.OrdinalIgnoreCase)
+            .ToList();
+    }
+
     public (bool Ok, string Message) ApplyLiveConfigUpdate(ServerLiveConfigDto dto, string actorId)
     {
         if (dto == null) return (false, "配置数据为空。");
@@ -214,6 +243,8 @@ public sealed class RimSphereServerHost : IAsyncDisposable
         Config.ModPolicy.BlockedModIds = new HashSet<string>(
             (dto.BlockedModIds ?? []).Where(s => !string.IsNullOrWhiteSpace(s)).Select(s => s.Trim().ToLowerInvariant()),
             StringComparer.OrdinalIgnoreCase);
+        Config.ModPolicy.ScopedBlockedMods = ModPolicyConfig.NormalizeScopedBlockedMods(
+            dto.ScopedBlockedMods, Config.ModPolicy.BlockedModIds);
         Config.ModPolicy.ClientOptionalAllowlist = new HashSet<string>(
             (dto.ClientOptionalAllowlist ?? []).Where(s => !string.IsNullOrWhiteSpace(s)).Select(s => s.Trim().ToLowerInvariant()),
             StringComparer.OrdinalIgnoreCase);
@@ -233,7 +264,7 @@ public sealed class RimSphereServerHost : IAsyncDisposable
 
         bool saved = Config.SaveIfBound();
         Database.WriteAudit("INFO", "SERVER_CONFIG", actorId,
-            $"Updated server config: name='{Config.ServerName}', max={Config.MaxPlayers}, blockDev={Config.BlockDevMode}, enforceMods={Config.EnforceModPolicy}, bannedMods={Config.ModPolicy.BlockedModIds.Count}, requiredMods={Config.RequiredMods.Count}, saved={saved}.");
+            $"Updated server config: name='{Config.ServerName}', max={Config.MaxPlayers}, blockDev={Config.BlockDevMode}, enforceMods={Config.EnforceModPolicy}, bannedMods={Config.ModPolicy.BlockedModIds.Count}, scopedBannedMods={Config.ModPolicy.ScopedBlockedMods.Count}, requiredMods={Config.RequiredMods.Count}, saved={saved}.");
 
         if (prevBlockDev != Config.BlockDevMode)
             BroadcastSystemNotice("DEVMODE_POLICY", Config.BlockDevMode ? "1" : "0", isWarning: false);
@@ -245,14 +276,15 @@ public sealed class RimSphereServerHost : IAsyncDisposable
 
     public int EnforceBlockedModsOnConnectedClients()
     {
-        if (Config.ModPolicy.BlockedModIds.Count == 0) return 0;
+        if (!Config.ModPolicy.HasAnyBlockedRules) return 0;
         var toKick = new List<(string PlayerId, string Names)>();
         foreach (var session in _sessionsByPlayerId.Values)
         {
-            if (session.Role >= PlayerRole.Admin && Config.ModPolicy.ExemptAdminsFromBlockedMods)
+            bool sessionAdmin = session.Role >= PlayerRole.Admin;
+            if (sessionAdmin && Config.ModPolicy.ExemptAdminsFromBlockedMods)
                 continue;
             var hit = session.ActiveMods
-                .Where(m => Config.ModPolicy.IsBlocked(m.PackageId))
+                .Where(m => Config.ModPolicy.IsBlockedForPlayer(m.PackageId, session.PlayerId, sessionAdmin))
                 .Select(m => $"{m.Name}({m.PackageId})")
                 .Distinct(StringComparer.OrdinalIgnoreCase)
                 .ToList();
@@ -500,9 +532,9 @@ public sealed class RimSphereServerHost : IAsyncDisposable
 
         int allowedClientOptional = 0;
         var requiredToCheck = Config.EnforceModPolicy ? Config.RequiredMods : [];
-        if (requiredToCheck.Count > 0 || Config.ModPolicy.BlockedModIds.Count > 0)
+        if (requiredToCheck.Count > 0 || Config.ModPolicy.HasAnyBlockedRules)
         {
-            ModCompatibilityReport report = ModPolicyEvaluator.Evaluate(requiredToCheck, hello.ActiveMods, Config.ModPolicy, isAdmin);
+            ModCompatibilityReport report = ModPolicyEvaluator.Evaluate(requiredToCheck, hello.ActiveMods, Config.ModPolicy, isAdmin, hello.PlayerId);
             if (!report.IsCompatible)
             {
                 _log($"[RimSphere.Server] Rejected '{hello.DisplayName}' ({session.Connection.RemoteEndpoint}): ModMismatch - {report.Summary}");
@@ -511,7 +543,7 @@ public sealed class RimSphereServerHost : IAsyncDisposable
                     Reason = RejectReason.ModMismatch,
                     Detail = report.Summary,
                     ServerRequiredMods = requiredToCheck,
-                    BlockedModIds = Config.ModPolicy.BlockedModIds.ToList()
+                    BlockedModIds = Config.ModPolicy.GetEffectiveBlockedModsForPlayer(hello.PlayerId, isAdmin)
                 });
                 session.Connection.CloseAfterFlush();
                 return false;
@@ -1380,7 +1412,7 @@ public sealed class RimSphereServerHost : IAsyncDisposable
 
     private static ColonyPermissionFlags NormalizeGrant(ColonyPermissionFlags requested, bool allowDeveloper)
     {
-        var allowed = ColonyPermissionFlags.DefaultCoopMember | ColonyPermissionFlags.RequestGravshipLaunch;
+        var allowed = ColonyPermissionFlags.AllGrantableWithoutDev;
         if (allowDeveloper) allowed |= ColonyPermissionFlags.DeveloperTools;
         return (requested & allowed) | ColonyPermissionFlags.View;
     }
@@ -1459,11 +1491,16 @@ public sealed class RimSphereServerHost : IAsyncDisposable
         bool pawnOrder = cmd.Kind is RemoteCommandKind.DraftToggle or RemoteCommandKind.FireAtWillToggle
             or RemoteCommandKind.GotoCell or RemoteCommandKind.FloatMenuQuery or RemoteCommandKind.FloatMenuInvoke
             or RemoteCommandKind.QueryGizmos or RemoteCommandKind.TriggerGizmo;
-        bool authorized = pawnOrder
+        bool gravshipRequest = cmd.Kind == RemoteCommandKind.FloatMenuInvoke &&
+            cmd.DefName == "GravshipLaunchRequest" &&
+            member && perms.CanRequestGravshipLaunch() &&
+            cmd.ClickedThingIds.Count == 1 && cmd.ClickedThingIds[0] > 0 &&
+            cmd.PawnIds.Count == 1 && !string.IsNullOrEmpty(cmd.Label);
+        bool authorized = gravshipRequest || (pawnOrder
             ? cmd.PawnIds.Count > 0 && (cmd.MayControlHostPawns ||
               (perms.HasFlag(ColonyPermissionFlags.ControlOwnGuests) &&
                (!member || Database.HasActivePawnsAtSettlement(sender.PlayerId, cmd.SettlementKey))))
-            : member && HasPermissionForCommand(perms, cmd);
+            : member && HasPermissionForCommand(perms, cmd));
         if (host == sender || !authorized ||
             (cmd.Kind == RemoteCommandKind.EditTravel &&
                 (!sender.TravelReady || !host.TravelReady || !TravelStatePacket.ValidOrder(cmd))) ||
@@ -1702,23 +1739,37 @@ public sealed class RimSphereServerHost : IAsyncDisposable
     {
         RemoteCommandKind.RefreshColonyPanels or RemoteCommandKind.QueryComponents => perms.HasFlag(ColonyPermissionFlags.View),
         RemoteCommandKind.EditZone when cmd.ZoneEdit is { RequiresPawnControl: true } area
-            => perms.HasFlag(ColonyPermissionFlags.ControlHostPawns) && cmd.PawnIds.Count == 1 &&
+            => perms.CanControlHostPawns() && cmd.PawnIds.Count == 1 &&
                area.PawnId > 0 && area.PawnId == cmd.PawnIds[0],
         RemoteCommandKind.EditZone when cmd.ZoneEdit is { } zone
-            => cmd.PawnIds.Count == 0 && Enum.IsDefined(zone.Action) && perms.HasFlag(zone.RequiresPlanning
-                ? ColonyPermissionFlags.BuildAndPlan : ColonyPermissionFlags.ManageLogistics),
+            => cmd.PawnIds.Count == 0 && Enum.IsDefined(zone.Action) &&
+               (zone.RequiresPlanning ? perms.CanPlanZones() : perms.CanManageZonesAndStorage()),
         RemoteCommandKind.EditBed when cmd.Label is "Assign" or "Release"
-            => cmd.PawnIds.Count == 1 && perms.HasFlag(ColonyPermissionFlags.ManageLogistics | ColonyPermissionFlags.ControlHostPawns),
-        RemoteCommandKind.EditBed => cmd.PawnIds.Count == 0 && perms.HasFlag(ColonyPermissionFlags.ManageLogistics),
-        RemoteCommandKind.EditBill or RemoteCommandKind.EditGrower or RemoteCommandKind.ToggleForbid or RemoteCommandKind.SetWorkPriority
-            => perms.HasFlag(ColonyPermissionFlags.ManageLogistics),
-        RemoteCommandKind.EditPawn or RemoteCommandKind.EditTravel => perms.HasFlag(ColonyPermissionFlags.ControlHostPawns),
+            => cmd.PawnIds.Count == 1 && perms.CanManageZonesAndStorage() && perms.CanControlHostPawns(),
+        RemoteCommandKind.EditBed => cmd.PawnIds.Count == 0 && perms.CanManageZonesAndStorage(),
+        RemoteCommandKind.EditGrower => perms.CanManageZonesAndStorage(),
+        RemoteCommandKind.EditBill or RemoteCommandKind.ToggleForbid => perms.CanManageBillsAndForbid(),
+        RemoteCommandKind.SetWorkPriority => perms.CanManageWorkSchedule(),
+        RemoteCommandKind.EditPawn => perms.CanControlHostPawns(),
+        RemoteCommandKind.EditTravel => cmd.Label switch
+        {
+            "Move" or "Stop" => perms.CanControlHostPawns(),
+            "Board" or "Unload" or "RefuelFromCargo" or "LaunchFromMap" or "LaunchFromCaravan"
+                => perms.CanUseShuttle() && (string.IsNullOrEmpty(cmd.StuffDefName) || perms.CanShuttleAttackOrVisit()),
+            _ => false
+        },
         RemoteCommandKind.EditTurret when cmd.Label == "reload"
-            => perms.HasFlag(ColonyPermissionFlags.BuildAndPlan | ColonyPermissionFlags.ControlHostPawns),
-        RemoteCommandKind.DesignateBuild or RemoteCommandKind.DesignateOrder
-            or RemoteCommandKind.SetResearchProject or RemoteCommandKind.EditComponent or RemoteCommandKind.EditTurret
-            or RemoteCommandKind.EditQuest
-            => perms.HasFlag(ColonyPermissionFlags.BuildAndPlan),
+            => perms.CanManageTurretsAndComponents() && perms.CanControlHostPawns(),
+        RemoteCommandKind.EditTurret or RemoteCommandKind.EditComponent
+            => perms.CanManageTurretsAndComponents(),
+        RemoteCommandKind.SetResearchProject => perms.CanManageResearch(),
+        RemoteCommandKind.DesignateBuild or RemoteCommandKind.DesignateOrder => perms.CanBuildAndPlan(),
+        RemoteCommandKind.EditQuest => cmd.Label switch
+        {
+            "accept" => perms.CanAcceptQuests(),
+            "dismiss" or "undismiss" or "delete" => perms.CanCancelQuests(),
+            _ => false
+        },
         _ => false
     };
 
@@ -2069,7 +2120,7 @@ public sealed class RimSphereServerHost : IAsyncDisposable
     // ==================== ADVANCED REMOTE CO-OP LOGISTICS ====================
 
     private bool CanManageLogistics(ClientSession caller, string key) =>
-        IsCurrentMember(caller, key) && caller.CoopPermissions.HasFlag(ColonyPermissionFlags.ManageLogistics);
+        IsCurrentMember(caller, key) && caller.CoopPermissions.HasAnyLogisticsPermission();
 
     private void HandleRemoteLogisticsQuery(ClientSession caller, RemoteLogisticsQueryPacket req)
     {
@@ -2093,14 +2144,16 @@ public sealed class RimSphereServerHost : IAsyncDisposable
 
         // The older bill-by-index actions can target a different bill after a
         // reorder. Use the revision-checked EditBill command exclusively.
-        bool supported = mut.Kind switch
+        bool allowed = IsCurrentMember(caller, mut.SettlementKey) && mut.Kind switch
         {
-            LogisticsKind.WorkPriorities => mut.Action is "SetWork" or ReplicaWorkSchedule.ChangeMode
-                or ReplicaWorkSchedule.ChangeHours or ReplicaWorkSchedule.ChangePriority,
-            LogisticsKind.StoragePriority => mut.Action == "SetStoragePriority",
+            LogisticsKind.WorkPriorities => (mut.Action is "SetWork" or ReplicaWorkSchedule.ChangeMode
+                or ReplicaWorkSchedule.ChangeHours or ReplicaWorkSchedule.ChangePriority) &&
+                caller.CoopPermissions.CanManageWorkSchedule(),
+            LogisticsKind.StoragePriority => mut.Action == "SetStoragePriority" &&
+                caller.CoopPermissions.CanManageZonesAndStorage(),
             _ => false
         };
-        if (!supported || !CanManageLogistics(caller, mut.SettlementKey))
+        if (!allowed)
         {
             caller.Connection.TryEnqueue(new ServerNoticePacket { Code = "PERM_DENIED", Message = "No logistics permission for this colony.", IsWarning = true });
             return;

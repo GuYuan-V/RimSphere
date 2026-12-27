@@ -17,7 +17,7 @@ internal static partial class ReplicaPawnSync
     {
         if (!RimSphereRuntime.IsConnected || active != p.Map || !Bindings.TryGetValue(p, out var binding) ||
             !ReplicaClientManager.TryGetPuppetState(p, out var puppet) || puppet.LockedToHost ||
-            (ReplicaClientManager.CurrentPermissions & ColonyPermissionFlags.ControlHostPawns) == 0)
+            !ReplicaClientManager.CurrentPermissions.CanControlHostPawns())
         {
             Messages.Message("人物未同步或没有操作权限。", MessageTypeDefOf.RejectInput, false);
             return false;

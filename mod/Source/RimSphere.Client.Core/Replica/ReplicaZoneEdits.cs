@@ -63,7 +63,7 @@ internal static partial class ReplicaZoneSync
             if (item.Target is StorageGroup group && !BoundGroup(group, item)) continue;
             try
             {
-                if ((ReplicaClientManager.CurrentPermissions & ColonyPermissionFlags.ManageLogistics) == 0)
+                if (!ReplicaClientManager.CurrentPermissions.CanManageZonesAndStorage())
                 {
                     Restore(item);
                     Messages.Message("房主尚未授予区域管理权限。", MessageTypeDefOf.RejectInput, false);

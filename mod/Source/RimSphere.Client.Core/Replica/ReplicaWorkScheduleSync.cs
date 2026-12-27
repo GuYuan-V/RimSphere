@@ -128,7 +128,7 @@ internal static class ReplicaWorkScheduleSync
     {
         if (!__state.CheckInput || _map == null || _map != ReplicaClientManager.ActiveMap) return;
         bool allowed = RimSphereRuntime.IsConnected && !string.IsNullOrEmpty(ReplicaClientManager.ActiveSettlementKey)
-            && (ReplicaClientManager.CurrentPermissions & ColonyPermissionFlags.ManageLogistics) != 0;
+            && ReplicaClientManager.CurrentPermissions.CanManageWorkSchedule();
         if (__state.IsWork && _manual != Current.Game.playSettings.useWorkPriorities)
         {
             if (allowed)

@@ -91,7 +91,7 @@ public sealed class ServerConfig
         return true;
     }
 
-    public ServerLiveConfigDto ToLiveDto() => new()
+    public ServerLiveConfigDto ToLiveDto(IReadOnlyList<KnownPlayerRefDto>? knownPlayers = null) => new()
     {
         ServerName = ServerName,
         ServerDescription = ServerDescription,
@@ -104,6 +104,13 @@ public sealed class ServerConfig
         AutoAllowClientOptionalMods = ModPolicy.AutoAllowClientOptionalMods,
         ExemptAdminsFromBlockedMods = ModPolicy.ExemptAdminsFromBlockedMods,
         BlockedModIds = ModPolicy.BlockedModIds.OrderBy(x => x, StringComparer.OrdinalIgnoreCase).ToList(),
+        ScopedBlockedMods = ModPolicyConfig.NormalizeScopedBlockedMods(ModPolicy.ScopedBlockedMods, ModPolicy.BlockedModIds)
+            .OrderBy(kv => kv.Key, StringComparer.OrdinalIgnoreCase)
+            .ToDictionary(
+                kv => kv.Key,
+                kv => kv.Value.OrderBy(p => p, StringComparer.OrdinalIgnoreCase).ToList(),
+                StringComparer.OrdinalIgnoreCase),
+        KnownPlayers = knownPlayers?.ToList() ?? new(),
         ClientOptionalAllowlist = ModPolicy.ClientOptionalAllowlist.OrderBy(x => x, StringComparer.OrdinalIgnoreCase).ToList(),
         CoopJoinRejectCooldownSeconds = CoopJoinRejectCooldownSeconds,
         NewColonyProtectionHours = NewColonyProtectionHours,

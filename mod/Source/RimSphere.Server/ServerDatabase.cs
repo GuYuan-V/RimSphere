@@ -1695,6 +1695,21 @@ public sealed class ServerDatabase : IDisposable
         ProtectionUntilUnix = r.GetInt64(11)
     };
 
+    public List<(string PlayerId, string DisplayName)> GetKnownPlayers(int limit = 200)
+    {
+        var result = new List<(string PlayerId, string DisplayName)>();
+        lock (_dbLock)
+        {
+            using var cmd = _conn.CreateCommand();
+            cmd.CommandText = "SELECT player_id, display_name FROM players ORDER BY last_seen DESC LIMIT $limit";
+            cmd.Parameters.AddWithValue("$limit", Math.Clamp(limit, 1, 1000));
+            using var reader = cmd.ExecuteReader();
+            while (reader.Read())
+                result.Add((reader.GetString(0), reader.GetString(1)));
+        }
+        return result;
+    }
+
     private long CountPlayersLocked()
     {
         using var cmd = _conn.CreateCommand();
