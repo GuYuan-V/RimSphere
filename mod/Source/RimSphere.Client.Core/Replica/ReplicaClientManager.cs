@@ -1158,6 +1158,28 @@ public static partial class ReplicaClientManager
         return new IntVec3(cx, 0, cz);
     }
 
+    private sealed class ReplicaMirrorLetter : StandardLetter
+    {
+        public int MatchedQuestId = -1;
+
+        public override IEnumerable<DiaOption> Choices
+        {
+            get
+            {
+                yield return Option_Close;
+                if (MatchedQuestId >= 0 && ReplicaQuestSync.FindSynced(MatchedQuestId) != null)
+                {
+                    int targetId = MatchedQuestId;
+                    yield return new DiaOption("查看任务")
+                    {
+                        action = () => ReplicaQuestSync.OpenQuestInTab(targetId),
+                        resolveTree = true
+                    };
+                }
+            }
+        }
+    }
+
     private static void ResetLetterInbox()
     {
         inboxStack?.LettersListForReading.RemoveAll(ReplicaLetters.Contains);
@@ -1202,7 +1224,18 @@ public static partial class ReplicaClientManager
                     if (targetDef == null || targetDef.letterClass != typeof(StandardLetter))
                         targetDef = LetterDefOf.NeutralEvent;
 
-                    ChoiceLetter cl = LetterMaker.MakeLetter(dto.Label, dto.Text ?? string.Empty, targetDef);
+                    int matchedQuestId = -1;
+                    ReplicaQuestSync.TryMatchQuestForLetter(dto.Label, dto.Text, out matchedQuestId);
+                    var cl = new ReplicaMirrorLetter
+                    {
+                        ID = Find.UniqueIDsManager?.GetNextLetterID() ?? dto.Id,
+                        def = targetDef,
+                        Label = dto.Label,
+                        Text = dto.Text ?? string.Empty,
+                        arrivalTick = Find.TickManager?.TicksGame ?? 0,
+                        arrivalTime = Time.time,
+                        MatchedQuestId = matchedQuestId
+                    };
                     localLetters.Add(cl);
                     ReplicaLetters.Add(cl);
                     ReceivedLetterIds.Add(dto.Id);

@@ -4,6 +4,7 @@ using HarmonyLib;
 using RimSphere.Client.Control;
 using RimSphere.Protocol;
 using RimWorld;
+using RimWorld.Planet;
 using UnityEngine;
 using Verse;
 using Verse.Sound;
@@ -65,6 +66,45 @@ internal static class ReplicaQuestSync
             if (Synced[i].Id == id)
                 return Synced[i];
         return null;
+    }
+
+    internal static bool TryMatchQuestForLetter(string? label, string? text, out int questId)
+    {
+        questId = -1;
+        if (Synced.Count == 0 || (string.IsNullOrWhiteSpace(label) && string.IsNullOrWhiteSpace(text)))
+            return false;
+
+        int bestLen = 0;
+        for (int i = 0; i < Synced.Count; i++)
+        {
+            var q = Synced[i];
+            if (string.IsNullOrEmpty(q.Name) || q.Name.Length < 2) continue;
+            bool match =
+                (!string.IsNullOrEmpty(label) && (label.IndexOf(q.Name, StringComparison.OrdinalIgnoreCase) >= 0 ||
+                                                  (label.Length >= 4 && q.Name.IndexOf(label, StringComparison.OrdinalIgnoreCase) >= 0))) ||
+                (!string.IsNullOrEmpty(text) && text.IndexOf(q.Name, StringComparison.OrdinalIgnoreCase) >= 0);
+            if (match && q.Name.Length > bestLen)
+            {
+                bestLen = q.Name.Length;
+                questId = q.Id;
+            }
+        }
+        return questId >= 0;
+    }
+
+    internal static void OpenQuestInTab(int questId)
+    {
+        var q = FindSynced(questId);
+        if (q == null) return;
+        var st = (QuestState)q.State;
+        bool dismissed = (q.Flags & ReplicaQuestFlags.Dismissed) != 0;
+        if (dismissed || IsHistorical(st)) _curTab = QuestsTab.Historical;
+        else if (st == QuestState.NotYetAccepted) _curTab = QuestsTab.Available;
+        else _curTab = QuestsTab.Active;
+        _selectedId = questId;
+        _detailScroll = Vector2.zero;
+        if (MainButtonDefOf.Quests is { } btn && !btn.Worker.Disabled)
+            Find.MainTabsRoot?.SetCurrentTab(btn);
     }
 
     internal static void ForceNextCapture(Map? map)
@@ -254,17 +294,23 @@ internal static class ReplicaQuestSync
             ActiveExpiryInfo = Clip(BuildActiveExpiryInfo(q), ReplicaQuests.MaxShortTextLength)
         };
 
-        // Primary jump target on the hosted map (if any)
+        // Primary jump target on the hosted map and/or world map (if any)
         try
         {
             foreach (var target in q.QuestLookTargets)
             {
-                if (target.Map == map && target.Cell.InBounds(map))
+                if (entry.JumpCellX < 0 && target.Map == map && target.Cell.InBounds(map))
                 {
                     entry.JumpCellX = target.Cell.x;
                     entry.JumpCellZ = target.Cell.z;
-                    break;
                 }
+                if (entry.JumpWorldTileId < 0 && target.IsWorldTarget && target.Tile.Valid && target.Tile.tileId >= 0)
+                {
+                    entry.JumpWorldTileId = target.Tile.tileId;
+                    entry.Flags |= ReplicaQuestFlags.HasWorldTile;
+                }
+                if (entry.JumpCellX >= 0 && entry.JumpWorldTileId >= 0)
+                    break;
             }
         }
         catch { }
@@ -312,7 +358,7 @@ internal static class ReplicaQuestSync
                     var rew = ch.rewards[r];
                     if (rew == null) continue;
                     try { totalVal += Math.Max(0f, rew.TotalMarketValue); } catch { }
-                    ExtractRewardLines(rew, dto.RewardLines);
+                    ExtractRewardLines(rew, dto.RewardLines, dto.RewardDefs);
                 }
                 dto.TotalMarketValue = totalVal;
                 entry.Choices.Add(dto);
@@ -383,7 +429,7 @@ internal static class ReplicaQuestSync
         return sb.ToString();
     }
 
-    private static void ExtractRewardLines(Reward rew, List<string> lines)
+    private static void ExtractRewardLines(Reward rew, List<string> lines, List<string> rewardDefs)
     {
         if (lines.Count >= ReplicaQuests.MaxRewardLinesPerChoice) return;
         try
@@ -396,7 +442,13 @@ internal static class ReplicaQuestSync
                         for (int i = 0; i < ri.items.Count && lines.Count < ReplicaQuests.MaxRewardLinesPerChoice; i++)
                         {
                             var t = ri.items[i];
-                            if (t != null) lines.Add(Clip(t.LabelCap, ReplicaQuests.MaxShortTextLength));
+                            if (t != null)
+                            {
+                                lines.Add(Clip(t.LabelCap, ReplicaQuests.MaxShortTextLength));
+                                var def = t.GetInnerIfMinified()?.def;
+                                if (def != null && !string.IsNullOrEmpty(def.defName) && rewardDefs.Count < ReplicaQuests.MaxRewardLinesPerChoice)
+                                    rewardDefs.Add(Clip(def.defName, ReplicaQuests.MaxNameLength));
+                            }
                         }
                         return;
                     }
@@ -677,12 +729,41 @@ internal static class ReplicaQuestSync
             outRect.xMax += 6f;
             Rect viewRect = new(0f, 0f, outRect.width - 16f, Filtered.Count * 32f);
             Widgets.BeginScrollView(outRect, ref _listScroll, viewRect);
-            float y = 0f;
+            var visibleIds = new HashSet<int>();
+            var childrenByParent = new Dictionary<int, List<ReplicaQuestEntry>>();
             for (int i = 0; i < Filtered.Count; i++)
             {
-                DrawRow(new Rect(0f, y, viewRect.width - 4f, 32f), Filtered[i], nowTick);
-                y += 32f;
+                var fq = Filtered[i];
+                visibleIds.Add(fq.Id);
+                if (fq.ParentId >= 0)
+                {
+                    if (!childrenByParent.TryGetValue(fq.ParentId, out var kids))
+                        childrenByParent[fq.ParentId] = kids = [];
+                    kids.Add(fq);
+                }
             }
+            var visited = new HashSet<int>();
+            float y = 0f;
+            void DrawTree(ReplicaQuestEntry node, int depth)
+            {
+                if (!visited.Add(node.Id)) return;
+                float indent = Math.Min(depth, 4) * 10f;
+                DrawRow(new Rect(indent, y, Math.Max(40f, viewRect.width - 4f - indent), 32f), node, nowTick);
+                y += 32f;
+                if (childrenByParent.TryGetValue(node.Id, out var kids))
+                {
+                    for (int k = 0; k < kids.Count; k++)
+                        DrawTree(kids[k], depth + 1);
+                }
+            }
+            for (int i = 0; i < Filtered.Count; i++)
+            {
+                var fq = Filtered[i];
+                if (fq.ParentId >= 0 && visibleIds.Contains(fq.ParentId)) continue;
+                DrawTree(fq, 0);
+            }
+            for (int i = 0; i < Filtered.Count; i++)
+                DrawTree(Filtered[i], 0);
             Widgets.EndScrollView();
         }
 
@@ -831,8 +912,16 @@ internal static class ReplicaQuestSync
                 string text = ch.RewardLines.Count > 0 ? string.Join("、", ch.RewardLines) : "（奖励详情见任务描述）";
                 if (ch.TotalMarketValue > 0f)
                     text += $"\n{"TotalValue".Translate(ch.TotalMarketValue.ToStringMoney("F0"))}";
-                float textW = st == QuestState.NotYetAccepted ? viewDetail.width - 124f : viewDetail.width - 20f;
-                float cardH = Math.Max(42f, Text.CalcHeight(text, textW) + 16f);
+                var resolvedDefs = new List<ThingDef>();
+                for (int d = 0; d < ch.RewardDefs.Count; d++)
+                {
+                    var td = DefDatabase<ThingDef>.GetNamedSilentFail(ch.RewardDefs[d]);
+                    if (td != null) resolvedDefs.Add(td);
+                }
+                float iconRowH = resolvedDefs.Count > 0 ? 28f : 0f;
+                float textX = st == QuestState.NotYetAccepted ? 112f : 10f;
+                float textW = viewDetail.width - textX - 10f;
+                float cardH = Math.Max(42f, iconRowH + Text.CalcHeight(text, textW) + 16f);
                 Rect card = new(0f, curY, viewDetail.width, cardH);
                 Widgets.DrawBoxSolid(card, new Color(0.13f, 0.13f, 0.13f));
                 if (st == QuestState.NotYetAccepted)
@@ -842,31 +931,53 @@ internal static class ReplicaQuestSync
                     if (Widgets.ButtonText(acceptBtn, "AcceptQuestFor".Translate() + ":"))
                         PromptAccept(selected, ch.Index, ch.RequiresAccepter);
                     GUI.color = Color.white;
-                    Widgets.Label(new Rect(card.x + 112f, card.y + 8f, textW, cardH - 16f), text);
                 }
-                else
+                float contentY = card.y + 8f;
+                if (resolvedDefs.Count > 0)
                 {
-                    Widgets.Label(new Rect(card.x + 10f, card.y + 8f, textW, cardH - 16f), text);
+                    float ix = card.x + textX;
+                    for (int r = 0; r < resolvedDefs.Count && ix + 24f <= card.xMax - 6f; r++)
+                    {
+                        var td = resolvedDefs[r];
+                        var ir = new Rect(ix, contentY, 22f, 22f);
+                        try { Widgets.ThingIcon(ir, td); } catch { }
+                        TooltipHandler.TipRegion(ir, td.LabelCap);
+                        ix += 26f;
+                    }
+                    contentY += iconRowH;
                 }
+                Widgets.Label(new Rect(card.x + textX, contentY, textW, card.yMax - contentY - 4f), text);
                 curY += cardH + 8f;
             }
         }
 
-        // Jump to target on replica map
+        // Jump to target on replica map and/or world map
+        float jumpX = 0f;
+        bool drewJump = false;
         if (selected.JumpCellX >= 0 && selected.JumpCellZ >= 0 && ReplicaClientManager.ActiveMap is { } repMap)
         {
             var jumpCell = new IntVec3(selected.JumpCellX, 0, selected.JumpCellZ);
             if (jumpCell.InBounds(repMap))
             {
-                curY += 12f;
-                if (Widgets.ButtonText(new Rect(0f, curY, 180f, 26f), "跳转至任务目标"))
+                if (!drewJump) { curY += 12f; drewJump = true; }
+                if (Widgets.ButtonText(new Rect(jumpX, curY, 160f, 26f), "跳转至任务目标"))
                 {
                     Find.CameraDriver?.JumpToCurrentMapLoc(jumpCell);
                     Find.MainTabsRoot?.EscapeCurrentTab();
                 }
-                curY += 30f;
+                jumpX += 168f;
             }
         }
+        if (selected.JumpWorldTileId >= 0)
+        {
+            if (!drewJump) { curY += 12f; drewJump = true; }
+            if (Widgets.ButtonText(new Rect(jumpX, curY, 160f, 26f), "在世界地图查看"))
+            {
+                CameraJumper.TryJump(new GlobalTargetInfo(new PlanetTile(selected.JumpWorldTileId)));
+                Find.MainTabsRoot?.EscapeCurrentTab();
+            }
+        }
+        if (drewJump) curY += 30f;
 
         _lastDetailHeight = curY + 16f;
         Widgets.EndScrollView();

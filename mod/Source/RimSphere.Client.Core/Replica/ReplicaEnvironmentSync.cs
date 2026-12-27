@@ -62,6 +62,7 @@ internal static class ReplicaEnvironmentSync
         ReplicaModFleckSync.ResetHostMap(map);
         ReplicaModVisualThingSync.ResetHostMap(map);
         ReplicaQuestSync.ResetHostMap(map);
+        ReplicaModStateSync.ResetHostMap(map);
     }
 
     private const int FastGasDeltaCap = 512;
@@ -310,6 +311,13 @@ internal static class ReplicaEnvironmentSync
                 env.VisualThings.AddRange(initVisuals);
                 env.Flags2 |= ReplicaEnvironmentFlags2.HasVisualThings | ReplicaEnvironmentFlags2.VisualFull;
             }
+            // Standalone third-party quest/journal/progression GameComponents & WorldComponents
+            var initModStates = ReplicaModStateSync.Capture(map, initial: true, now);
+            if (initModStates is { Count: > 0 })
+            {
+                env.ModStateComponents.AddRange(initModStates);
+                env.Flags2 |= ReplicaEnvironmentFlags2.HasModStateComponents;
+            }
             if (seedState)
             {
                 state.SentConditions = conds;
@@ -464,6 +472,12 @@ internal static class ReplicaEnvironmentSync
             delta.RemovedVisualIds.AddRange(visRemoved);
             delta.Flags2 |= ReplicaEnvironmentFlags2.HasVisualRemovals;
         }
+        var modStates = ReplicaModStateSync.Capture(map, initial: false, now);
+        if (modStates is { Count: > 0 })
+        {
+            delta.ModStateComponents.AddRange(modStates);
+            delta.Flags2 |= ReplicaEnvironmentFlags2.HasModStateComponents;
+        }
 
         return delta.IsEmpty ? null : delta;
     }
@@ -604,6 +618,12 @@ internal static class ReplicaEnvironmentSync
                 env.VisualThings,
                 env.RemovedVisualIds,
                 (env.Flags2 & ReplicaEnvironmentFlags2.VisualFull) != 0);
+        }
+
+        // 9. Generic standalone mod quest/journal/progression GameComponents & WorldComponents
+        if ((env.Flags2 & ReplicaEnvironmentFlags2.HasModStateComponents) != 0)
+        {
+            ReplicaModStateSync.Apply(map, env.ModStateComponents);
         }
     }
 

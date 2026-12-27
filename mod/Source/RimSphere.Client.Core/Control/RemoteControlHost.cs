@@ -70,6 +70,7 @@ public static partial class RemoteControlHost
                     break;
                 case RemoteCommandKind.RefreshColonyPanels:
                     ReplicaQuestSync.ForceNextCapture(map);
+                    ReplicaModStateSync.ForceNextCapture(map);
                     ReplicaHostSampler.RequestPanelRefresh(map);
                     return;
                 case RemoteCommandKind.DraftToggle:

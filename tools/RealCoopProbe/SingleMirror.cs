@@ -906,7 +906,8 @@ internal static partial class Trial
                 synced1.Name == "Probe Relic Quest" &&
                 synced1.State == (byte)QuestState.NotYetAccepted &&
                 synced1.Choices.Count == 1 &&
-                synced1.Choices[0].RewardLines.Count > 0;
+                synced1.Choices[0].RewardLines.Count > 0 &&
+                synced1.Choices[0].RewardDefs.Contains("Silver");
 
             // Execute dismiss on host -> sync update to replica
             prevShellProp.SetValue(null, null);
@@ -960,5 +961,48 @@ internal static partial class Trial
             qClear.Invoke(null, null);
             qReset.Invoke(null, [home]);
         }
+
+        // 9. Round 42: Generic standalone mod quest/progression state sync + XML ref scrubber
+        var msSync = typeof(Viewer).Assembly.GetType("RimSphere.Client.Replica.ReplicaModStateSync", true)!;
+        var msSanitize = AccessTools.Method(msSync, "SanitizeXmlForReplica")!;
+        var msCap = AccessTools.Method(msSync, "Capture")!;
+        var msApply = AccessTools.Method(msSync, "Apply")!;
+        var msReset = AccessTools.Method(msSync, "ResetHostMap")!;
+        string? scrubbed = (string?)msSanitize.Invoke(null, ["<c><bookDef>DemoBook</bookDef><boundQuest>Quest_14</boundQuest><other>Pawn_7</other></c>"]);
+        string? rejected = (string?)msSanitize.Invoke(null, ["<c><li Class=\"Verse.Pawn\">x</li></c>"]);
+        bool scrubOk = scrubbed != null &&
+            scrubbed.Contains("<bookDef>DemoBook</bookDef>", StringComparison.Ordinal) &&
+            scrubbed.Contains("<boundQuest>null</boundQuest>", StringComparison.Ordinal) &&
+            scrubbed.Contains("<other>null</other>", StringComparison.Ordinal) &&
+            rejected == null;
+
+        bool modCompOk = true;
+        var prevShell2 = prevShellProp.GetValue(null);
+        try
+        {
+            msReset.Invoke(null, [home]);
+            prevShellProp.SetValue(null, null);
+            var msCap1 = (List<ReplicaModMapComponent>?)msCap.Invoke(null, [home, true, 100f]);
+            var msCapIdle = (List<ReplicaModMapComponent>?)msCap.Invoke(null, [home, false, 105f]);
+            bool idleZero = msCapIdle == null || msCapIdle.Count == 0;
+            if (msCap1 is { Count: > 0 })
+            {
+                using var msw = new BinaryPackWriter();
+                var envMs = new ReplicaEnvironment { Flags2 = ReplicaEnvironmentFlags2.HasModStateComponents };
+                envMs.ModStateComponents.AddRange(msCap1);
+                ReplicaColonyStatus.Write(msw, new ReplicaColonyStatus { Environment = envMs });
+                var msr = new BinaryPackReader(msw.WrittenSpan);
+                var decMs = ReplicaColonyStatus.Read(ref msr)?.Environment?.ModStateComponents;
+                prevShellProp.SetValue(null, Current.Game);
+                msApply.Invoke(null, [replica, decMs]);
+            }
+            modCompOk = idleZero;
+        }
+        finally
+        {
+            prevShellProp.SetValue(null, prevShell2);
+            msReset.Invoke(null, [home]);
+        }
+        SingleAssert("MIRROR_MOD_STATE_COMP_SYNC", scrubOk && modCompOk);
     }
 }

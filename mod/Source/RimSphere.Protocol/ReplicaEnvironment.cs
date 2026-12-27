@@ -23,7 +23,8 @@ public enum ReplicaEnvironmentFlags2 : byte
     HasFlecks = 4,
     HasVisualThings = 8,
     HasVisualRemovals = 16,
-    VisualFull = 32
+    VisualFull = 32,
+    HasModStateComponents = 64
 }
 
 [Flags]
@@ -77,6 +78,8 @@ public sealed class ReplicaEnvironment
     public const int MaxConditions = 32;
     public const int MaxMapComponents = 16;
     public const int MaxMapComponentXmlLength = 16384;
+    public const int MaxModStateComponents = 8;
+    public const int MaxModStateXmlLength = 24576;
     public const int MaxFlecks = 32;
     public const int MaxVisualThings = 48;
     public const int MaxVisualRemovals = 64;
@@ -116,6 +119,7 @@ public sealed class ReplicaEnvironment
     public List<PollutionCell> PollutionDeltas { get; } = [];
     public List<ReplicaGameCondition> Conditions { get; } = [];
     public List<ReplicaModMapComponent> MapComponents { get; } = [];
+    public List<ReplicaModMapComponent> ModStateComponents { get; } = [];
     public List<ReplicaFleckEvent> Flecks { get; } = [];
     public List<ReplicaVisualThing> VisualThings { get; } = [];
     public List<int> RemovedVisualIds { get; } = [];
@@ -305,6 +309,19 @@ public sealed class ReplicaEnvironment
                 w.WriteVarInt32(RemovedVisualIds[i]);
         }
 
+        if ((Flags2 & ReplicaEnvironmentFlags2.HasModStateComponents) != 0)
+        {
+            Validate(ModStateComponents.Count <= MaxModStateComponents, "Too many mod state components.");
+            w.WriteVarUInt32((uint)ModStateComponents.Count);
+            foreach (var mc in ModStateComponents)
+            {
+                Validate(mc.TypeName is { Length: > 0 and <= MaxDefNameLength }, "Invalid mod state component typeName.");
+                Validate(mc.XmlPayload is { Length: > 0 and <= MaxModStateXmlLength }, "Invalid mod state component XML length.");
+                w.WriteString(mc.TypeName);
+                w.WriteString(mc.XmlPayload);
+            }
+        }
+
         if (w.Length > limit)
             w.Rewind(start);
     }
@@ -458,6 +475,20 @@ public sealed class ReplicaEnvironment
             Validate(count >= 0 && count <= MaxVisualRemovals, "Too many visual removals.");
             for (int i = 0; i < count; i++)
                 env.RemovedVisualIds.Add(probe.ReadVarInt32());
+        }
+
+        if ((env.Flags2 & ReplicaEnvironmentFlags2.HasModStateComponents) != 0)
+        {
+            int count = (int)probe.ReadVarUInt32();
+            Validate(count >= 0 && count <= MaxModStateComponents, "Too many mod state components.");
+            for (int i = 0; i < count; i++)
+            {
+                string typeName = probe.ReadString();
+                string xml = probe.ReadString();
+                Validate(typeName.Length is > 0 and <= MaxDefNameLength, "Invalid mod state component typeName.");
+                Validate(xml.Length is > 0 and <= MaxModStateXmlLength, "Invalid mod state component XML length.");
+                env.ModStateComponents.Add(new ReplicaModMapComponent(typeName, xml));
+            }
         }
 
         r = probe;
@@ -677,6 +708,22 @@ public sealed class ReplicaEnvironment
                 merged.Flags2 |= ReplicaEnvironmentFlags2.HasVisualRemovals;
                 foreach (var id in removedSet.Take(MaxVisualRemovals))
                     merged.RemovedVisualIds.Add(id);
+            }
+        }
+
+        // Generic mod quest/progression GameComponent & WorldComponent states (upsert by TypeName)
+        bool pMs = (prior.Flags2 & ReplicaEnvironmentFlags2.HasModStateComponents) != 0;
+        bool nMs = (next.Flags2 & ReplicaEnvironmentFlags2.HasModStateComponents) != 0;
+        if (pMs || nMs)
+        {
+            var byType = new Dictionary<string, ReplicaModMapComponent>(StringComparer.Ordinal);
+            foreach (var mc in prior.ModStateComponents) byType[mc.TypeName] = mc;
+            foreach (var mc in next.ModStateComponents) byType[mc.TypeName] = mc;
+            if (byType.Count > 0)
+            {
+                merged.Flags2 |= ReplicaEnvironmentFlags2.HasModStateComponents;
+                foreach (var mc in byType.Values.Take(MaxModStateComponents))
+                    merged.ModStateComponents.Add(mc);
             }
         }
 

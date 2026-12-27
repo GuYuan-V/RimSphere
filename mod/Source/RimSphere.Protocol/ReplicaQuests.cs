@@ -8,7 +8,8 @@ public enum ReplicaQuestFlags : byte
     Charity = 2,
     RequiresAccepter = 4,
     InitiallyAccepted = 8,
-    CanAccept = 16
+    CanAccept = 16,
+    HasWorldTile = 32
 }
 
 public sealed class ReplicaQuestChoice
@@ -17,6 +18,7 @@ public sealed class ReplicaQuestChoice
     public bool RequiresAccepter { get; set; }
     public float TotalMarketValue { get; set; }
     public List<string> RewardLines { get; } = [];
+    public List<string> RewardDefs { get; } = [];
 }
 
 public sealed class ReplicaQuestEntry
@@ -37,6 +39,7 @@ public sealed class ReplicaQuestEntry
     public string ActiveExpiryInfo { get; set; } = string.Empty;
     public int JumpCellX { get; set; } = -1;
     public int JumpCellZ { get; set; } = -1;
+    public int JumpWorldTileId { get; set; } = -1;
     public List<ReplicaQuestChoice> Choices { get; } = [];
 }
 
@@ -82,7 +85,9 @@ public sealed class ReplicaQuests
             w.WriteString(Clip(q.Name, MaxNameLength));
             w.WriteString(Clip(q.Description, MaxDescriptionLength));
             w.WriteByte(q.State);
-            w.WriteByte((byte)q.Flags);
+            var flags = q.Flags & ~ReplicaQuestFlags.HasWorldTile;
+            if (q.JumpWorldTileId >= 0) flags |= ReplicaQuestFlags.HasWorldTile;
+            w.WriteByte((byte)flags);
             w.WriteVarInt32(Math.Clamp(q.ChallengeRating, 0, 10));
             w.WriteVarInt32(q.AppearanceTick);
             w.WriteVarInt32(q.AcceptanceTick);
@@ -93,6 +98,8 @@ public sealed class ReplicaQuests
             w.WriteString(Clip(q.ActiveExpiryInfo, MaxShortTextLength));
             w.WriteVarInt32(q.JumpCellX);
             w.WriteVarInt32(q.JumpCellZ);
+            if ((flags & ReplicaQuestFlags.HasWorldTile) != 0)
+                w.WriteVarInt32(q.JumpWorldTileId);
 
             int cCount = Math.Min(q.Choices.Count, MaxChoicesPerQuest);
             w.WriteVarUInt32((uint)cCount);
@@ -106,6 +113,10 @@ public sealed class ReplicaQuests
                 w.WriteVarUInt32((uint)rCount);
                 for (int r = 0; r < rCount; r++)
                     w.WriteString(Clip(ch.RewardLines[r], MaxShortTextLength));
+                int dCount = Math.Min(ch.RewardDefs.Count, MaxRewardLinesPerChoice);
+                w.WriteVarUInt32((uint)dCount);
+                for (int d = 0; d < dCount; d++)
+                    w.WriteString(Clip(ch.RewardDefs[d], MaxNameLength));
             }
         }
 
@@ -144,6 +155,8 @@ public sealed class ReplicaQuests
                 JumpCellX = probe.ReadVarInt32(),
                 JumpCellZ = probe.ReadVarInt32()
             };
+            if ((q.Flags & ReplicaQuestFlags.HasWorldTile) != 0)
+                q.JumpWorldTileId = probe.ReadVarInt32();
             Validate(q.Name.Length <= MaxNameLength && q.Description.Length <= MaxDescriptionLength, "Oversized quest text.");
 
             int cCount = (int)probe.ReadVarUInt32();
@@ -163,6 +176,14 @@ public sealed class ReplicaQuests
                     string line = probe.ReadString();
                     Validate(line.Length <= MaxShortTextLength, "Oversized quest reward line.");
                     ch.RewardLines.Add(line);
+                }
+                int dCount = (int)probe.ReadVarUInt32();
+                Validate(dCount >= 0 && dCount <= MaxRewardLinesPerChoice, "Too many quest reward defs.");
+                for (int dl = 0; dl < dCount; dl++)
+                {
+                    string defName = probe.ReadString();
+                    Validate(defName.Length <= MaxNameLength, "Oversized quest reward def.");
+                    ch.RewardDefs.Add(defName);
                 }
                 q.Choices.Add(ch);
             }
