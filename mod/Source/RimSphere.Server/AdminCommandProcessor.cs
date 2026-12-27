@@ -28,7 +28,7 @@ public sealed class AdminCommandProcessor
         string cmd = parts[0].ToLowerInvariant();
         return cmd switch
         {
-            "help" => (true, "Commands: /status, /players, /kick <id>, /ban <id> [mins] [reason], /unban <id>, /mute <id> [mins], /role <id> <player|mod|admin|superadmin>, /audit [n], /prune <days>, /transfer-abort <txId>, /announce <msg>, /config get|set <json>, /modban list|add|remove [pkgId], /modallow list|add|remove [pkgId], /devmode on|off"),
+            "help" => (true, "Commands: /status, /players, /kick <id>, /ban <id> [mins] [reason], /unban <id>, /mute <id> [mins], /role <id> <player|mod|admin|superadmin>, /reset-token <id>, /audit [n], /prune <days>, /transfer-abort <txId>, /announce <msg>, /config get|set <json>, /modban list|add|remove [pkgId], /modallow list|add|remove [pkgId], /devmode on|off"),
             "status" => (true, _host.FormatStatusSummary()),
             "players" => HandlePlayers(),
             "kick" => Require(callerRole, PlayerRole.Moderator, () => HandleKick(parts, callerId)),
@@ -36,6 +36,7 @@ public sealed class AdminCommandProcessor
             "unban" => Require(callerRole, PlayerRole.Admin, () => HandleUnban(parts)),
             "mute" => Require(callerRole, PlayerRole.Moderator, () => HandleMute(parts)),
             "role" => Require(callerRole, PlayerRole.SuperAdmin, () => HandleRole(parts)),
+            "reset-token" => Require(callerRole, PlayerRole.Admin, () => HandleResetToken(parts)),
             "audit" => Require(callerRole, PlayerRole.Admin, () => HandleAudit(parts)),
             "prune" => Require(callerRole, PlayerRole.Admin, () => HandlePrune(parts)),
             "transfer-abort" => Require(callerRole, PlayerRole.Admin, () => HandleTransferAbort(parts)),
@@ -115,6 +116,15 @@ public sealed class AdminCommandProcessor
         if (role == null) return (false, "Invalid role.");
         bool ok = _host.Database.SetRole(parts[1], role.Value);
         return ok ? (true, $"Updated {parts[1]} to {role.Value}.") : (false, $"Player '{parts[1]}' not found.");
+    }
+
+    private (bool, string) HandleResetToken(string[] parts)
+    {
+        if (parts.Length < 2) return (false, "Usage: /reset-token <playerId>");
+        bool ok = _host.Database.ResetPlayerAuthToken(parts[1]);
+        return ok
+            ? (true, $"已重置 {parts[1]} 的登录令牌。该玩家下次登录时将自动签发新令牌，原有角色、信誉与殖民地保留不变。")
+            : (false, $"未找到玩家 '{parts[1]}'。");
     }
 
     private (bool, string) HandleAudit(string[] parts)

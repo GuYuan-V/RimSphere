@@ -17,6 +17,7 @@ public sealed class RimSphereClientTransport : IDisposable
     private sealed class Session(string endpoint, CancellationTokenSource? stop = null)
     {
         public readonly string Endpoint = endpoint;
+        public volatile string ResolvedEndpoint = string.Empty;
         public readonly CancellationTokenSource? Stop = stop;
         public readonly ConcurrentQueue<ClientTransportEvent> Events = new();
         public volatile RimSphereConnection? Connection;
@@ -54,9 +55,22 @@ public sealed class RimSphereClientTransport : IDisposable
     public int LastPingMs => PingMs;
     public int PeakPingMs => _session.PeakPingMs;
     public string Endpoint => _session.Endpoint;
+    public string ResolvedEndpoint => _session.ResolvedEndpoint;
     public BandwidthSnapshot Telemetry => _session.Connection?.Telemetry.GetSnapshot() ?? default;
 
-    public void Connect(string host, int port, HelloPacket hello, bool requirePublicAddress = false)
+    public static string CanonicalIpEndpoint(System.Net.IPEndPoint? ep)
+    {
+        if (ep == null) return string.Empty;
+        var ip = ep.Address.IsIPv4MappedToIPv6 ? ep.Address.MapToIPv4() : ep.Address;
+        return ServerAccounts.Address(ip.ToString(), ep.Port);
+    }
+
+    public void Connect(
+        string host,
+        int port,
+        HelloPacket hello,
+        bool requirePublicAddress = false,
+        Func<string, (string PlayerId, string AuthToken)>? fallbackAccountLookup = null)
     {
         var cts = new CancellationTokenSource();
         var token = cts.Token;
@@ -67,7 +81,7 @@ public sealed class RimSphereClientTransport : IDisposable
             _session = next;
             previous.Retire();
         }
-        _ = Task.Run(() => RunSessionAsync(next, host, port, hello, token, requirePublicAddress));
+        _ = Task.Run(() => RunSessionAsync(next, host, port, hello, token, requirePublicAddress, fallbackAccountLookup));
     }
 
     public bool Send(IPacket packet) => _session.Connection?.TryEnqueue(packet) == true;
@@ -105,7 +119,14 @@ public sealed class RimSphereClientTransport : IDisposable
         }
     }
 
-    private async Task RunSessionAsync(Session session, string host, int port, HelloPacket hello, CancellationToken ct, bool requirePublicAddress)
+    private async Task RunSessionAsync(
+        Session session,
+        string host,
+        int port,
+        HelloPacket hello,
+        CancellationToken ct,
+        bool requirePublicAddress,
+        Func<string, (string PlayerId, string AuthToken)>? fallbackAccountLookup)
     {
         TcpClient? tcp = null;
         RimSphereConnection? conn = null;
@@ -131,6 +152,19 @@ public sealed class RimSphereClientTransport : IDisposable
 
             conn = new RimSphereConnection(tcp);
             tcp = null; // Ownership transferred to RimSphereConnection.
+            string resolved = CanonicalIpEndpoint(conn.RemoteAddress);
+            session.ResolvedEndpoint = resolved;
+            if (string.IsNullOrEmpty(hello.AuthToken) && fallbackAccountLookup != null && !string.IsNullOrEmpty(resolved))
+            {
+                var fallback = fallbackAccountLookup(resolved);
+                if (!string.IsNullOrEmpty(fallback.AuthToken) &&
+                    (string.IsNullOrEmpty(hello.PlayerId) ||
+                     string.Equals(fallback.PlayerId, hello.PlayerId, StringComparison.OrdinalIgnoreCase)))
+                {
+                    hello.PlayerId = fallback.PlayerId;
+                    hello.AuthToken = fallback.AuthToken;
+                }
+            }
             lock (_sessionGate)
             {
                 if (session != _session || ct.IsCancellationRequested) return;

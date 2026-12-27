@@ -30,7 +30,7 @@ internal sealed class MainWindow : Window
     private readonly TextBox _portBox = new();
     private readonly TextBox _maxPlayersBox = new();
     private readonly TextBox _passwordBox = new() { PasswordChar = '*' };
-    private readonly CheckBox _lanCheck = new() { Content = "局域网发现" };
+    private readonly CheckBox _lanCheck = new() { Content = "允许局域网广播发现（仅同局域网 / 异地组网可见）" };
     private readonly CheckBox _blockDevCheck = new() { Content = "禁止普通玩家使用开发者模式" };
     private readonly CheckBox _enforceModsCheck = new() { Content = "核对核心模组一致" };
     private readonly CheckBox _orderCheck = new() { Content = "要求加载顺序一致" };
@@ -53,7 +53,7 @@ internal sealed class MainWindow : Window
     private readonly ObservableCollection<PlayerItem> _players = new();
     private readonly ListBox _playerList = new() { Height = 170 };
     private readonly TextBox _logBox = new() { IsReadOnly = true, AcceptsReturn = true, FontFamily = new FontFamily("Consolas, Monospace"), TextWrapping = TextWrapping.Wrap };
-    private readonly TextBox _cmdBox = new() { PlaceholderText = "输入管理命令，例如 /status、/modban add <PackageId>、/devmode off" };
+    private readonly TextBox _cmdBox = new() { PlaceholderText = "输入管理命令，例如 /status、/reset-token <id>、/modban add <PackageId>、/devmode off" };
     private readonly List<string> _logLines = new();
 
     private sealed record PlayerItem(string PlayerId, string Summary)
@@ -63,7 +63,7 @@ internal sealed class MainWindow : Window
 
     public MainWindow()
     {
-        Title = "星环共境服务端管理器 v6.27 (RimSphere Server GUI)";
+        Title = "星环共境服务端管理器 v6.28 (RimSphere Server GUI)";
         Width = 940;
         Height = 680;
         MinWidth = 780;
@@ -123,7 +123,7 @@ internal sealed class MainWindow : Window
                         Spacing = 2,
                         Children =
                         {
-                            new TextBlock { Text = "星环共境服务端管理器 v6.27", FontSize = 18, FontWeight = FontWeight.Bold },
+                            new TextBlock { Text = "星环共境服务端管理器 v6.28", FontSize = 18, FontWeight = FontWeight.Bold },
                             _statusBadge
                         }
                     }
@@ -152,6 +152,13 @@ internal sealed class MainWindow : Window
         panel.Children.Add(Row("房间密码（留空无密码）", _passwordBox));
         panel.Children.Add(new Separator { Margin = new Thickness(0, 4) });
         panel.Children.Add(_lanCheck);
+        panel.Children.Add(new TextBlock
+        {
+            Text = "说明：局域网广播不会穿透公网。公网玩家可直接输入 IP/域名连接；如需显示在 Steam 公开列表，请用管理员 Steam 游戏端连入本服后点「在 Steam 公开」。",
+            Opacity = 0.72,
+            TextWrapping = TextWrapping.Wrap,
+            Margin = new Thickness(24, -4, 0, 2)
+        });
         panel.Children.Add(_blockDevCheck);
         panel.Children.Add(_enforceModsCheck);
         panel.Children.Add(_orderCheck);

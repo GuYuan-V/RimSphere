@@ -289,12 +289,23 @@ public sealed class ServerDatabase : IDisposable
             string banReason = reader.GetString(6);
             reader.Close();
 
-            if (string.IsNullOrEmpty(presentedToken) || !CryptographicOperations.FixedTimeEquals(
-                    Encoding.UTF8.GetBytes(storedHash),
-                    Encoding.UTF8.GetBytes(HashToken(presentedToken))))
+            bool tokenReset = string.IsNullOrEmpty(storedHash);
+            string activeToken = presentedToken;
+            string nextHash = storedHash;
+            if (tokenReset)
+            {
+                activeToken = GenerateToken();
+                nextHash = HashToken(activeToken);
+                WriteAuditLocked("INFO", "AUTH_REISSUE", playerId, $"Reissued auth token for '{cleanName}' after admin reset.");
+            }
+            else if (string.IsNullOrEmpty(presentedToken) || !CryptographicOperations.FixedTimeEquals(
+                         Encoding.UTF8.GetBytes(storedHash),
+                         Encoding.UTF8.GetBytes(HashToken(presentedToken))))
             {
                 WriteAuditLocked("WARN", "AUTH", playerId, $"Failed token check for '{cleanName}'.");
-                return new AuthResult(false, RejectReason.AuthFailed, "Invalid authentication token for this PlayerId.", "", "", PlayerRole.Player, rep, false);
+                return new AuthResult(false, RejectReason.AuthFailed,
+                    "此玩家 ID 已在本服注册但登录令牌不匹配（若更换了域名/IP、重装系统或清除了本地配置，请更新客户端或联系管理员在服务端执行 /reset-token <玩家ID>）。",
+                    "", "", PlayerRole.Player, rep, false);
             }
 
             if (banUntil > now || banUntil == -1)
@@ -328,6 +339,7 @@ public sealed class ServerDatabase : IDisposable
             update.CommandText = """
                 UPDATE players
                 SET display_name = $name,
+                    auth_token_hash = $hash,
                     role = $role,
                     last_save_guid = CASE WHEN $saveGuid != '' THEN $saveGuid ELSE last_save_guid END,
                     last_ticks_game = $ticks,
@@ -335,6 +347,7 @@ public sealed class ServerDatabase : IDisposable
                 WHERE player_id = $id
                 """;
             update.Parameters.AddWithValue("$name", cleanName);
+            update.Parameters.AddWithValue("$hash", nextHash);
             update.Parameters.AddWithValue("$role", (int)storedRole);
             update.Parameters.AddWithValue("$saveGuid", saveGuid ?? string.Empty);
             update.Parameters.AddWithValue("$ticks", Math.Max(0, nextTicks));
@@ -342,7 +355,32 @@ public sealed class ServerDatabase : IDisposable
             update.Parameters.AddWithValue("$id", playerId);
             update.ExecuteNonQuery();
 
-            return new AuthResult(true, RejectReason.Unknown, string.Empty, playerId, presentedToken, storedRole, rep, rollback);
+            return new AuthResult(true, RejectReason.Unknown, string.Empty, playerId, activeToken, storedRole, rep, rollback);
+        }
+    }
+
+    public bool ResetPlayerAuthToken(string playerId)
+    {
+        if (string.IsNullOrWhiteSpace(playerId)) return false;
+        string target = playerId.Trim();
+        lock (_dbLock)
+        {
+            using var cmd = _conn.CreateCommand();
+            cmd.CommandText = "UPDATE players SET auth_token_hash = '' WHERE player_id = $id";
+            cmd.Parameters.AddWithValue("$id", target);
+            int rows = cmd.ExecuteNonQuery();
+            if (rows == 0 && target.Length == 17 && target.All(char.IsAsciiDigit))
+            {
+                target = "steam_" + target;
+                cmd.Parameters["$id"].Value = target;
+                rows = cmd.ExecuteNonQuery();
+            }
+            if (rows > 0)
+            {
+                WriteAuditLocked("WARN", "AUTH_RESET", target, $"Admin cleared auth token hash for '{target}'.");
+                return true;
+            }
+            return false;
         }
     }
 

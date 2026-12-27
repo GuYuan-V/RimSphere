@@ -171,7 +171,7 @@ public static class RimSphereRuntime
             };
 
             RimSphereLog.Info("CLIENT", $"正在连接 {host}:{port}（玩家={hello.DisplayName}，模式={mode}，Mod={activeMods.Count}，场景={Current.ProgramState}）");
-            Transport.Connect(host, port, hello, viaSteam);
+            Transport.Connect(host, port, hello, viaSteam, resolved => RimSphereMod.Settings.AccountFor(resolved));
         }
         catch (Exception ex)
         {
@@ -408,6 +408,15 @@ public static class RimSphereRuntime
 
                 // Persist assigned account credentials for seamless reconnect on 10+ player long-running servers.
                 RimSphereMod.Settings.RememberAccount(ConnectionAddress, welcome.AssignedPlayerId, welcome.IssuedAuthToken);
+                string resolvedEndpoint = Transport.ResolvedEndpoint;
+                if (!string.IsNullOrEmpty(resolvedEndpoint) &&
+                    !string.Equals(resolvedEndpoint, ConnectionAddress, StringComparison.OrdinalIgnoreCase) &&
+                    ServerAccounts.TryParseAddress(resolvedEndpoint, out string resHost, out _) &&
+                    System.Net.IPAddress.TryParse(resHost, out var resIp) &&
+                    !System.Net.IPAddress.IsLoopback(resIp))
+                {
+                    RimSphereMod.Settings.RememberAccount(resolvedEndpoint, welcome.AssignedPlayerId, welcome.IssuedAuthToken);
+                }
                 RimSphereMod.Settings.Write();
                 if (_pendingListing != null && LocalServerRunning && ConnectionAddress == GetHostLocalConnectAddress())
                 {

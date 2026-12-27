@@ -178,7 +178,10 @@ public sealed class ModPolicyConfig
 
     private static string? TryExtractSteam64(string value)
     {
-        string s = value.StartsWith("steam:", StringComparison.OrdinalIgnoreCase) ? value[6..].Trim() : value.Trim();
+        string s = value.Trim();
+        if (s.StartsWith("steam_", StringComparison.OrdinalIgnoreCase) ||
+            s.StartsWith("steam:", StringComparison.OrdinalIgnoreCase))
+            s = s[6..].Trim();
         if (s.Length == 17 && s.All(char.IsDigit)) return s;
         return null;
     }

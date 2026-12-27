@@ -224,7 +224,7 @@ internal sealed class ServerSettingsDialog : Window
             _newPassword = GUI.PasswordField(pwdRow.RightPart(0.66f), _newPassword, '*');
         }
         list.GapLine();
-        list.CheckboxLabeled("局域网发现", ref _lanDiscovery);
+        list.CheckboxLabeled("局域网广播发现（仅同局域网/组网）", ref _lanDiscovery);
         list.CheckboxLabeled("禁止普通玩家使用开发者模式", ref _blockDevMode);
         list.CheckboxLabeled("核对核心模组一致", ref _enforceModPolicy);
         list.CheckboxLabeled("要求加载顺序一致", ref _requireLoadOrder);

@@ -15,13 +15,18 @@ public sealed class ServerAccounts
         public string AuthToken { get; set; } = "";
     }
 
+    private readonly object _gate = new();
     private readonly Dictionary<string, Identity> _accounts = new(StringComparer.Ordinal);
 
     public (string PlayerId, string AuthToken) AccountFor(string? address)
     {
-        if (TryParseAddress(address, out var host, out int port) &&
-            _accounts.TryGetValue(Address(host, port), out var account))
-            return (account.PlayerId, account.AuthToken);
+        if (!TryParseAddress(address, out var host, out int port)) return ("", "");
+        string key = Address(host, port);
+        lock (_gate)
+        {
+            if (_accounts.TryGetValue(key, out var account))
+                return (account.PlayerId, account.AuthToken);
+        }
         return ("", "");
     }
 
@@ -29,31 +34,39 @@ public sealed class ServerAccounts
     {
         if (string.IsNullOrWhiteSpace(playerId) || string.IsNullOrWhiteSpace(authToken) ||
             !TryParseAddress(address, out var host, out int port)) return;
-        _accounts[Address(host, port)] = new Identity { PlayerId = playerId, AuthToken = authToken };
+        string key = Address(host, port);
+        lock (_gate)
+            _accounts[key] = new Identity { PlayerId = playerId, AuthToken = authToken };
     }
 
-    public string Save() => JsonSerializer.Serialize(_accounts);
+    public string Save()
+    {
+        lock (_gate) return JsonSerializer.Serialize(_accounts);
+    }
 
     public void Load(string? saved, string? legacyAddress, string? legacyPlayerId, string? legacyAuthToken)
     {
-        _accounts.Clear();
-        // Only old profiles have no account table. Never fall back to these
-        // fields after a switch, even when the new table is empty or corrupt.
-        if (saved == null)
+        lock (_gate)
         {
-            RememberAccount(legacyAddress, legacyPlayerId, legacyAuthToken);
-            return;
-        }
-        try
-        {
-            var accounts = JsonSerializer.Deserialize<Dictionary<string, Identity?>>(saved);
-            if (accounts == null) return;
-            foreach (var (address, account) in accounts)
-                if (account != null) RememberAccount(address, account.PlayerId, account.AuthToken);
-        }
-        catch (JsonException)
-        {
-            // Malformed settings must never be included in a log or handshake.
+            _accounts.Clear();
+            // Only old profiles have no account table. Never fall back to these
+            // fields after a switch, even when the new table is empty or corrupt.
+            if (saved == null)
+            {
+                RememberAccount(legacyAddress, legacyPlayerId, legacyAuthToken);
+                return;
+            }
+            try
+            {
+                var accounts = JsonSerializer.Deserialize<Dictionary<string, Identity?>>(saved);
+                if (accounts == null) return;
+                foreach (var (address, account) in accounts)
+                    if (account != null) RememberAccount(address, account.PlayerId, account.AuthToken);
+            }
+            catch (JsonException)
+            {
+                // Malformed settings must never be included in a log or handshake.
+            }
         }
     }
 

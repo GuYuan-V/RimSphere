@@ -325,6 +325,7 @@ public sealed class Round43GranularPermissionsAndModScopeTests
             DatabasePath = ":memory:",
             EnforceModPolicy = false,
             EnableLanDiscovery = false,
+            AdminPlayerIds = new HashSet<string>(StringComparer.OrdinalIgnoreCase) { "admin_owner" },
             ModPolicy = new ModPolicyConfig
             {
                 ExemptAdminsFromBlockedMods = true,
