@@ -71,6 +71,7 @@ public static class RimSphereDefOf
     public static WorldObjectDef RimSphere_LiveReplicaParent = null!;
     public static WorldObjectDef RimSphere_TravelMarker = null!;
     public static MapGeneratorDef RimSphere_LiveReplicaMap = null!;
+    public static MapGeneratorDef RimSphere_LiveReplicaSpaceMap = null!;
     public static MainButtonDef RimSphere_MainButton = null!;
 
     static RimSphereDefOf()
@@ -103,7 +104,7 @@ public sealed class RimSphereMod : Mod
         DiscoverExternalCompatModules();
         LongEventHandler.ExecuteWhenFinished(Client.Compat.ModContentIndex.Begin);
         AppDomain.CurrentDomain.ProcessExit += (_, _) => RimSphereRuntime.StopLocalDedicatedServer();
-        RimSphereLog.Info("CLIENT", $"星环共境 v6.11 loaded (RimWorld {VersionControl.CurrentVersionStringWithRev}, Protocol v{RimSphere.Protocol.ProtocolConstants.ProtocolVersion})");
+        RimSphereLog.Info("CLIENT", $"星环共境 v6.12 loaded (RimWorld {VersionControl.CurrentVersionStringWithRev}, Protocol v{RimSphere.Protocol.ProtocolConstants.ProtocolVersion})");
     }
 
     private static void DiscoverExternalCompatModules()

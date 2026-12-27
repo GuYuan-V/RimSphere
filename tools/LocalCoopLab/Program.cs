@@ -37,8 +37,9 @@ try
         {
             BindAddress = "127.0.0.1", Port = manual ? 35770 : 0, MaxPlayers = 2,
             DatabasePath = ":memory:", EnableLanDiscovery = false, EnforceModPolicy = manual,
-            ServerName = "本机双端测试", EnableMotionPreview = true
-        }, _ => { });
+            ServerName = "本机双端测试", ServerDescription = "本机弱网模拟测试房间",
+            EnableMotionPreview = true
+        }, _ => { }, sessionOnlySettlements: true);
         server.Start();
         await using var link = new LoopbackLink(server.BoundPort, p.Delay, p.Jitter, p.Loss, p.Kbps,
             listenPort: manual ? 35771 : 0);

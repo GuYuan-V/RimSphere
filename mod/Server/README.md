@@ -11,7 +11,7 @@
 **Linux** 使用常见的 glibc x86-64 系统。用普通用户在可写目录中解压，以下命令中的文件名以实际下载的版本为准。
 
 ```sh
-tar -xzf RimSphere-Server-v6.11-linux-x64.tar.gz
+tar -xzf RimSphere-Server-v6.12-linux-x64.tar.gz
 cd RimSphere-Server
 ./start-server.sh
 ```

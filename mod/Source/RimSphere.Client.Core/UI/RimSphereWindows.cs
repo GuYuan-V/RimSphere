@@ -739,11 +739,19 @@ public sealed class RimSphereMainTabWindow : MainTabWindow
             if (Widgets.ButtonText(visibility.RightPart(0.35f), SteamRoomDirectory.IsAdvertising ? "撤下公开" : "Steam 公开"))
                 RoomOptionsDialog.ToggleListing();
         }
-        if (!string.IsNullOrWhiteSpace(RimSphereRuntime.RoomDescription))
+        if (RimSphereRuntime.IsConnected || RimSphereRuntime.LocalServerRunning)
         {
-            var line = list.GetRect(26f);
-            Widgets.Label(line, RimSphereRuntime.RoomDescription.Truncate(line.width));
-            TooltipHandler.TipRegion(line, RimSphereRuntime.RoomDescription);
+            string roomName = string.IsNullOrWhiteSpace(RimSphereRuntime.RoomName) ? "未命名房间" : RimSphereRuntime.RoomName;
+            string roomDesc = string.IsNullOrWhiteSpace(RimSphereRuntime.RoomDescription) ? "（未填写介绍）" : RimSphereRuntime.RoomDescription;
+            float infoW = list.ColumnWidth - 10f;
+            float descH = Math.Max(22f, Text.CalcHeight($"介绍：{roomDesc}", infoW));
+            Rect roomBox = list.GetRect(24f + descH + 8f);
+            Widgets.DrawMenuSection(roomBox);
+            Rect ri = roomBox.ContractedBy(5f, 3f);
+            Widgets.Label(new Rect(ri.x, ri.y, ri.width, 22f), $"房间：{roomName}".Truncate(ri.width));
+            Widgets.Label(new Rect(ri.x, ri.y + 22f, ri.width, descH), $"介绍：{roomDesc}");
+            TooltipHandler.TipRegion(roomBox, $"{roomName}\n{roomDesc}");
+            list.Gap(4f);
         }
         list.Label($"在线玩家（{RimSphereRuntime.Players.Count}）｜ 正在观看本基地：{Replica.ReplicaHostSampler.TotalActiveViewers} 人");
         list.GapLine();
@@ -793,14 +801,16 @@ public sealed class RimSphereMainTabWindow : MainTabWindow
         foreach (var s in RimSphereRuntime.Settlements.Take(6))
         {
             bool isMine = string.Equals(s.OwnerPlayerId, RimSphereRuntime.LocalPlayerId, StringComparison.OrdinalIgnoreCase);
+            bool ownerOnline = RimSphereRuntime.Players.Any(p =>
+                p.Online && p.PlayerId == s.OwnerPlayerId && p.ActiveColonyKey == s.SettlementKey);
             Rect row = list.GetRect(24f);
-            Widgets.Label(row.LeftPart(0.66f), $"• {s.SettlementName} ({s.OwnerName}) {s.ColonistCount}人{(s.UnderRaid ? " [遇袭]" : "")}");
+            string offlineTag = (!isMine && !ownerOnline) ? " [离线]" : "";
+            Widgets.Label(row.LeftPart(0.66f), $"• {s.SettlementName} ({s.OwnerName}) {s.ColonistCount}人{(s.UnderRaid ? " [遇袭]" : "")}{offlineTag}");
             if (isMine && Current.Game?.GetComponent<RimSphereGameComponent>()?.SettlementKey == s.SettlementKey)
             {
                 if (Widgets.ButtonText(row.RightPart(0.32f), "改名")) ColonyName.OpenEditor();
             }
-            else if (!isMine && RimSphereRuntime.IsConnected && RimSphereRuntime.Players.Any(p =>
-                p.Online && p.PlayerId == s.OwnerPlayerId && p.ActiveColonyKey == s.SettlementKey))
+            else if (!isMine && RimSphereRuntime.IsConnected && ownerOnline)
             {
                 string btnLabel = s.CoopOpen ? "加入共管" : "申请观察";
                 if (Widgets.ButtonText(row.RightPart(0.32f), btnLabel))
@@ -880,14 +890,27 @@ public sealed class RimSphereMainTabWindow : MainTabWindow
         Widgets.BeginScrollView(inner, ref _supportScroll, view);
         float y = 0f;
 
+        bool isPureCoop = RimSphereRuntime.ActiveMode == PlayMode.PureCoop ||
+            Replica.ReplicaClientManager.ShouldIsolatePureCoopReplica;
+
         Widgets.Label(new Rect(0f, y, view.width - 140f, 24f), "【跨殖民地外交、支援派兵、在线实时攻防与俘虏赎回】");
-        if (Widgets.ButtonText(new Rect(view.width - 135f, y, 130f, 24f), $"俘虏赎回 ({Combat.WarClientManager.OpenRansoms.Count})"))
+        if (!isPureCoop && Widgets.ButtonText(new Rect(view.width - 135f, y, 130f, 24f), $"俘虏赎回 ({Combat.WarClientManager.OpenRansoms.Count})"))
             Find.WindowStack.Add(new Dialog_PrisonerRansoms());
         y += 28f;
+
+        if (isPureCoop)
+        {
+            GUI.color = new Color(1f, 0.88f, 0.55f);
+            Widgets.Label(new Rect(0f, y, view.width, 24f), "当前为纯共管模式（无独立殖民地），不支持跨殖民地外交、派兵支援、宣战或俘虏赎回。");
+            GUI.color = Color.white;
+            y += 28f;
+        }
 
         foreach (var s in RimSphereRuntime.Settlements)
         {
             if (string.Equals(s.OwnerPlayerId, RimSphereRuntime.LocalPlayerId, StringComparison.OrdinalIgnoreCase)) continue;
+            bool coManaging = CoopAccess.IsManagingColony(s.SettlementKey) ||
+                string.Equals(Replica.ReplicaClientManager.ActiveSettlementKey, s.SettlementKey, StringComparison.OrdinalIgnoreCase);
             var pair = RimSphereRuntime.GetDiplomacyPairWith(s.OwnerPlayerId);
             DiplomacyRelation rel = pair?.Relation ?? DiplomacyRelation.Neutral;
             string relTag = rel switch { DiplomacyRelation.Ally => "[盟友]", DiplomacyRelation.Hostile => "[交战]", _ => "[中立]" };
@@ -896,6 +919,23 @@ public sealed class RimSphereMainTabWindow : MainTabWindow
             Widgets.Label(row.LeftPart(0.38f), $"{relTag} {s.SettlementName} ({s.OwnerName}) · {s.ColonistCount}人");
 
             float bx = row.x + row.width * 0.40f;
+            if (isPureCoop)
+            {
+                GUI.color = new Color(0.75f, 0.82f, 0.9f);
+                Widgets.Label(new Rect(bx, y, row.width * 0.58f, 26f), coManaging ? "[共同共管中]" : "[仅可浏览]");
+                GUI.color = Color.white;
+                y += 32f;
+                continue;
+            }
+            if (coManaging)
+            {
+                GUI.color = new Color(0.65f, 0.92f, 0.82f);
+                Widgets.Label(new Rect(bx, y, row.width * 0.58f, 26f), "[共管中 · 不可外交/宣战]");
+                GUI.color = Color.white;
+                y += 32f;
+                continue;
+            }
+
             if (Widgets.ButtonText(new Rect(bx, y, 92f, 26f), "派人支援"))
                 Find.WindowStack.Add(new Dialog_SendSupportPawns(s));
             bx += 98f;

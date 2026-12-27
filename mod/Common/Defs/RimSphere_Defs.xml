@@ -71,6 +71,17 @@
     </genSteps>
   </MapGeneratorDef>
 
+  <MapGeneratorDef>
+    <defName>RimSphere_LiveReplicaSpaceMap</defName>
+    <ignoreAreaRevealedLetter>true</ignoreAreaRevealedLetter>
+    <disableCallAid>true</disableCallAid>
+    <renderWorld>true</renderWorld>
+    <disableMapClippers>true</disableMapClippers>
+    <genSteps>
+      <li>RimSphere_ReplicaGenStep</li>
+    </genSteps>
+  </MapGeneratorDef>
+
   <!-- Optional types are names only. Their assemblies need not be installed. -->
   <RimSphere.Client.Compat.ComponentSyncDef>
     <defName>RimSphere_RimWorld_CompPowerBattery</defName>

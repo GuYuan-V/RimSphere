@@ -8,23 +8,68 @@ namespace RimSphere.Client.UI;
 
 internal static class ColonyName
 {
-    internal static string Read(Map map) =>
-        map.Parent is Settlement home ? Read(home) : DisplayText(map.Parent?.Label);
+    internal static Map? FindLocalHomeMap()
+    {
+        if (Current.ProgramState != ProgramState.Playing || ReplicaClientManager.ShouldIsolatePureCoopReplica)
+            return null;
+        if (Find.CurrentMap is { Disposed: false } cur &&
+            !ReplicaClientManager.IsReplicaMap(cur) &&
+            (cur.IsPlayerHome || cur.Parent?.Faction == Faction.OfPlayer || cur.mapPawns?.FreeColonistsSpawnedCount > 0))
+            return cur;
+        if (Find.Maps?.FirstOrDefault(m => m is { Disposed: false } && !ReplicaClientManager.IsReplicaMap(m) && m.IsPlayerHome) is { } homeMap)
+            return homeMap;
+        return Find.Maps?.FirstOrDefault(m => m is { Disposed: false } && !ReplicaClientManager.IsReplicaMap(m) &&
+            (m.Parent?.Faction == Faction.OfPlayer || m.mapPawns?.FreeColonistsSpawnedCount > 0));
+    }
 
-    internal static string Read(Settlement home)
+    internal static Settlement? FindLocalHomeSettlement()
+    {
+        if (FindLocalHomeMap()?.Parent is Settlement active && active.Faction == Faction.OfPlayer)
+            return active;
+        if (Find.Maps?.FirstOrDefault(m => m is { Disposed: false } && !ReplicaClientManager.IsReplicaMap(m) &&
+                m.IsPlayerHome && m.Parent is Settlement s && s.Faction == Faction.OfPlayer)?.Parent is Settlement homeMapSettlement)
+            return homeMapSettlement;
+        return Current.Game?.World?.worldObjects?.Settlements?.FirstOrDefault(
+            s => s.Faction != null && s.Faction == Faction.OfPlayer);
+    }
+
+    internal static MapParent? FindLocalHomeParent() =>
+        FindLocalHomeMap()?.Parent ?? FindLocalHomeSettlement();
+
+    internal static string Read(Map map) => Read(map.Parent, map);
+
+    internal static string Read(Settlement home) => Read(home, home.Map);
+
+    internal static string Read(MapParent? parent, Map? map = null)
     {
         if (Current.Game is { } game && !ReplicaClientManager.ShouldIsolatePureCoopReplica &&
-            home.Faction != null && home.Faction == Faction.OfPlayer &&
+            (parent?.Faction == Faction.OfPlayer || map?.IsPlayerHome == true) &&
             game.GetComponent<RimSphereGameComponent>()?.PublicColonyName is { } alias &&
             !string.IsNullOrWhiteSpace(alias))
             return DisplayText(alias);
-        return OriginalName(home);
+        return OriginalName(map, parent);
     }
 
-    // Settlement.Name is the local game's name. Label supplies the game's
+    // Settlement.Name is the local game's name. Label/Faction.Name supply the
     // default for a new colony before the player has chosen one.
-    private static string OriginalName(Settlement home) =>
-        DisplayText(string.IsNullOrWhiteSpace(home.Name) ? home.Label : home.Name);
+    private static string OriginalName(Settlement home)
+    {
+        if (!string.IsNullOrWhiteSpace(home.Name)) return DisplayText(home.Name);
+        if (!string.IsNullOrWhiteSpace(home.Faction?.Name)) return DisplayText(home.Faction.Name);
+        return DisplayText(home.Label);
+    }
+
+    private static string OriginalName(Map? map, MapParent? parent)
+    {
+        if (parent is Settlement s) return OriginalName(s);
+        if (ModsConfig.OdysseyActive && map != null &&
+            GravshipUtility.TryGetNameOfGravshipOnMap(map, out string shipName) &&
+            !string.IsNullOrWhiteSpace(shipName))
+            return DisplayText(shipName);
+        if (!string.IsNullOrWhiteSpace(Faction.OfPlayer?.Name))
+            return DisplayText(Faction.OfPlayer.Name);
+        return DisplayText(parent?.Label);
+    }
 
     private static bool Invalid(char c) => char.IsControl(c) || c is '<' or '>';
 
@@ -35,13 +80,11 @@ internal static class ColonyName
         return string.IsNullOrWhiteSpace(text) ? "殖民地" : text.Trim();
     }
 
-    private static Settlement? EditableHome()
+    private static MapParent? EditableHome()
     {
         if (Current.ProgramState != ProgramState.Playing || ReplicaClientManager.ShouldIsolatePureCoopReplica ||
             ReplicaClientManager.IsReplicaMap(Find.CurrentMap)) return null;
-        // Match the one player settlement registered for this save.
-        return Current.Game?.World?.worldObjects?.Settlements?.FirstOrDefault(
-            s => s.Faction != null && s.Faction == Faction.OfPlayer);
+        return FindLocalHomeParent();
     }
 
     internal static void OpenEditor()
@@ -51,22 +94,26 @@ internal static class ColonyName
             Messages.Message("请先回到自己的殖民地，再修改联机名称。", MessageTypeDefOf.RejectInput, false);
             return;
         }
-        if (!Find.WindowStack.IsOpen<Editor>()) Find.WindowStack.Add(new Editor(home, state));
+        if (!Find.WindowStack.IsOpen<Editor>()) Find.WindowStack.Add(new Editor(home, FindLocalHomeMap(), state));
     }
 
     private sealed class Editor : Window
     {
-        private readonly Settlement _home;
+        private readonly MapParent _home;
+        private readonly Map? _map;
         private readonly RimSphereGameComponent _state;
+        private readonly string _original;
         private string _alias;
 
         public override Vector2 InitialSize => new(510f, 252f);
 
-        internal Editor(Settlement home, RimSphereGameComponent state)
+        internal Editor(MapParent home, Map? map, RimSphereGameComponent state)
         {
             _home = home;
+            _map = map;
             _state = state;
-            _alias = state.PublicColonyName ?? "";
+            _original = OriginalName(map, home);
+            _alias = string.IsNullOrWhiteSpace(state.PublicColonyName) ? _original : state.PublicColonyName;
             doCloseX = true;
             absorbInputAroundWindow = true;
             forcePause = false;
@@ -78,11 +125,11 @@ internal static class ColonyName
             Text.Font = GameFont.Medium;
             Widgets.Label(new Rect(0, 0, rect.width, 34f), "殖民地的联机名称");
             Text.Font = GameFont.Small;
-            Widgets.Label(new Rect(0, 42f, rect.width, 26f), ("游戏原名  " + OriginalName(_home)).Truncate(rect.width));
+            Widgets.Label(new Rect(0, 42f, rect.width, 26f), ("游戏原名  " + _original).Truncate(rect.width));
             _alias = Widgets.TextField(new Rect(0, 76f, rect.width, 32f), _alias);
-            Widgets.Label(new Rect(0, 116f, rect.width, 46f), "最多 32 个字，只影响联机显示。留空会跟随游戏里的名称。");
+            Widgets.Label(new Rect(0, 116f, rect.width, 46f), "最多 32 个字，只影响联机显示。留空或与原名相同会跟随游戏里的名称。");
             float y = rect.yMax - 36f;
-            if (Widgets.ButtonText(new Rect(0, y, 122f, 36f), "恢复原名")) _alias = "";
+            if (Widgets.ButtonText(new Rect(0, y, 122f, 36f), "恢复原名")) _alias = _original;
             if (Widgets.ButtonText(new Rect(rect.xMax - 214f, y, 102f, 36f), "取消")) Close();
             if (Widgets.ButtonText(new Rect(rect.xMax - 102f, y, 102f, 36f), "确定")) Save();
         }
@@ -102,7 +149,7 @@ internal static class ColonyName
                 Messages.Message("名称最多 32 个字，请去掉换行和尖括号。", MessageTypeDefOf.RejectInput, false);
                 return;
             }
-            _state.PublicColonyName = name;
+            _state.PublicColonyName = string.Equals(name, _original, StringComparison.Ordinal) ? "" : name;
             RimSphereRuntime.RegisterOrSyncLocalHomeSettlement();
             Close();
         }

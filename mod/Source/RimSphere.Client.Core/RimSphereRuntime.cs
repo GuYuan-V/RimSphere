@@ -31,7 +31,12 @@ public static class RimSphereRuntime
     private static int _serverCapacity;
     private static bool _serverLocked;
     private static string _registeredName = "";
+    private static int _registeredTileId = -1;
+    private static int _registeredLayerId = -1;
+    private static string _pendingMenuStatus = string.Empty;
     private static string _localPassword = "";
+
+    internal static void SetPendingMenuStatus(string message) => _pendingMenuStatus = message ?? string.Empty;
     private static LanServerBeacon? _hostRoom;
     private static string? _pendingListing;
     internal static bool LanVisible { get; private set; }
@@ -169,6 +174,11 @@ public static class RimSphereRuntime
         RimSphereLog.Info("CLIENT", "已返回主菜单，结束上一局联机。");
         DisconnectCore("已返回主菜单", sceneUnloaded: true);
         if (LocalServerRunning) StopLocalDedicatedServer();
+        if (!string.IsNullOrEmpty(_pendingMenuStatus))
+        {
+            LastStatusMessage = _pendingMenuStatus;
+            _pendingMenuStatus = string.Empty;
+        }
     }
 
     public static void Disconnect(string reason = "已主动断开连接") =>
@@ -194,6 +204,8 @@ public static class RimSphereRuntime
     {
         if (!LocalServerRunning) SteamRoomDirectory.Stop();
         ServerDescription = _registeredName = "";
+        _registeredTileId = -1;
+        _registeredLayerId = -1;
         IsConnecting = false;
         Welcomed = false;
         _nextHeartbeatRealtime = 0f;
@@ -272,7 +284,7 @@ public static class RimSphereRuntime
             StartConnection(ConnectionAddress, RimSphereMod.Settings.PlayerName, _lastPassword, ActiveMode, retry: true, _publicConnection);
         }
 
-        if (IsConnected && Current.ProgramState == ProgramState.Playing && Current.Game?.CurrentMap != null)
+        if (IsConnected && Current.ProgramState == ProgramState.Playing && Current.Game != null)
         {
             Replica.ReplicaHostSampler.TickSample();
 
@@ -400,6 +412,7 @@ public static class RimSphereRuntime
                 Players = plist.Players;
                 UI.CoopAccess.UpdatePlayers(Players);
                 Replica.CoopSelections.UpdatePlayers(Players);
+                Replica.ReplicaClientManager.OnPlayerListUpdated(Players);
                 break;
 
             case SettlementListPacket slist:
@@ -417,7 +430,10 @@ public static class RimSphereRuntime
 
             case ServerNoticePacket notice:
                 AddSystemChat($"[{notice.Code}] {notice.Message}");
-                Messages.Message(notice.Message, notice.IsWarning ? MessageTypeDefOf.RejectInput : MessageTypeDefOf.NeutralEvent, false);
+                if (string.Equals(notice.Code, "HOST_LEFT_COLONY", StringComparison.OrdinalIgnoreCase))
+                    Replica.ReplicaClientManager.OnHostColonyClosed(notice.Message);
+                else
+                    Messages.Message(notice.Message, notice.IsWarning ? MessageTypeDefOf.RejectInput : MessageTypeDefOf.NeutralEvent, false);
                 break;
 
             case RaidHelpAlertPacket raid:
@@ -595,8 +611,9 @@ public static class RimSphereRuntime
     public static void BroadcastRaidHelp()
     {
         if (!IsConnected) return;
-        Settlement? home = Current.Game?.World?.worldObjects?.Settlements?.FirstOrDefault(s => s.Faction == Faction.OfPlayer);
-        if (home == null) return;
+        Map? map = UI.ColonyName.FindLocalHomeMap();
+        MapParent? home = map?.Parent ?? UI.ColonyName.FindLocalHomeParent();
+        if (home == null || !home.Tile.Valid) return;
         var comp = Current.Game?.GetComponent<RimSphereGameComponent>();
         string key = comp?.EnsureSettlementKey(home.Tile.tileId) ?? $"stl_{LocalPlayerId}_{home.Tile.tileId}";
 
@@ -604,9 +621,9 @@ public static class RimSphereRuntime
         {
             AlertId = Guid.NewGuid().ToString("N")[..10],
             SettlementKey = key,
-            SettlementName = UI.ColonyName.Read(home),
+            SettlementName = UI.ColonyName.Read(home, map),
             EnemyFactionLabel = "敌方袭击部队",
-            ThreatPoints = home.Map?.wealthWatcher?.WealthTotal * 0.05f ?? 1000f,
+            ThreatPoints = (map ?? home.Map)?.wealthWatcher?.WealthTotal * 0.05f ?? 1000f,
             AllowDropPodAid = true
         });
         Messages.Message("已向全服在线玩家/盟友广播紧急袭击呼救！", MessageTypeDefOf.ThreatBig, false);
@@ -639,19 +656,22 @@ public static class RimSphereRuntime
         if (Replica.ReplicaClientManager.ShouldIsolatePureCoopReplica) return;
         var world = Current.Game?.World;
         if (!IsConnected || world == null) return;
-        Settlement? home = world.worldObjects?.Settlements?.FirstOrDefault(s => s.Faction == Faction.OfPlayer);
-        if (home == null) return;
+        Map? map = UI.ColonyName.FindLocalHomeMap();
+        MapParent? home = map?.Parent ?? UI.ColonyName.FindLocalHomeParent();
+        if (home == null || !home.Tile.Valid) return;
 
         var comp = Current.Game?.GetComponent<RimSphereGameComponent>();
         string key = comp?.EnsureSettlementKey(home.Tile.tileId) ?? $"stl_{LocalPlayerId}_{home.Tile.tileId}";
 
-        _registeredName = UI.ColonyName.Read(home);
+        _registeredName = UI.ColonyName.Read(home, map);
+        _registeredTileId = home.Tile.tileId;
+        _registeredLayerId = home.Tile.Layer?.LayerID ?? 0;
         Transport.Send(new SettlementRegisterPacket
         {
             SettlementKey = key,
             SettlementName = _registeredName,
-            TileId = home.Tile.tileId,
-            LayerId = home.Tile.Layer?.LayerID ?? 0,
+            TileId = _registeredTileId,
+            LayerId = _registeredLayerId,
             CoopOpen = comp?.CoopOpen ?? RimSphereMod.Settings.AllowCoopJoinDefault
         });
 
@@ -661,22 +681,25 @@ public static class RimSphereRuntime
     private static void SendColonyHeartbeatIfReady()
     {
         if (Replica.ReplicaClientManager.ShouldIsolatePureCoopReplica) return;
-        Settlement? home = Current.Game?.World?.worldObjects?.Settlements?.FirstOrDefault(s => s.Faction == Faction.OfPlayer);
-        if (home == null) return;
+        Map? map = UI.ColonyName.FindLocalHomeMap();
+        MapParent? home = map?.Parent ?? UI.ColonyName.FindLocalHomeParent();
+        if (home == null || !home.Tile.Valid) return;
 
-        Map? map = home.Map;
-        if (_registeredName != UI.ColonyName.Read(home))
+        Map? effectiveMap = map ?? home.Map;
+        int tileId = home.Tile.tileId;
+        int layerId = home.Tile.Layer?.LayerID ?? 0;
+        if (_registeredName != UI.ColonyName.Read(home, map) || _registeredTileId != tileId || _registeredLayerId != layerId)
         {
             RegisterOrSyncLocalHomeSettlement();
             return;
         }
         var comp = Current.Game?.GetComponent<RimSphereGameComponent>();
-        string key = comp?.EnsureSettlementKey(home.Tile.tileId) ?? $"stl_{LocalPlayerId}_{home.Tile.tileId}";
+        string key = comp?.EnsureSettlementKey(tileId) ?? $"stl_{LocalPlayerId}_{tileId}";
 
-        int colonists = map?.mapPawns?.FreeColonistsCount ?? 0;
-        int wealth = map != null ? (int)map.wealthWatcher.WealthTotal : 0;
+        int colonists = effectiveMap?.mapPawns?.FreeColonistsCount ?? 0;
+        int wealth = effectiveMap != null ? (int)effectiveMap.wealthWatcher.WealthTotal : 0;
         int days = GenDate.DaysPassed;
-        bool underRaid = map?.attackTargetsCache?.TargetsHostileToColony?.Any(t => !t.ThreatDisabled(null)) == true;
+        bool underRaid = effectiveMap?.attackTargetsCache?.TargetsHostileToColony?.Any(t => !t.ThreatDisabled(null)) == true;
 
         Transport.Send(new ColonyStatsHeartbeatPacket
         {

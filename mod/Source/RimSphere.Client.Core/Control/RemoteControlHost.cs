@@ -360,6 +360,8 @@ public static partial class RemoteControlHost
         try
         {
             MenuPosition = pos;
+            if (World.GravshipCoopGuard.TryInterceptHostPilotOrder(map, pawns, pos, target, chosen, cmd))
+                return;
             chosen.Chosen(colonistOrdering: false, null);
         }
         finally { MenuPosition = old; }

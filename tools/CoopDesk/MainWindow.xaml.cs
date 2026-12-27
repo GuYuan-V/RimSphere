@@ -12,6 +12,7 @@ using LocalCoopLab;
 using Microsoft.Win32;
 using RimSphere.Protocol;
 using RimSphere.Server;
+using RimSphere.Transport;
 
 namespace CoopDesk;
 
@@ -24,13 +25,13 @@ public partial class MainWindow : Window
         new(0, 0, 0, 0, 0), new(30, 8, 1, 2000, 8000),
         new(80, 35, 5, 512, 512), new(150, 60, 10, 256, 256)
     ];
-    private record Options(string GameDir, bool Full, LinkSettings Link);
+    private record Options(string GameDir, bool Full, LinkSettings Link, string? ServerName = null, string? ServerDescription = null);
     private readonly GameLauncher _games = new();
     private readonly DispatcherTimer _timer = new() { Interval = TimeSpan.FromMilliseconds(500) };
     private RimSphereServerHost? _server;
     private LoopbackLink? _link;
     private CancellationTokenSource? _opening;
-    private bool _closing, _done, _savePending, _motionUnavailable;
+    private bool _closing, _done, _savePending, _motionUnavailable, _loading = true;
     private bool _guestOnline, _defaultLink;
     private long _inspectAt, _lastUdp, _udpAt;
     private int _ownerPort = 35770, _friendPort = 35771;
@@ -60,10 +61,30 @@ public partial class MainWindow : Window
         _games.GameDir = options.GameDir;
         Full.IsChecked = options.Full;
         Full.Click += (_, _) => ScheduleSave();
+        RoomNameBox.Text = string.IsNullOrWhiteSpace(options.ServerName) ? "本机双端测试" : options.ServerName;
+        RoomDescBox.Text = options.ServerDescription ?? "";
         RefreshList();
         ShowSettings(options.Link);
+        _loading = false;
         _timer.Tick += (_, _) => RefreshStatus();
         RefreshStatus();
+    }
+
+    private string CurrentServerName =>
+        string.IsNullOrWhiteSpace(RoomNameBox.Text) ? "本机双端测试" : PublicRoomListing.Text(RoomNameBox.Text, PublicRoomListing.NameLimit);
+
+    private string CurrentServerDescription =>
+        PublicRoomListing.Text(RoomDescBox.Text ?? "", PublicRoomListing.DescriptionLimit);
+
+    private void RoomInfoChanged(object sender, TextChangedEventArgs e)
+    {
+        if (_loading) return;
+        if (_server != null)
+        {
+            _server.Config.ServerName = CurrentServerName;
+            _server.Config.ServerDescription = CurrentServerDescription;
+        }
+        ScheduleSave();
     }
 
     private Options ReadOptions()
@@ -81,7 +102,7 @@ public partial class MainWindow : Window
             }
         }
         catch (Exception e) when (e is IOException or UnauthorizedAccessException or JsonException or ArgumentException) { }
-        return new(_games.GameDir, true, Profiles[2]);
+        return new(_games.GameDir, true, Profiles[2], "本机双端测试", "");
     }
 
     private void ScheduleSave()
@@ -97,7 +118,7 @@ public partial class MainWindow : Window
         try
         {
             Directory.CreateDirectory(Root);
-            var value = new Options(_games.GameDir, Full.IsChecked == true, Current);
+            var value = new Options(_games.GameDir, Full.IsChecked == true, Current, CurrentServerName, CurrentServerDescription);
             File.WriteAllText(OptionsFile + ".tmp", JsonSerializer.Serialize(value));
             File.Move(OptionsFile + ".tmp", OptionsFile, true);
         }
@@ -128,9 +149,9 @@ public partial class MainWindow : Window
             _server = new RimSphereServerHost(new ServerConfig
             {
                 BindAddress = "127.0.0.1", Port = _ownerPort, DatabasePath = ":memory:",
-                MaxPlayers = 2, ServerName = "本机双端测试", EnableLanDiscovery = false,
-                EnforceModPolicy = true, EnableMotionPreview = true
-            }, msg => { if (msg.Contains("快传不可用")) _motionUnavailable = true; });
+                MaxPlayers = 2, ServerName = CurrentServerName, ServerDescription = CurrentServerDescription,
+                EnableLanDiscovery = false, EnforceModPolicy = true, EnableMotionPreview = true
+            }, msg => { if (msg.Contains("快传不可用")) _motionUnavailable = true; }, sessionOnlySettlements: true);
             _server.Start();
             if (_motionUnavailable) throw new InvalidOperationException("房主的快传端口已被占用。");
             _link = new LoopbackLink(_server.BoundPort, s.DelayMs, s.JitterMs, s.LossPercent, s.Kbps, listenPort: _friendPort);

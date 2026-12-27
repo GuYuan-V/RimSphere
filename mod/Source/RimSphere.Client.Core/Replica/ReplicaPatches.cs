@@ -37,10 +37,17 @@ public static class Patch_HostThingDespawned
     }
 }
 
-[HarmonyPatch(typeof(TerrainGrid), nameof(TerrainGrid.SetTerrain))]
+[HarmonyPatch]
 public static class Patch_HostTerrainChanged
 {
     private static readonly FieldInfo? MapField = AccessTools.Field(typeof(TerrainGrid), "map");
+
+    private static IEnumerable<MethodBase> TargetMethods()
+    {
+        yield return AccessTools.Method(typeof(TerrainGrid), nameof(TerrainGrid.SetTerrain), [typeof(IntVec3), typeof(TerrainDef)]);
+        if (AccessTools.Method(typeof(TerrainGrid), nameof(TerrainGrid.SetFoundation), [typeof(IntVec3), typeof(TerrainDef)]) is { } setFoundation)
+            yield return setFoundation;
+    }
 
     public static void Postfix(TerrainGrid __instance, IntVec3 c, TerrainDef newTerr)
     {

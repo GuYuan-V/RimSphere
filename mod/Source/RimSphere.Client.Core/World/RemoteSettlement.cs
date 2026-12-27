@@ -81,10 +81,30 @@ public static class SharedWorldSync
             Enum.IsDefined((OverallRainfall)wp.Rainfall) ? (OverallRainfall)wp.Rainfall : OverallRainfall.Normal,
             Enum.IsDefined((OverallTemperature)wp.Temperature) ? (OverallTemperature)wp.Temperature : OverallTemperature.Normal,
             Enum.IsDefined((OverallPopulation)wp.Population) ? (OverallPopulation)wp.Population : OverallPopulation.Normal,
-            Enum.IsDefined((LandmarkDensity)wp.LandmarkDensity) ? (LandmarkDensity)wp.LandmarkDensity : LandmarkDensity.Sparse,
+            Enum.IsDefined((LandmarkDensity)wp.LandmarkDensity) ? (LandmarkDensity)wp.LandmarkDensity : WorldGenerator.DefaultLandmarkDensity,
             factions.Count == 0 ? null : factions, pollution);
         if (!string.IsNullOrEmpty(wp.WorldName)) world.info.name = wp.WorldName;
         return world;
+    }
+
+    internal static bool MatchesCurrentWorld(WorldParamsDto? target)
+    {
+        if (target == null || Current.Game?.World?.info is not { } cur) return false;
+        if (!string.Equals(cur.seedString ?? "", target.SeedString ?? "", StringComparison.Ordinal)) return false;
+        if (Mathf.Abs(cur.planetCoverage - target.PlanetCoverage) >= 0.0005f) return false;
+        if ((int)cur.overallRainfall != target.Rainfall) return false;
+        if ((int)cur.overallTemperature != target.Temperature) return false;
+        if ((int)cur.overallPopulation != target.Population) return false;
+        if ((int)cur.landmarkDensity != target.LandmarkDensity) return false;
+        if (Mathf.Abs(cur.pollution - target.Pollution) >= 0.0005f) return false;
+        if (target.FactionDefs.Count > 0 && cur.factions != null)
+        {
+            if (cur.factions.Count != target.FactionDefs.Count) return false;
+            for (int i = 0; i < cur.factions.Count; i++)
+                if (!string.Equals(cur.factions[i]?.defName, target.FactionDefs[i], StringComparison.Ordinal))
+                    return false;
+        }
+        return true;
     }
 
     internal static bool ValidTile(int tile, int layer) => tile >= 0 &&
@@ -92,6 +112,8 @@ public static class SharedWorldSync
 
     internal static PlanetTile ResolveHome(MapSnapshotData snap)
     {
+        if (snap.HostTileId >= 0 && ValidTile(snap.HostTileId, snap.HostLayerId))
+            return new PlanetTile(snap.HostTileId, snap.HostLayerId);
         var home = RimSphereRuntime.Settlements.FirstOrDefault(s =>
             string.Equals(s.SettlementKey, snap.SettlementKey, StringComparison.OrdinalIgnoreCase));
         if (home != null && ValidTile(home.TileId, home.LayerId))

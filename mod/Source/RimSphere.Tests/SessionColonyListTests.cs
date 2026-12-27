@@ -89,6 +89,7 @@ public sealed class SessionColonyListTests
         Assert.True(server.ReplicaRouter.HasViewer("old", id));
 
         host.Send(Register("new"));
+        await viewer.Next<ServerNoticePacket>(p => p.Code == "HOST_LEFT_COLONY");
         var switched = (await viewer.Next<SettlementListPacket>()).Settlements;
         Assert.Equal(embedded ? 1 : 2, switched.Count);
         Assert.Equal("new", Assert.Single(switched, row => row.CoopOpen).SettlementKey);
@@ -105,7 +106,13 @@ public sealed class SessionColonyListTests
         host.Send(new ColonyStatsHeartbeatPacket { SettlementKey = "new", UnderRaid = true, CoopOpen = true });
         var current = await viewer.Next<SettlementListPacket>(p => p.Settlements.Any(s => s.UnderRaid));
         Assert.Equal("new", Assert.Single(current.Settlements, s => s.UnderRaid).SettlementKey);
+        viewer.Send(new CoopJoinRequestPacket { TargetSettlementKey = "new" });
+        await host.Next<CoopJoinRequestPacket>(p => p.RequesterPlayerId == id);
+        host.Send(new CoopJoinDecisionPacket { TargetSettlementKey = "new", RequesterPlayerId = id, Approved = true });
+        Assert.True((await viewer.Next<CoopJoinDecisionPacket>()).Approved);
+        await host.Next<ReplicaStreamStatePacket>(p => p.SettlementKey == "new" && p.RequestSnapshot);
         host.Disconnect();
+        await viewer.Next<ServerNoticePacket>(p => p.Code == "HOST_LEFT_COLONY");
         Inactive(await viewer.Next<SettlementListPacket>(), 2);
         Assert.Equal(2, db.GetAllSettlements().Count);
         Assert.All(db.GetAllSettlements(), row => Assert.True(row.CoopOpen && row.UnderRaid));

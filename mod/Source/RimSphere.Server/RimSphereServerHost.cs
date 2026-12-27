@@ -818,6 +818,17 @@ public sealed class RimSphereServerHost : IAsyncDisposable
         }
         foreach (string id in ReplicaRouter.GetViewers(colony.Key))
         {
+            if (!IsAttacker(colony.Key, id) &&
+                _sessionsByPlayerId.TryGetValue(id, out var viewer) &&
+                viewer.Connection.IsConnected)
+            {
+                viewer.Connection.TryEnqueue(new ServerNoticePacket
+                {
+                    Code = "HOST_LEFT_COLONY",
+                    Message = "房主已离开当前殖民地，实时镜像已关闭。",
+                    IsWarning = false
+                });
+            }
             StopViewing(colony.Key, id);
         }
         host.Hosting = null;
@@ -979,15 +990,53 @@ public sealed class RimSphereServerHost : IAsyncDisposable
         }
 
         if (chunk.IsHostileFoggedViewer) return;
+        bool isFinal = chunk.ChunkIndex + 1 == chunk.TotalChunks;
+        string bKey = chunk.SettlementKey;
         chunk.SupportsViewport = false;
-        EncodedFrame pre = FrameCodec.Encode(chunk);
-        foreach (string viewerId in ReplicaRouter.GetViewers(chunk.SettlementKey))
+        EncodedFrame plain = FrameCodec.Encode(chunk);
+        EncodedFrame? withViewport = null;
+        foreach (string viewerId in ReplicaRouter.GetViewers(bKey))
         {
+            ClientSession? viewer;
+            ClientSession.ViewSnapshot? pending = null;
+            bool sendViewport = false;
             lock (_streamChanges)
             {
-                if (chunk.ChunkIndex == 0 && _sessionsByPlayerId.TryGetValue(viewerId, out var viewer))
-                    viewer.ClearViewport(chunk.SettlementKey);
-                ResolveViewer(chunk.SettlementKey, viewerId, fogged: false)?.TryEnqueueEncoded(pre);
+                if (!_sessionsByPlayerId.TryGetValue(viewerId, out viewer) ||
+                    ResolveViewer(bKey, viewerId, fogged: false) != viewer.Connection)
+                    continue;
+                if (chunk.ChunkIndex == 0)
+                {
+                    viewer.ClearViewport(bKey);
+                    if (chunk.SnapshotId != 0 && CanReportViewport(viewer, bKey))
+                        viewer.Viewport = new(bKey, sender.Connection.ConnectionId, chunk.SnapshotId, chunk.TotalChunks, 0);
+                }
+                if (viewer.Viewport is { } snap && snap.Id == chunk.SnapshotId && snap.Total == chunk.TotalChunks &&
+                    snap.Next == chunk.ChunkIndex && snap.OwnerConnection == sender.Connection.ConnectionId &&
+                    StringComparer.OrdinalIgnoreCase.Equals(snap.Key, bKey))
+                {
+                    pending = snap;
+                    sendViewport = isFinal;
+                }
+            }
+            if (sendViewport && withViewport == null)
+            {
+                chunk.SupportsViewport = true;
+                withViewport = FrameCodec.Encode(chunk);
+                chunk.SupportsViewport = false;
+            }
+            EncodedFrame frameToSend = sendViewport ? withViewport!.Value : plain;
+            lock (_streamChanges)
+            {
+                if (!TryGetLiveHost(bKey, out var host) || host != sender ||
+                    ResolveViewer(bKey, viewerId, fogged: false) != viewer.Connection ||
+                    (pending != null && !ReferenceEquals(viewer.Viewport, pending)) ||
+                    !viewer.Connection.TryEnqueueEncoded(frameToSend))
+                    continue;
+                if (pending != null)
+                    viewer.Viewport = pending with { Next = pending.Next + 1 };
+                if (isFinal && viewer.SupportsMotion && viewer.IsManaging(bKey))
+                    viewer.Motion.Reset(bKey, chunk.SnapshotId);
             }
         }
     }
@@ -1215,6 +1264,30 @@ public sealed class RimSphereServerHost : IAsyncDisposable
 
     private void HandleDiplomacyAction(ClientSession session, DiplomacyActionPacket dip)
     {
+        if (session.Mode == PlayMode.PureCoop && dip.Action != DiplomacyActionKind.DeclareWar)
+        {
+            session.Connection.TryEnqueue(new ServerNoticePacket
+            {
+                Code = "DIPLOMACY_ERR",
+                Message = "纯共管玩家无独立殖民地，无法进行跨殖民地外交。",
+                IsWarning = true
+            });
+            return;
+        }
+        if (dip.Action != DiplomacyActionKind.DeclareWar &&
+            !string.IsNullOrEmpty(session.ApprovedCoopKey) &&
+            _settlementOwners.TryGetValue(session.ApprovedCoopKey, out var coopOwner) &&
+            StringComparer.OrdinalIgnoreCase.Equals(coopOwner, dip.TargetPlayerId))
+        {
+            session.Connection.TryEnqueue(new ServerNoticePacket
+            {
+                Code = "DIPLOMACY_ERR",
+                Message = "正在共管对方殖民地，请先退出共管后再进行外交操作。",
+                IsWarning = true
+            });
+            return;
+        }
+
         var outcome = Database.ApplyDiplomacyAction(
             session.PlayerId,
             dip.TargetPlayerId,
@@ -1879,6 +1952,18 @@ public sealed class RimSphereServerHost : IAsyncDisposable
 
     private void HandleTransferPrepare(ClientSession session, TransferPreparePacket prep)
     {
+        if (session.Mode == PlayMode.PureCoop)
+        {
+            session.Connection.TryEnqueue(new TransferResultPacket
+            {
+                ClientNonce = prep.ClientNonce,
+                TransferId = string.Empty,
+                State = TransferState.Rejected,
+                Reason = "纯共管模式无独立殖民地，无法派遣或转移小人。"
+            });
+            return;
+        }
+
         EscrowPreparationResult res = Database.TryPrepareTransfer(
             session.PlayerId,
             session.DisplayName,

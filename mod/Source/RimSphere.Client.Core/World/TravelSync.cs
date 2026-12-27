@@ -45,6 +45,15 @@ internal static partial class TravelSync
             Streams[p.SettlementKey] = new Feed();
     }
 
+    internal static void ResetFeed(string key)
+    {
+        if (Streams.TryGetValue(key, out var feed))
+        {
+            feed.Previous = null;
+            feed.Next = 0;
+        }
+    }
+
     internal static void Receive(TravelStatePacket packet)
     {
         if (!_enabled) return;

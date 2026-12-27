@@ -59,6 +59,9 @@ public partial class MainWindow
             Screenshot("");
             Check(Launch.IsEnabled && !Gap.IsEnabled && _server?.BoundPort == _ownerPort && _link?.Port == _friendPort
                 && _ownerPort != _friendPort && _ownerPort >= 40000 && _friendPort >= 40000, $"Startup {_ownerPort}, {_friendPort}");
+            RoomNameBox.Text = "自定义测试房";
+            RoomDescBox.Text = "房间介绍验证";
+            Check(_server!.Config.ServerName == "自定义测试房" && _server.Config.ServerDescription == "房间介绍验证", "Room info live update");
             Check(Online.Text.Contains("0 / 2") && Profile.Text == "模拟未生效", "No login");
             ShowConnection([], false, true, true, true, Environment.TickCount64);
             Check(Notice.Text.Contains("25670") && !Profile.Text.Contains('+'), "Default port warning");

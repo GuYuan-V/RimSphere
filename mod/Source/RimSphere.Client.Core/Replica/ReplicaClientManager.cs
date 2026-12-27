@@ -200,6 +200,62 @@ public static partial class ReplicaClientManager
         return false;
     }
 
+    internal static int FindEligiblePlayerPilotRemoteId()
+    {
+        if (Find.Selector != null)
+        {
+            foreach (var obj in Find.Selector.SelectedObjectsListForReading)
+            {
+                if (obj is Pawn p && p.Spawned && !p.Dead && !p.Downed && p.Faction == Faction.OfPlayer &&
+                    p.RaceProps.Humanlike && TryGetPuppetState(p, out var selState) && !selState.LockedToHost &&
+                    p.skills?.GetSkill(SkillDefOf.Intellectual)?.TotallyDisabled != true)
+                    return selState.RemoteThingId;
+            }
+        }
+        foreach (var state in PuppetsByRemoteId.Values)
+        {
+            var p = state.LocalPawn;
+            if (p != null && p.Spawned && !p.Dead && !p.Downed && p.Faction == Faction.OfPlayer &&
+                p.RaceProps.Humanlike && !state.LockedToHost &&
+                p.skills?.GetSkill(SkillDefOf.Intellectual)?.TotallyDisabled != true)
+                return state.RemoteThingId;
+        }
+        return 0;
+    }
+
+    public static void OnHostColonyClosed(string reason)
+    {
+        if (!HasActiveReplica && string.IsNullOrEmpty(ActiveSettlementKey) &&
+            !_bootstrappingPureCoopPlay && _pendingEntrySnapshot == null &&
+            string.IsNullOrEmpty(_pendingEntrySettlementKey))
+            return;
+
+        string msg = string.IsNullOrWhiteSpace(reason) ? "房主已离开当前殖民地，实时镜像已关闭。" : reason;
+        if (ShouldIsolatePureCoopReplica || _bootstrappingPureCoopPlay)
+        {
+            RimSphereRuntime.SetPendingMenuStatus(msg);
+            CloseReplica(notifyServer: false);
+        }
+        else
+        {
+            CloseReplica(notifyServer: false);
+            Messages.Message(msg, MessageTypeDefOf.NeutralEvent, false);
+        }
+    }
+
+    public static void OnPlayerListUpdated(List<PlayerInfoDto> players)
+    {
+        if (!ShouldIsolatePureCoopReplica || !HasActiveReplica || _bootstrappingPureCoopPlay ||
+            _pendingEntrySnapshot != null || !string.IsNullOrEmpty(_pendingEntrySettlementKey) ||
+            PendingAssemblies.ContainsKey(ActiveSettlementKey))
+            return;
+
+        var self = players.FirstOrDefault(p =>
+            string.Equals(p.PlayerId, RimSphereRuntime.LocalPlayerId, StringComparison.OrdinalIgnoreCase));
+        if (self != null && !string.Equals(self.ActiveColonyKey, ActiveSettlementKey, StringComparison.OrdinalIgnoreCase))
+            OnHostColonyClosed("已结束当前共管，正在返回主菜单...");
+    }
+
     public static void SubscribeToColony(string settlementKey, bool requestControl = true)
     {
         if (!RimSphereRuntime.IsConnected || string.IsNullOrWhiteSpace(settlementKey)) return;
@@ -217,8 +273,19 @@ public static partial class ReplicaClientManager
         if (!string.IsNullOrEmpty(settlementKey))
             _pendingEntrySettlementKey = settlementKey;
 
-        if (Current.ProgramState == ProgramState.Playing || _bootstrappingPureCoopPlay || LongEventHandler.AnyEventNowOrWaiting)
+        bool worldMismatch = ShouldIsolatePureCoopReplica &&
+            Current.ProgramState == ProgramState.Playing &&
+            World.SharedWorldSync.HostWorld != null &&
+            !World.SharedWorldSync.MatchesCurrentWorld(World.SharedWorldSync.HostWorld);
+
+        if ((Current.ProgramState == ProgramState.Playing && !worldMismatch) || _bootstrappingPureCoopPlay || LongEventHandler.AnyEventNowOrWaiting)
             return;
+
+        if (worldMismatch)
+        {
+            RimSphereLog.Info("REPLICA", "检测到房主世界参数与当前共管外壳世界不一致，正在重新生成匹配的世界...");
+            ResetActiveReplica(notifyServer: false, releaseWithShell: true);
+        }
 
         _bootstrappingPureCoopPlay = true;
         var world = World.SharedWorldSync.HostWorld ?? RimSphereRuntime.ServerWorldParams ?? new WorldParamsDto();
@@ -441,11 +508,16 @@ public static partial class ReplicaClientManager
 
     private static void OpenReplicaFromSnapshot(MapSnapshotData snap)
     {
-        if (Current.ProgramState != ProgramState.Playing || LongEventHandler.AnyEventNowOrWaiting || Current.Game?.World?.worldObjects == null)
+        bool worldMismatch = ShouldIsolatePureCoopReplica &&
+            World.SharedWorldSync.HostWorld != null &&
+            !World.SharedWorldSync.MatchesCurrentWorld(World.SharedWorldSync.HostWorld);
+        if (Current.ProgramState != ProgramState.Playing || LongEventHandler.AnyEventNowOrWaiting || Current.Game?.World?.worldObjects == null || worldMismatch)
         {
             _pendingEntrySnapshot = snap;
             _pendingEntrySettlementKey = snap.SettlementKey;
-            RimSphereLog.Info("REPLICA", $"已收到基地快照（{snap.SettlementName}，{snap.Things.Count} 物体），正在自动进入实时镜像场景...");
+            RimSphereLog.Info("REPLICA", worldMismatch
+                ? $"已收到新世界基地快照（{snap.SettlementName}，{snap.Things.Count} 物体），正在重建匹配的世界..."
+                : $"已收到基地快照（{snap.SettlementName}，{snap.Things.Count} 物体），正在自动进入实时镜像场景...");
             BeginPureCoopEntryIfNeeded(snap.SettlementKey);
             return;
         }
@@ -471,10 +543,13 @@ public static partial class ReplicaClientManager
         parent.Tile = World.SharedWorldSync.ResolveHome(snap);
         Find.WorldObjects.Add(parent);
 
+        MapGeneratorDef genDef = snap.HostRenderWorld
+            ? RimSphereDefOf.RimSphere_LiveReplicaSpaceMap
+            : RimSphereDefOf.RimSphere_LiveReplicaMap;
         Map map = MapGenerator.GenerateMap(
             new IntVec3(snap.SizeX, 1, snap.SizeZ),
             parent,
-            RimSphereDefOf.RimSphere_LiveReplicaMap);
+            genDef);
 
         ActiveParent = parent;
         Current.Game.CurrentMap = map;
@@ -500,19 +575,43 @@ public static partial class ReplicaClientManager
             CleanupPureCoopShellColony(map);
         World.SharedWorldSync.SyncRemoteSettlements(RimSphereRuntime.Settlements, RimSphereRuntime.LocalPlayerId);
 
-        // Apply terrain, roof, and fog grids immediately (fast array pass).
+        // Apply terrain, foundation, roof, and fog grids immediately (fast array pass).
         int totalCells = Math.Min(map.cellIndices.NumGridCells, snap.TerrainGrid.Length);
-        var terrainCache = snap.DefTable.Select(n => string.IsNullOrEmpty(n) ? TerrainDefOf.Soil : (DefDatabase<TerrainDef>.GetNamedSilentFail(n) ?? TerrainDefOf.Soil)).ToArray();
+        TerrainDef? spaceTerr = snap.HostRenderWorld ? DefDatabase<TerrainDef>.GetNamedSilentFail("Space") : null;
+        TerrainDef fallbackTerr = spaceTerr ?? TerrainDefOf.Soil;
+        var terrainCache = snap.DefTable.Select(n => string.IsNullOrEmpty(n) ? fallbackTerr : (DefDatabase<TerrainDef>.GetNamedSilentFail(n) ?? fallbackTerr)).ToArray();
         var roofCache = snap.DefTable.Select(n => string.IsNullOrEmpty(n) ? null : DefDatabase<RoofDef>.GetNamedSilentFail(n)).ToArray();
 
         for (int i = 0; i < totalCells; i++)
         {
             IntVec3 c = map.cellIndices.IndexToCell(i);
-            map.terrainGrid.SetTerrain(c, terrainCache[Math.Min(snap.TerrainGrid[i], (ushort)(terrainCache.Length - 1))]);
+            if (spaceTerr != null)
+                map.terrainGrid.SetTerrain(c, spaceTerr);
+            if (snap.FoundationGrid.Length > i && snap.FoundationGrid[i] != 0)
+            {
+                TerrainDef fd = terrainCache[Math.Min(snap.FoundationGrid[i], (ushort)(terrainCache.Length - 1))];
+                if (fd.isFoundation)
+                    map.terrainGrid.SetFoundation(c, fd);
+            }
+            TerrainDef td = terrainCache[Math.Min(snap.TerrainGrid[i], (ushort)(terrainCache.Length - 1))];
+            if (td.isFoundation)
+            {
+                if (map.terrainGrid.FoundationAt(i) != td)
+                    map.terrainGrid.SetFoundation(c, td);
+            }
+            else if (td != spaceTerr)
+            {
+                map.terrainGrid.SetTerrain(c, td);
+            }
             RoofDef? rf = roofCache[Math.Min(snap.RoofGrid[i], (ushort)(roofCache.Length - 1))];
             if (rf != null) map.roofGrid.SetRoof(c, rf);
             if (i < snap.FogGrid.Length && snap.FogGrid[i] != 0)
                 map.fogGrid.Refog(CellRect.SingleCell(c));
+        }
+        if (ModsConfig.OdysseyActive)
+        {
+            try { map.GetComponent<VacuumComponent>()?.RebuildData(); }
+            catch (Exception ex) { RimSphereLog.Warn("REPLICA", $"重建真空网格失败：{ex.Message}"); }
         }
 
         // Unpack exact host colonist Scribe payload ONCE (preserves mod races/genes/hair/clothes/weapons/traits!).

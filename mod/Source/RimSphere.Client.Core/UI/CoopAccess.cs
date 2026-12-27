@@ -36,6 +36,10 @@ internal static class CoopAccess
         ReplicaClientManager.CurrentPermissions = Rights.View;
     }
 
+    internal static bool IsManagingColony(string settlementKey) =>
+        !string.IsNullOrEmpty(settlementKey) &&
+        string.Equals(_guestKey, settlementKey, StringComparison.OrdinalIgnoreCase);
+
     internal static void Joined(CoopJoinDecisionPacket decision)
     {
         _guestKey = decision.TargetSettlementKey;

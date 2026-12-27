@@ -294,6 +294,10 @@ public sealed class MapSnapshotData
     public float HostTileLat { get; set; }
     public float HostOutdoorTemp { get; set; } = 21f;
     public string HostWeatherDefName { get; set; } = string.Empty;
+    public int HostTileId { get; set; } = -1;
+    public int HostLayerId { get; set; }
+    public bool HostRenderWorld { get; set; }
+    public ushort[] FoundationGrid { get; set; } = Array.Empty<ushort>();
 
     /// <summary>Index 0 is always empty string "" (means null/none).</summary>
     public List<string> DefTable { get; set; } = new() { string.Empty };
@@ -357,6 +361,10 @@ public sealed class MapSnapshotData
         if (HostTimeSpeed is byte speed) w.WriteByte(speed);
         ReplicaWorkProgressDto.WriteList(w, WorkProgress);
         ReplicaColonyStatus.Write(w, ColonyStatus);
+        w.WriteVarInt32(HostTileId);
+        w.WriteVarInt32(HostLayerId);
+        w.WriteBool(HostRenderWorld);
+        GridRleCodec.WriteUInt16Rle(w, FoundationGrid);
         return w.ToArray();
     }
 
@@ -420,6 +428,13 @@ public sealed class MapSnapshotData
         if (r.ReadBool()) snap.HostTimeSpeed = r.ReadByte();
         snap.WorkProgress = ReplicaWorkProgressDto.ReadList(ref r);
         snap.ColonyStatus = ReplicaColonyStatus.Read(ref r);
+        if (r.Remaining > 0)
+        {
+            snap.HostTileId = r.ReadVarInt32();
+            snap.HostLayerId = r.ReadVarInt32();
+            snap.HostRenderWorld = r.ReadBool();
+            snap.FoundationGrid = GridRleCodec.ReadUInt16Rle(ref r);
+        }
 
         return snap;
     }
