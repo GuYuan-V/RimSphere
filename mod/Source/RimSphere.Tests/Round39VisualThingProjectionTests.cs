@@ -1,4 +1,5 @@
 using RimSphere.Protocol;
+using RimSphere.Server;
 using RimSphere.Transport;
 using Xunit;
 
@@ -235,5 +236,57 @@ public sealed class Round39VisualThingProjectionTests
 
         var fActive = FrameCodec.Encode(activeBatch);
         Assert.True(fActive.Buffer.Length < 1024, $"Expected 20 active visual overlays < 1024 bytes, got {fActive.Buffer.Length} bytes.");
+    }
+
+    [Fact]
+    public async Task Server_SessionOnlyDesk_GrantsSuperAdminToIndependentEvenWhenGuestConnectsFirst()
+    {
+        await using var server = new RimSphereServerHost(new ServerConfig
+        {
+            BindAddress = "127.0.0.1",
+            Port = 0,
+            DatabasePath = ":memory:",
+            EnforceModPolicy = false,
+            EnableLanDiscovery = false
+        }, _ => { }, sessionOnlySettlements: true);
+        server.Start();
+
+        using var guest = new RimSphereClientTransport();
+        using var owner = new RimSphereClientTransport();
+        WelcomePacket? guestWelcome = null;
+        WelcomePacket? ownerWelcome = null;
+
+        // Guest (PureCoop) connects FIRST on a fresh in-memory desk server.
+        guest.Connect("127.0.0.1", server.BoundPort, new HelloPacket
+        {
+            GameVersion = "1.7.5041",
+            DisplayName = "Friend",
+            RequestedMode = PlayMode.PureCoop
+        });
+        long until = Environment.TickCount64 + 5000;
+        while (Environment.TickCount64 < until && guestWelcome == null)
+        {
+            guest.DrainEvents(e => { if (e.PacketData is WelcomePacket w) guestWelcome = w; });
+            await Task.Delay(10);
+        }
+
+        // Owner (Independent) connects SECOND and must still receive SuperAdmin.
+        owner.Connect("127.0.0.1", server.BoundPort, new HelloPacket
+        {
+            GameVersion = "1.7.5041",
+            DisplayName = "Owner",
+            RequestedMode = PlayMode.Independent
+        });
+        until = Environment.TickCount64 + 5000;
+        while (Environment.TickCount64 < until && ownerWelcome == null)
+        {
+            owner.DrainEvents(e => { if (e.PacketData is WelcomePacket w) ownerWelcome = w; });
+            await Task.Delay(10);
+        }
+
+        Assert.NotNull(guestWelcome);
+        Assert.NotNull(ownerWelcome);
+        Assert.Equal(PlayerRole.Player, guestWelcome!.Role);
+        Assert.Equal(PlayerRole.SuperAdmin, ownerWelcome!.Role);
     }
 }

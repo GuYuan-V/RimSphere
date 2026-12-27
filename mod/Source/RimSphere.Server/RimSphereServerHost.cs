@@ -478,8 +478,13 @@ public sealed class RimSphereServerHost : IAsyncDisposable
             return false;
         }
 
-        bool isAdmin = PlayerIdentityRules.MatchesAdminEntry(Config.AdminPlayerIds, hello.PlayerId) ||
-            (!string.IsNullOrWhiteSpace(hello.PlayerId) && Database.GetPlayerRole(hello.PlayerId) >= PlayerRole.Admin);
+        bool deskMode = _sessionOnlySettlements &&
+            string.Equals(Config.DatabasePath, ":memory:", StringComparison.OrdinalIgnoreCase) &&
+            Config.AdminPlayerIds.Count == 0;
+        bool isAdmin = deskMode
+            ? hello.RequestedMode == PlayMode.Independent
+            : PlayerIdentityRules.MatchesAdminEntry(Config.AdminPlayerIds, hello.PlayerId) ||
+              (!string.IsNullOrWhiteSpace(hello.PlayerId) && Database.GetPlayerRole(hello.PlayerId) >= PlayerRole.Admin);
 
         if (Config.BlockDevMode && hello.DevModeEnabled && !isAdmin)
         {
@@ -528,9 +533,20 @@ public sealed class RimSphereServerHost : IAsyncDisposable
             return false;
         }
 
+        PlayerRole effectiveRole = auth.Role;
+        if (deskMode)
+        {
+            PlayerRole deskRole = hello.RequestedMode == PlayMode.Independent ? PlayerRole.SuperAdmin : PlayerRole.Player;
+            if (effectiveRole != deskRole)
+            {
+                Database.SetRole(auth.PlayerId, deskRole);
+                effectiveRole = deskRole;
+            }
+        }
+
         session.PlayerId = auth.PlayerId;
         session.DisplayName = hello.DisplayName.Trim();
-        session.Role = auth.Role;
+        session.Role = effectiveRole;
         session.Mode = hello.RequestedMode;
         session.Reputation = auth.Reputation;
         session.ActiveMods = hello.ActiveMods.ToList();
@@ -573,7 +589,7 @@ public sealed class RimSphereServerHost : IAsyncDisposable
             ServerBlockDevMode = Config.BlockDevMode,
             AssignedPlayerId = auth.PlayerId,
             IssuedAuthToken = auth.IssuedToken,
-            Role = auth.Role,
+            Role = effectiveRole,
             WorldParams = Config.WorldParams,
             ServerRequiredMods = Config.RequiredMods,
             AllowedClientOptionalModCount = allowedClientOptional,

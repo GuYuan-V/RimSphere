@@ -167,8 +167,6 @@ internal static class ReplicaModVisualThingSync
                 if (t is Mote m)
                 {
                     if (m.paused) continue;
-                    float mAlpha = m.Alpha;
-                    if (mAlpha <= 0.02f) continue;
                     if (m.def.graphicData == null && m.def.graphic == null) continue;
                     if (m.def.modContentPack == null || m.def.modContentPack.IsOfficialMod)
                     {
@@ -177,19 +175,37 @@ internal static class ReplicaModVisualThingSync
                             NoisyVanillaMotes.Contains(dn))
                             continue;
                     }
-                    if (m is MoteDualAttached && m.exactPosition == Vector3.zero && UpdateDualAttachedMethod != null)
+                    bool isMoteGraphic = m.def.graphic is Graphic_Mote ||
+                        (m.def.graphicData?.graphicClass != null && typeof(Graphic_Mote).IsAssignableFrom(m.def.graphicData.graphicClass));
+                    Vector2 drawSize = m.def.graphicData?.drawSize ?? m.def.graphic?.drawSize ?? Vector2.one;
+                    if (isMoteGraphic)
                     {
-                        try { UpdateDualAttachedMethod.Invoke(m, null); }
-                        catch { }
+                        float mAlpha = m.Alpha;
+                        if (mAlpha <= 0.02f) continue;
+                        if (m is MoteDualAttached && m.exactPosition == Vector3.zero && UpdateDualAttachedMethod != null)
+                        {
+                            try { UpdateDualAttachedMethod.Invoke(m, null); }
+                            catch { }
+                        }
+                        Vector3 ex = m.ExactScale;
+                        w = Math.Max(0.05f, MathF.Abs(ex.x * drawSize.x));
+                        h = Math.Max(0.05f, MathF.Abs(ex.z * drawSize.y));
+                        rot = m.exactRotation;
+                        tint = m.instanceColor;
+                        alpha = Math.Clamp(tint.a * mAlpha, 0f, 1f);
+                    }
+                    else
+                    {
+                        // Non-Graphic_Mote (e.g. Graphic_Single/Graphic_Multi): RimWorld's Graphic.DrawWorker
+                        // draws MeshPool.GridPlane(drawSize) directly and ignores Mote.ExactScale/exactRotation/Alpha.
+                        w = Math.Max(0.05f, MathF.Abs(drawSize.x));
+                        h = Math.Max(0.05f, MathF.Abs(drawSize.y));
+                        rot = m.Rotation.AsAngle;
+                        tint = m.instanceColor;
+                        alpha = Math.Clamp(tint.a, 0f, 1f);
+                        if (alpha <= 0.02f) continue;
                     }
                     pos = m.DrawPos;
-                    Vector2 drawSize = m.def.graphicData?.drawSize ?? Vector2.one;
-                    Vector3 ex = m.ExactScale;
-                    w = Math.Max(0.05f, MathF.Abs(ex.x * drawSize.x));
-                    h = Math.Max(0.05f, MathF.Abs(ex.z * drawSize.y));
-                    rot = m.exactRotation;
-                    tint = m.instanceColor;
-                    alpha = Math.Clamp(tint.a * mAlpha, 0f, 1f);
                     defName = m.def.defName;
                 }
                 else if (t is Skyfaller sf)

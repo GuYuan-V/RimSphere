@@ -639,12 +639,8 @@ public sealed class RimSphereMainTabWindow : MainTabWindow
 
     private static void DrawTabButton(Rect rect, string label, bool selected, Action onClick)
     {
-        if (selected)
-            Widgets.DrawBoxSolid(rect, new Color(0.24f, 0.36f, 0.48f, 0.90f));
-        if (Widgets.ButtonText(rect, label, drawBackground: !selected))
+        if (Widgets.ButtonText(rect, selected ? $"【{label}】" : label))
             onClick();
-        if (selected)
-            Widgets.DrawBoxSolid(new Rect(rect.x, rect.yMax - 2f, rect.width, 2f), new Color(0.55f, 0.86f, 1f));
     }
 
     private void DrawHeader(Rect rect)
@@ -859,6 +855,12 @@ public sealed class RimSphereMainTabWindow : MainTabWindow
                 }
                 else if (Widgets.ButtonText(blockBtnRect, blockedCount > 0 ? $"共管黑名单（{blockedCount}）" : "共管黑名单"))
                     CoopAccess.OpenBlocklist();
+            }
+            else if (RimSphereRuntime.LocalRole >= PlayerRole.Admin)
+            {
+                list.Gap(6f);
+                if (Widgets.ButtonText(list.GetRect(26f).ContractedBy(2f, 0f), "服务器设置"))
+                    ServerSettingsDialog.Open();
             }
 
             if (Replica.ReplicaClientManager.HasActiveReplica)

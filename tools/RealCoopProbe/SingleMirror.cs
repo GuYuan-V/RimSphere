@@ -780,5 +780,70 @@ internal static partial class Trial
             visClear.Invoke(null, null);
             visReset.Invoke(null, [home]);
         }
+
+        // 7. Round 40: non-Graphic_Mote (e.g. Graphic_Single like Mote_GodJudgmentFalling) must use drawSize, NOT Scale * drawSize
+        ThingDef? singleGraphicMoteDef =
+            DefDatabase<ThingDef>.GetNamedSilentFail("Mote_GodJudgmentFalling") ??
+            DefDatabase<ThingDef>.AllDefsListForReading.FirstOrDefault(d =>
+                d != null && d.category == ThingCategory.Mote && d.graphicData != null &&
+                d.graphicData.graphicClass != null &&
+                !typeof(Graphic_Mote).IsAssignableFrom(d.graphicData.graphicClass) &&
+                typeof(Mote).IsAssignableFrom(d.thingClass) &&
+                !typeof(MoteText).IsAssignableFrom(d.thingClass) &&
+                !typeof(MoteBubble).IsAssignableFrom(d.thingClass) &&
+                !typeof(MoteProgressBar).IsAssignableFrom(d.thingClass) &&
+                !typeof(MoteLeaf).IsAssignableFrom(d.thingClass) &&
+                !d.defName.StartsWith("Mote_Feedback", StringComparison.Ordinal) &&
+                d.drawerType != DrawerType.None);
+        if (singleGraphicMoteDef != null)
+        {
+            Mote? scaleMote = null;
+            try
+            {
+                visReset.Invoke(null, [home]);
+                visClear.Invoke(null, null);
+                IntVec3 drawOff = singleGraphicMoteDef.mote?.unattachedDrawOffset.ToIntVec3() ?? IntVec3.Zero;
+                IntVec3 sCell = SingleCell(home);
+                for (int z = 10; z < home.Size.z - 55; z += 4)
+                {
+                    bool found = false;
+                    for (int x = 10; x < home.Size.x - 10; x += 4)
+                    {
+                        var c = new IntVec3(x, 0, z);
+                        var d = c + drawOff;
+                        if (c.InBounds(home) && d.InBounds(home) && !d.Fogged(home))
+                        {
+                            sCell = c;
+                            found = true;
+                            break;
+                        }
+                    }
+                    if (found) break;
+                }
+                scaleMote = (Mote)ThingMaker.MakeThing(singleGraphicMoteDef);
+                scaleMote.exactPosition = sCell.ToVector3Shifted();
+                scaleMote.Scale = 20f;
+                GenSpawn.Spawn(scaleMote, sCell, home);
+                scaleMote.ForceSpawnTick(Find.TickManager.TicksGame - 60);
+                scaleMote.spawnRealTime = UnityEngine.Time.realtimeSinceStartup - 1f;
+                int scaleId = (int)visResolveId.Invoke(null, [scaleMote])!;
+                var tScale = visCap.Invoke(null, [home, false, 110f, null])!;
+                var upserts = (List<ReplicaVisualThing>?)tScale.GetType().GetField("Item1")!.GetValue(tScale);
+                var hit = upserts?.FirstOrDefault(v => v.ThingId == scaleId);
+                var expected = singleGraphicMoteDef.graphicData.drawSize;
+                bool scaleOk = hit.HasValue &&
+                    MathF.Abs(hit.Value.Width - Math.Max(0.05f, MathF.Abs(expected.x))) <= 0.15f &&
+                    MathF.Abs(hit.Value.Height - Math.Max(0.05f, MathF.Abs(expected.y))) <= 0.15f;
+                if (!scaleOk)
+                    Log($"MIRROR_VIS_SCALE_DIAG def={singleGraphicMoteDef.defName} hasHit={hit.HasValue} got=({hit?.Width ?? -1f},{hit?.Height ?? -1f}) expected=({expected.x},{expected.y})");
+                SingleAssert("MIRROR_MOD_VISUAL_SCALE", scaleOk);
+            }
+            finally
+            {
+                if (scaleMote is { Destroyed: false }) scaleMote.Destroy(DestroyMode.Vanish);
+                visClear.Invoke(null, null);
+                visReset.Invoke(null, [home]);
+            }
+        }
     }
 }
