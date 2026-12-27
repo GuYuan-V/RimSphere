@@ -26,6 +26,8 @@ public sealed partial class RimSphereSettings : ModSettings
     public bool ShowReplicaDamageNumbers = true;
     public bool SyncDecorativeWildPlants = false;
     public bool SearchSteamRooms = true;
+    public bool SearchPublicDirectory = true;
+    public string PublicDirectoryUrl = RimSphere.Protocol.ProtocolConstants.DefaultPublicDirectoryUrl;
     public bool ShowPlayerSelections = true;
     public bool ShareWorldPointers = true;
     public bool ShowChatPopups = true;
@@ -56,6 +58,8 @@ public sealed partial class RimSphereSettings : ModSettings
         Scribe_Values.Look(ref ShowReplicaDamageNumbers, "showReplicaDamageNumbers", true);
         Scribe_Values.Look(ref SyncDecorativeWildPlants, "syncDecorativeWildPlants", false);
         Scribe_Values.Look(ref SearchSteamRooms, "searchSteamRooms", true);
+        Scribe_Values.Look(ref SearchPublicDirectory, "searchPublicDirectory", true);
+        Scribe_Values.Look(ref PublicDirectoryUrl, "publicDirectoryUrl", RimSphere.Protocol.ProtocolConstants.DefaultPublicDirectoryUrl);
         Scribe_Values.Look(ref ShowPlayerSelections, "showPlayerSelections", true);
         Scribe_Values.Look(ref ShareWorldPointers, "shareWorldPointers", true);
         Scribe_Values.Look(ref ShowChatPopups, "showChatPopups", true);
@@ -161,7 +165,7 @@ public sealed class RimSphereMod : Mod
         LongEventHandler.ExecuteWhenFinished(Client.Compat.ModContentIndex.Begin);
         LongEventHandler.ExecuteWhenFinished(() => Settings.SyncSteamDefaults(writeIfChanged: true));
         AppDomain.CurrentDomain.ProcessExit += (_, _) => RimSphereRuntime.StopLocalDedicatedServer();
-        RimSphereLog.Info("CLIENT", $"星环共境 v6.28 loaded (RimWorld {VersionControl.CurrentVersionStringWithRev}, Protocol v{RimSphere.Protocol.ProtocolConstants.ProtocolVersion})");
+        RimSphereLog.Info("CLIENT", $"星环共境 v6.29 loaded (RimWorld {VersionControl.CurrentVersionStringWithRev}, Protocol v{RimSphere.Protocol.ProtocolConstants.ProtocolVersion})");
     }
 
     private static void DiscoverExternalCompatModules()
@@ -249,6 +253,8 @@ public sealed class RimSphereMod : Mod
         list.CheckboxLabeled(en ? "Reconnect when loading a save" : "读档时自动重连上次服务器", ref Settings.AutoReconnectOnLoad);
         list.CheckboxLabeled(en ? "Open new colonies for co-op by default" : "新殖民地默认开放共管", ref Settings.AllowCoopJoinDefault);
         list.CheckboxLabeled(en ? "Search public Steam rooms when refreshing" : "刷新服务器列表时也搜索 Steam 公开房间", ref Settings.SearchSteamRooms);
+        list.CheckboxLabeled(en ? "Fetch public directory server list when refreshing" : "刷新列表时拉取公网目录服务器", ref Settings.SearchPublicDirectory);
+        Settings.PublicDirectoryUrl = list.TextEntryLabeled(en ? "Public directory URL (optional) " : "公网目录地址（可留空） ", Settings.PublicDirectoryUrl ?? string.Empty);
         list.GapLine();
         list.CheckboxLabeled(en ? "Viewport buffering" : "视野缓存", ref Settings.EnableViewportCache);
         list.Label(en ? "Reduce distant movement updates. Disable to update the whole map." : "优先更新镜头内和周围的人物。关闭后，整张地图都会更新。");

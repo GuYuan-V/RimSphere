@@ -30,6 +30,13 @@ internal sealed class ServerSettingsDialog : Window
     private bool _changePassword;
     private string _newPassword = "";
     private bool _lanDiscovery = true;
+    private bool _advertisePublic;
+    private string _publicAddress = "";
+    private string _publicDirectoryUrl = "";
+    private bool _enableDirHost;
+    private string _dirPort = ProtocolConstants.DefaultDirectoryPort.ToString();
+    private Vector2 _basicScroll;
+    private float _basicContentH = 560f;
     private bool _blockDevMode;
     private bool _enforceModPolicy = true;
     private bool _requireLoadOrder = true;
@@ -118,6 +125,11 @@ internal sealed class ServerSettingsDialog : Window
             _changePassword = false;
             _newPassword = "";
             _lanDiscovery = dto.EnableLanDiscovery;
+            _advertisePublic = dto.AdvertiseToPublicDirectory;
+            _publicAddress = dto.PublicAddress ?? "";
+            _publicDirectoryUrl = dto.PublicDirectoryUrl ?? "";
+            _enableDirHost = dto.EnablePublicDirectoryHost;
+            _dirPort = (dto.PublicDirectoryPort is >= 1 and <= 65535 ? dto.PublicDirectoryPort : ProtocolConstants.DefaultDirectoryPort).ToString();
             _blockDevMode = dto.BlockDevMode;
             _enforceModPolicy = dto.EnforceModPolicy;
             _requireLoadOrder = dto.RequireCoreLoadOrderMatch;
@@ -211,8 +223,10 @@ internal sealed class ServerSettingsDialog : Window
 
     private void DrawBasicTab(Rect rect)
     {
+        Rect view = new(0, 0, rect.width - 18f, Math.Max(rect.height, _basicContentH));
+        Widgets.BeginScrollView(rect, ref _basicScroll, view);
         var list = new Listing_Standard();
-        list.Begin(rect);
+        list.Begin(view);
         _serverName = list.TextEntryLabeled("服务器名称", _serverName);
         _serverDesc = list.TextEntryLabeled("服务器介绍", _serverDesc);
         _maxPlayers = list.TextEntryLabeled("最大人数", _maxPlayers);
@@ -225,6 +239,12 @@ internal sealed class ServerSettingsDialog : Window
         }
         list.GapLine();
         list.CheckboxLabeled("局域网广播发现（仅同局域网/组网）", ref _lanDiscovery);
+        list.CheckboxLabeled("公开到公网服务器列表（免 SRV）", ref _advertisePublic);
+        _publicAddress = list.TextEntryLabeled("公网域名或 IP（可省端口）", _publicAddress);
+        _publicDirectoryUrl = list.TextEntryLabeled("公网目录地址（可留空）", _publicDirectoryUrl);
+        list.CheckboxLabeled("本机兼任公网目录中心服务", ref _enableDirHost);
+        _dirPort = list.TextEntryLabeled("目录服务 HTTP 端口", _dirPort);
+        list.GapLine();
         list.CheckboxLabeled("禁止普通玩家使用开发者模式", ref _blockDevMode);
         list.CheckboxLabeled("核对核心模组一致", ref _enforceModPolicy);
         list.CheckboxLabeled("要求加载顺序一致", ref _requireLoadOrder);
@@ -233,7 +253,9 @@ internal sealed class ServerSettingsDialog : Window
         _coopCooldown = list.TextEntryLabeled("共管申请被拒冷却（秒）", _coopCooldown);
         _newColonyProt = list.TextEntryLabeled("新殖民地保护期（小时）", _newColonyProt);
         _warPrep = list.TextEntryLabeled("宣战备战倒计时（分钟）", _warPrep);
+        _basicContentH = list.CurHeight + 16f;
         list.End();
+        Widgets.EndScrollView();
     }
 
     private void DrawModsTab(Rect rect)
@@ -337,6 +359,11 @@ internal sealed class ServerSettingsDialog : Window
             MaxPlayers = maxPlayers,
             Password = _changePassword ? _newPassword : string.Empty,
             EnableLanDiscovery = _lanDiscovery,
+            AdvertiseToPublicDirectory = _advertisePublic,
+            PublicAddress = _publicAddress.Trim(),
+            PublicDirectoryUrl = _publicDirectoryUrl.Trim(),
+            EnablePublicDirectoryHost = _enableDirHost,
+            PublicDirectoryPort = int.TryParse(_dirPort, out int dp) && dp is >= 1 and <= 65535 ? dp : ProtocolConstants.DefaultDirectoryPort,
             BlockDevMode = _blockDevMode,
             EnforceModPolicy = _enforceModPolicy,
             CoopJoinRejectCooldownSeconds = Math.Clamp(cooldown, 0, 3600),
@@ -365,6 +392,11 @@ internal sealed class ServerSettingsDialog : Window
             _changePassword = true;
         }
         _lanDiscovery = cfg.EnableLanDiscovery;
+        _advertisePublic = cfg.AdvertiseToPublicDirectory;
+        _publicAddress = cfg.PublicAddress ?? "";
+        _publicDirectoryUrl = cfg.PublicDirectoryUrl ?? "";
+        _enableDirHost = cfg.EnablePublicDirectoryHost;
+        _dirPort = (cfg.PublicDirectoryPort is >= 1 and <= 65535 ? cfg.PublicDirectoryPort : ProtocolConstants.DefaultDirectoryPort).ToString();
         _blockDevMode = cfg.BlockDevMode;
         _enforceModPolicy = cfg.EnforceModPolicy;
         _requireLoadOrder = cfg.ModPolicy.RequireCoreLoadOrderMatch;
@@ -399,6 +431,7 @@ internal sealed class ServerSettingsDialog : Window
         int.TryParse(_coopCooldown, out int cooldown);
         int.TryParse(_newColonyProt, out int prot);
         int.TryParse(_warPrep, out int prep);
+        int dirPort = int.TryParse(_dirPort, out int dp2) && dp2 is >= 1 and <= 65535 ? dp2 : ProtocolConstants.DefaultDirectoryPort;
 
         RoomOptionsDialog.SplitBlockedMods(_blockedMods, _scopedTargets, out var globalBans, out var scopedBans);
         var dto = new ServerLiveConfigDto
@@ -409,6 +442,11 @@ internal sealed class ServerSettingsDialog : Window
             ChangePassword = _changePassword,
             Password = _newPassword,
             EnableLanDiscovery = _lanDiscovery,
+            AdvertiseToPublicDirectory = _advertisePublic,
+            PublicAddress = _publicAddress.Trim(),
+            PublicDirectoryUrl = _publicDirectoryUrl.Trim(),
+            EnablePublicDirectoryHost = _enableDirHost,
+            PublicDirectoryPort = dirPort,
             BlockDevMode = _blockDevMode,
             EnforceModPolicy = _enforceModPolicy,
             RequireCoreLoadOrderMatch = _requireLoadOrder,

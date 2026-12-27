@@ -107,6 +107,9 @@ public sealed class Dialog_JoinRimSphere : Window
     private string _password = string.Empty;
     private PlayMode _mode = PlayMode.Independent;
     private List<LanServerBeacon> _lanBeacons = new();
+    private List<LanServerBeacon> _publicRooms = new();
+    private Task<(List<LanServerBeacon> Rooms, string Status)>? _publicSearch;
+    private string _publicScanStatus = "";
     private List<LanServerBeacon> _steamRooms = new();
     private string _steamScanStatus = "";
     private Task<List<LanServerBeacon>>? _search;
@@ -150,6 +153,16 @@ public sealed class Dialog_JoinRimSphere : Window
         _lanScanStatus = "正在搜索局域网房间…";
         // Only this window, on the game thread, consumes the completed result.
         _search = Task.Run(() => LanDiscoveryClient.ProbeAsync());
+        _publicRooms.Clear();
+        _publicScanStatus = "";
+        _publicSearch = null;
+        if (_desk == null && RimSphereMod.Settings.SearchPublicDirectory &&
+            !string.IsNullOrWhiteSpace(RimSphereMod.Settings.PublicDirectoryUrl))
+        {
+            _publicScanStatus = "正在拉取公网目录服务器…";
+            string dirUrl = RimSphereMod.Settings.PublicDirectoryUrl;
+            _publicSearch = Task.Run(() => PublicDirectoryClient.FetchAsync(dirUrl));
+        }
         _steamRooms.Clear();
         _steamScanStatus = "";
         if (_desk == null && RimSphereMod.Settings.SearchSteamRooms)
@@ -161,6 +174,20 @@ public sealed class Dialog_JoinRimSphere : Window
 
     private void ReadRooms()
     {
+        if (_publicSearch is { IsCompleted: true } pubSearch)
+        {
+            _publicSearch = null;
+            try
+            {
+                var (rooms, status) = pubSearch.GetAwaiter().GetResult();
+                _publicRooms = rooms;
+                _publicScanStatus = status;
+            }
+            catch (Exception ex)
+            {
+                _publicScanStatus = $"公网列表拉取失败：{ex.Message}";
+            }
+        }
         if (_search is not { IsCompleted: true } search) return;
         _search = null;
         try
@@ -325,17 +352,18 @@ public sealed class Dialog_JoinRimSphere : Window
             ? RimSphereRuntime.Settlements.Where(s => s.CoopOpen).ToList() : null;
         bool canList = RimSphereRuntime.CanAdvertiseRoom && _desk == null;
         int rows = (connected ? 1 : 0) + (canList ? 1 : 0) + (open == null ? 0 : 1 + open.Count) +
-            (_desk == null ? 0 : 1) + (_lanScanStatus.Length == 0 ? 0 : 1) + (_steamScanStatus.Length == 0 ? 0 : 1) +
-            2 * (_lanBeacons.Count + _steamRooms.Count);
+            (_desk == null ? 0 : 1) + (_lanScanStatus.Length == 0 ? 0 : 1) +
+            (_publicScanStatus.Length == 0 ? 0 : 1) + (_steamScanStatus.Length == 0 ? 0 : 1) +
+            2 * (_lanBeacons.Count + _publicRooms.Count + _steamRooms.Count);
         Rect view = new(0f, 0f, body.width - 18f, Math.Max(body.height, rows * 32f));
         Widgets.BeginScrollView(body, ref _resultsScroll, view);
         float y = 0;
-        void Row(string label, string? action = null, Action? click = null)
+        void Row(string label, string? action = null, Action? click = null, string? tooltip = null)
         {
             Rect line = new(0f, y, view.width, 29f);
             var text = action == null ? line : line.LeftPart(0.72f);
             Widgets.Label(text, label.Truncate(text.width));
-            TooltipHandler.TipRegion(text, label);
+            TooltipHandler.TipRegion(text, tooltip ?? label);
             if (action != null && Widgets.ButtonText(line.RightPart(0.27f), action)) click?.Invoke();
             y += 32f;
         }
@@ -355,30 +383,44 @@ public sealed class Dialog_JoinRimSphere : Window
         if (_desk != null)
             Row($"本机测试台 · {_desk.Label}    {_desk.Address}", busy || _useDesk ? null : "选择测试台", SelectTestRoom);
         if (_lanScanStatus.Length != 0) Row(_lanScanStatus);
-        void Room(LanServerBeacon b, bool steam)
+        void Room(LanServerBeacon b, bool requirePublic, string badge, bool hideDomainPort)
         {
-            string address = ServerAccounts.Address(b.HostAddress, b.TcpPort);
+            string connectAddr = ServerAccounts.Address(b.HostAddress, b.TcpPort);
+            string displayAddr = PublicDirectoryClient.FormatDisplayHost(b.HostAddress, b.TcpPort, hideDomainPort);
             string count = b.OnlinePlayers < 0 ? "" : b.MaxPlayers > 0 ? $" · {b.OnlinePlayers}/{b.MaxPlayers} 人" : $" · {b.OnlinePlayers} 人";
             void Join(string password)
             {
                 if (RimSphereRuntime.IsConnected || RimSphereRuntime.IsConnecting) return;
                 _useDesk = false;
-                _address = address;
+                _address = displayAddr;
                 _password = string.Empty;
                 RimSphereRuntime.PendingWorldCreationFlow = _mode == PlayMode.Independent;
-                RimSphereRuntime.ConnectListed(address, _playerName, password, _mode, steam);
+                RimSphereRuntime.ConnectListed(connectAddr, _playerName, password, _mode, requirePublic);
                 _resultsScroll = Vector2.zero;
             }
-            Row($"{b.ServerName}{count}{(b.PasswordProtected ? " · 需密码" : "")}", busy ? null : "连接", () =>
+            string title = $"{badge}{b.ServerName}{count}{(b.PasswordProtected ? " · 需密码" : "")}";
+            Row(title, busy ? null : "连接", () =>
             {
                 if (b.PasswordProtected) Find.WindowStack.Add(new RoomPasswordDialog(b.ServerName, Join));
                 else Join("");
-            });
-            Row(address + (b.ServerDescription.Length == 0 ? "" : "　" + b.ServerDescription));
+            }, $"{title}\n连接地址：{connectAddr}");
+            Row(displayAddr + (b.ServerDescription.Length == 0 ? "" : "　" + b.ServerDescription),
+                tooltip: $"{connectAddr}\n{b.ServerDescription}");
         }
-        foreach (var b in _lanBeacons) Room(b, false);
+        foreach (var b in _lanBeacons) Room(b, false, "[局域网] ", false);
+        if (_publicScanStatus.Length > 0) Row(_publicScanStatus);
+        var listedKeys = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        foreach (var b in _publicRooms)
+        {
+            listedKeys.Add(ServerAccounts.Address(b.HostAddress, b.TcpPort));
+            Room(b, true, "[公网] ", true);
+        }
         if (_steamScanStatus.Length > 0) Row(_steamScanStatus);
-        foreach (var b in _steamRooms) Room(b, true);
+        foreach (var b in _steamRooms)
+        {
+            if (listedKeys.Contains(ServerAccounts.Address(b.HostAddress, b.TcpPort))) continue;
+            Room(b, true, "[Steam] ", true);
+        }
         Widgets.EndScrollView();
     }
 }

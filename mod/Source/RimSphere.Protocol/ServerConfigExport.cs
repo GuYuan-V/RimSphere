@@ -16,6 +16,11 @@ public static class ServerConfigExport
         public string DatabasePath { get; set; } = "server_data/rimsphere.db";
 
         public bool EnableLanDiscovery { get; set; } = true;
+        public bool AdvertiseToPublicDirectory { get; set; }
+        public string PublicAddress { get; set; } = string.Empty;
+        public string PublicDirectoryUrl { get; set; } = ProtocolConstants.DefaultPublicDirectoryUrl;
+        public bool EnablePublicDirectoryHost { get; set; }
+        public int PublicDirectoryPort { get; set; } = ProtocolConstants.DefaultDirectoryPort;
         public bool EnableMotionPreview { get; set; } = true;
         public int LanDiscoveryPort { get; set; } = 25671;
         public bool BlockDevMode { get; set; }
@@ -124,6 +129,11 @@ public static class ServerConfigExport
             RequiredGameVersionPrefix = string.IsNullOrWhiteSpace(src.RequiredGameVersionPrefix) ? "1.7" : src.RequiredGameVersionPrefix.Trim(),
             DatabasePath = string.IsNullOrWhiteSpace(src.DatabasePath) ? "server_data/rimsphere.db" : src.DatabasePath.Trim(),
             EnableLanDiscovery = src.EnableLanDiscovery,
+            AdvertiseToPublicDirectory = src.AdvertiseToPublicDirectory,
+            PublicAddress = (src.PublicAddress ?? string.Empty).Trim(),
+            PublicDirectoryUrl = (src.PublicDirectoryUrl ?? string.Empty).Trim(),
+            EnablePublicDirectoryHost = src.EnablePublicDirectoryHost,
+            PublicDirectoryPort = src.PublicDirectoryPort is >= 1 and <= 65535 ? src.PublicDirectoryPort : ProtocolConstants.DefaultDirectoryPort,
             EnableMotionPreview = src.EnableMotionPreview,
             LanDiscoveryPort = src.LanDiscoveryPort is >= 1 and <= 65535 ? src.LanDiscoveryPort : 25671,
             BlockDevMode = src.BlockDevMode,
@@ -176,6 +186,9 @@ public static class ServerConfigExport
         cfg.Password ??= string.Empty;
         cfg.RequiredGameVersionPrefix = string.IsNullOrWhiteSpace(cfg.RequiredGameVersionPrefix) ? "1.7" : cfg.RequiredGameVersionPrefix.Trim();
         cfg.DatabasePath = string.IsNullOrWhiteSpace(cfg.DatabasePath) ? "server_data/rimsphere.db" : cfg.DatabasePath.Trim();
+        cfg.PublicAddress = (cfg.PublicAddress ?? string.Empty).Trim();
+        cfg.PublicDirectoryUrl = (cfg.PublicDirectoryUrl ?? string.Empty).Trim();
+        cfg.PublicDirectoryPort = cfg.PublicDirectoryPort is >= 1 and <= 65535 ? cfg.PublicDirectoryPort : ProtocolConstants.DefaultDirectoryPort;
         cfg.CoopJoinRejectCooldownSeconds = Math.Clamp(cfg.CoopJoinRejectCooldownSeconds, 0, 3600);
         cfg.NewColonyProtectionHours = Math.Clamp(cfg.NewColonyProtectionHours, 0, 720);
         cfg.WarPrepMinutes = Math.Clamp(cfg.WarPrepMinutes, 0, 1440);

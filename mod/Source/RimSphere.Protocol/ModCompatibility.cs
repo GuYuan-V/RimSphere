@@ -62,6 +62,11 @@ public sealed class ServerLiveConfigDto
     public bool ChangePassword { get; set; }
     public string Password { get; set; } = string.Empty;
     public bool EnableLanDiscovery { get; set; } = true;
+    public bool AdvertiseToPublicDirectory { get; set; }
+    public string PublicAddress { get; set; } = string.Empty;
+    public string PublicDirectoryUrl { get; set; } = ProtocolConstants.DefaultPublicDirectoryUrl;
+    public bool EnablePublicDirectoryHost { get; set; }
+    public int PublicDirectoryPort { get; set; } = ProtocolConstants.DefaultDirectoryPort;
     public bool BlockDevMode { get; set; }
     public bool EnforceModPolicy { get; set; } = true;
     public bool RequireCoreLoadOrderMatch { get; set; } = true;

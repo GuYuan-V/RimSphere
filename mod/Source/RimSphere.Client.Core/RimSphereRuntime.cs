@@ -112,11 +112,13 @@ public static class RimSphereRuntime
     public static void Connect(string address, string playerName, string password, PlayMode mode) =>
         StartConnection(address, playerName, password, mode, retry: false);
 
-    internal static void ConnectListed(string address, string playerName, string password, PlayMode mode, bool viaSteam) =>
-        StartConnection(address, playerName, password, mode, retry: false, viaSteam);
+    internal static void ConnectListed(string address, string playerName, string password, PlayMode mode, bool requirePublicAddress) =>
+        StartConnection(address, playerName, password, mode, retry: false, requirePublicAddress);
 
-    private static void StartConnection(string address, string playerName, string password, PlayMode mode, bool retry, bool viaSteam = false)
+    private static void StartConnection(string address, string playerName, string password, PlayMode mode, bool retry, bool requirePublicAddress = false)
     {
+        if (PublicDirectoryClient.TryResolveCachedPort(address, out string cachedResolved))
+            address = cachedResolved;
         if (!TryParseAddress(address, out string host, out int port))
         {
             LastStatusMessage = "请输入域名或 IP，可在后面加端口，如 play.example.com:25670。";
@@ -129,7 +131,7 @@ public static class RimSphereRuntime
         {
             if (!LocalServerRunning) SteamRoomDirectory.Stop();
             ConnectionAddress = ServerAccounts.Address(host, port);
-            _publicConnection = viaSteam;
+            _publicConnection = requirePublicAddress;
             var account = RimSphereMod.Settings.AccountFor(ConnectionAddress);
             RimSphereMod.Settings.SyncSteamDefaults(writeIfChanged: false);
             RimSphereMod.Settings.ApplyUserEditedName(playerName);
@@ -171,7 +173,7 @@ public static class RimSphereRuntime
             };
 
             RimSphereLog.Info("CLIENT", $"正在连接 {host}:{port}（玩家={hello.DisplayName}，模式={mode}，Mod={activeMods.Count}，场景={Current.ProgramState}）");
-            Transport.Connect(host, port, hello, viaSteam, resolved => RimSphereMod.Settings.AccountFor(resolved));
+            Transport.Connect(host, port, hello, requirePublicAddress, resolved => RimSphereMod.Settings.AccountFor(resolved));
         }
         catch (Exception ex)
         {

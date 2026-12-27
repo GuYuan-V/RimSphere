@@ -31,6 +31,11 @@ internal sealed class MainWindow : Window
     private readonly TextBox _maxPlayersBox = new();
     private readonly TextBox _passwordBox = new() { PasswordChar = '*' };
     private readonly CheckBox _lanCheck = new() { Content = "允许局域网广播发现（仅同局域网 / 异地组网可见）" };
+    private readonly CheckBox _advertisePublicCheck = new() { Content = "公开到公网服务器列表（24 小时自动显示，免配 SRV）" };
+    private readonly TextBox _publicAddressBox = new() { PlaceholderText = "公网域名或 IP（可省端口，例如 rim.148516.xyz）" };
+    private readonly TextBox _directoryUrlBox = new() { PlaceholderText = "公网目录地址（留空则仅写入本机目录，例如 http://list.example.com:25672）" };
+    private readonly CheckBox _hostDirectoryCheck = new() { Content = "本机兼任公网目录中心服务（不限请求次数）" };
+    private readonly TextBox _directoryPortBox = new();
     private readonly CheckBox _blockDevCheck = new() { Content = "禁止普通玩家使用开发者模式" };
     private readonly CheckBox _enforceModsCheck = new() { Content = "核对核心模组一致" };
     private readonly CheckBox _orderCheck = new() { Content = "要求加载顺序一致" };
@@ -63,7 +68,7 @@ internal sealed class MainWindow : Window
 
     public MainWindow()
     {
-        Title = "星环共境服务端管理器 v6.28 (RimSphere Server GUI)";
+        Title = "星环共境服务端管理器 v6.29 (RimSphere Server GUI)";
         Width = 940;
         Height = 680;
         MinWidth = 780;
@@ -123,7 +128,7 @@ internal sealed class MainWindow : Window
                         Spacing = 2,
                         Children =
                         {
-                            new TextBlock { Text = "星环共境服务端管理器 v6.28", FontSize = 18, FontWeight = FontWeight.Bold },
+                            new TextBlock { Text = "星环共境服务端管理器 v6.29", FontSize = 18, FontWeight = FontWeight.Bold },
                             _statusBadge
                         }
                     }
@@ -154,10 +159,24 @@ internal sealed class MainWindow : Window
         panel.Children.Add(_lanCheck);
         panel.Children.Add(new TextBlock
         {
-            Text = "说明：局域网广播不会穿透公网。公网玩家可直接输入 IP/域名连接；如需显示在 Steam 公开列表，请用管理员 Steam 游戏端连入本服后点「在 Steam 公开」。",
+            Text = "说明：局域网广播不会穿透公网。公网玩家可直接输入 IP/域名连接；如需 24 小时自动出现在列表里，请开启下方公网列表。",
             Opacity = 0.72,
             TextWrapping = TextWrapping.Wrap,
             Margin = new Thickness(24, -4, 0, 2)
+        });
+        panel.Children.Add(new Separator { Margin = new Thickness(0, 4) });
+        panel.Children.Add(new TextBlock { Text = "公网服务器列表（免配 SRV，列表仅显示域名）", FontWeight = FontWeight.SemiBold });
+        panel.Children.Add(_advertisePublicCheck);
+        panel.Children.Add(Row("公网域名或 IP（可省端口）", _publicAddressBox));
+        panel.Children.Add(Row("公网目录地址（可留空）", _directoryUrlBox));
+        panel.Children.Add(_hostDirectoryCheck);
+        panel.Children.Add(Row("目录服务 HTTP 端口", _directoryPortBox));
+        panel.Children.Add(new TextBlock
+        {
+            Text = "提示：兼任目录中心时请在防火墙/安全组放行上述 TCP 端口（无需管理员权限，无请求次数限制）。若只填裸域名如 rim.148516.xyz，列表会隐藏端口并自动匹配本服实际端口。",
+            Opacity = 0.72,
+            TextWrapping = TextWrapping.Wrap,
+            Margin = new Thickness(4, -2, 0, 2)
         });
         panel.Children.Add(_blockDevCheck);
         panel.Children.Add(_enforceModsCheck);
@@ -331,6 +350,11 @@ internal sealed class MainWindow : Window
         _maxPlayersBox.Text = _config.MaxPlayers.ToString();
         _passwordBox.Text = _config.Password;
         _lanCheck.IsChecked = _config.EnableLanDiscovery;
+        _advertisePublicCheck.IsChecked = _config.AdvertiseToPublicDirectory;
+        _publicAddressBox.Text = _config.PublicAddress ?? "";
+        _directoryUrlBox.Text = _config.PublicDirectoryUrl ?? "";
+        _hostDirectoryCheck.IsChecked = _config.EnablePublicDirectoryHost;
+        _directoryPortBox.Text = (_config.PublicDirectoryPort is >= 1 and <= 65535 ? _config.PublicDirectoryPort : ProtocolConstants.DefaultDirectoryPort).ToString();
         _blockDevCheck.IsChecked = _config.BlockDevMode;
         _enforceModsCheck.IsChecked = _config.EnforceModPolicy;
         _orderCheck.IsChecked = _config.ModPolicy.RequireCoreLoadOrderMatch;
@@ -394,6 +418,7 @@ internal sealed class MainWindow : Window
         int.TryParse(_cooldownBox.Text, out int cooldown);
         int.TryParse(_protHoursBox.Text, out int prot);
         int.TryParse(_warPrepBox.Text, out int prep);
+        int.TryParse(_directoryPortBox.Text, out int dirPort);
         var (globalBans, scopedBans) = ParseBlockedEntries(_blockedMods);
         return new ServerLiveConfigDto
         {
@@ -403,6 +428,11 @@ internal sealed class MainWindow : Window
             ChangePassword = true,
             Password = _passwordBox.Text ?? "",
             EnableLanDiscovery = _lanCheck.IsChecked == true,
+            AdvertiseToPublicDirectory = _advertisePublicCheck.IsChecked == true,
+            PublicAddress = (_publicAddressBox.Text ?? "").Trim(),
+            PublicDirectoryUrl = (_directoryUrlBox.Text ?? "").Trim(),
+            EnablePublicDirectoryHost = _hostDirectoryCheck.IsChecked == true,
+            PublicDirectoryPort = dirPort is >= 1 and <= 65535 ? dirPort : ProtocolConstants.DefaultDirectoryPort,
             BlockDevMode = _blockDevCheck.IsChecked == true,
             EnforceModPolicy = _enforceModsCheck.IsChecked == true,
             RequireCoreLoadOrderMatch = _orderCheck.IsChecked == true,
@@ -433,6 +463,11 @@ internal sealed class MainWindow : Window
             RequiredGameVersionPrefix = _config.RequiredGameVersionPrefix,
             DatabasePath = _config.DatabasePath,
             EnableLanDiscovery = _config.EnableLanDiscovery,
+            AdvertiseToPublicDirectory = _config.AdvertiseToPublicDirectory,
+            PublicAddress = _config.PublicAddress,
+            PublicDirectoryUrl = _config.PublicDirectoryUrl,
+            EnablePublicDirectoryHost = _config.EnablePublicDirectoryHost,
+            PublicDirectoryPort = _config.PublicDirectoryPort,
             EnableMotionPreview = _config.EnableMotionPreview,
             LanDiscoveryPort = _config.LanDiscoveryPort,
             BlockDevMode = _config.BlockDevMode,
@@ -528,6 +563,11 @@ internal sealed class MainWindow : Window
         _config.MaxPlayers = imported.MaxPlayers;
         _config.Password = imported.Password;
         _config.EnableLanDiscovery = imported.EnableLanDiscovery;
+        _config.AdvertiseToPublicDirectory = imported.AdvertiseToPublicDirectory;
+        _config.PublicAddress = imported.PublicAddress;
+        _config.PublicDirectoryUrl = imported.PublicDirectoryUrl;
+        _config.EnablePublicDirectoryHost = imported.EnablePublicDirectoryHost;
+        _config.PublicDirectoryPort = imported.PublicDirectoryPort;
         _config.BlockDevMode = imported.BlockDevMode;
         _config.EnforceModPolicy = imported.EnforceModPolicy;
         _config.CoopJoinRejectCooldownSeconds = imported.CoopJoinRejectCooldownSeconds;
@@ -564,6 +604,10 @@ internal sealed class MainWindow : Window
         int.TryParse(_cooldownBox.Text, out int cooldown);
         int.TryParse(_protHoursBox.Text, out int prot);
         int.TryParse(_warPrepBox.Text, out int prep);
+        if (!int.TryParse(_directoryPortBox.Text, out int dirPort) || dirPort is < 1 or > 65535)
+        { AppendLog("[GUI][错误] 目录服务端口范围必须为 1~65535。"); return false; }
+        if (_hostDirectoryCheck.IsChecked == true && dirPort == port)
+        { AppendLog("[GUI][错误] 目录服务端口不能与游戏端口相同。"); return false; }
 
         _config.BindAddress = (_bindAddrBox.Text ?? "0.0.0.0").Trim();
         _config.Port = port;
@@ -578,6 +622,11 @@ internal sealed class MainWindow : Window
             ChangePassword = true,
             Password = _passwordBox.Text ?? "",
             EnableLanDiscovery = _lanCheck.IsChecked == true,
+            AdvertiseToPublicDirectory = _advertisePublicCheck.IsChecked == true,
+            PublicAddress = (_publicAddressBox.Text ?? "").Trim(),
+            PublicDirectoryUrl = (_directoryUrlBox.Text ?? "").Trim(),
+            EnablePublicDirectoryHost = _hostDirectoryCheck.IsChecked == true,
+            PublicDirectoryPort = dirPort,
             BlockDevMode = _blockDevCheck.IsChecked == true,
             EnforceModPolicy = _enforceModsCheck.IsChecked == true,
             RequireCoreLoadOrderMatch = _orderCheck.IsChecked == true,
@@ -603,6 +652,11 @@ internal sealed class MainWindow : Window
         _config.MaxPlayers = dto.MaxPlayers;
         _config.Password = dto.Password;
         _config.EnableLanDiscovery = dto.EnableLanDiscovery;
+        _config.AdvertiseToPublicDirectory = dto.AdvertiseToPublicDirectory;
+        _config.PublicAddress = dto.PublicAddress;
+        _config.PublicDirectoryUrl = dto.PublicDirectoryUrl;
+        _config.EnablePublicDirectoryHost = dto.EnablePublicDirectoryHost;
+        _config.PublicDirectoryPort = dto.PublicDirectoryPort;
         _config.BlockDevMode = dto.BlockDevMode;
         _config.EnforceModPolicy = dto.EnforceModPolicy;
         _config.ModPolicy.RequireCoreLoadOrderMatch = dto.RequireCoreLoadOrderMatch;
@@ -692,7 +746,9 @@ internal sealed class MainWindow : Window
         else
         {
             int online = _host.GetOnlinePlayersSnapshot().Count;
-            _statusBadge.Text = $"● 运行中 · {_config.BindAddress}:{_host.BoundPort} · 在线 {online}/{_config.MaxPlayers} · 禁用模组 {_config.ModPolicy.BlockedModIds.Count}";
+            string extra = _host.BoundDirectoryPort > 0 ? $" · 目录服 :{_host.BoundDirectoryPort}" : "";
+            if (_host.IsAdvertisingPublic) extra += " · 公网已公开";
+            _statusBadge.Text = $"● 运行中 · {_config.BindAddress}:{_host.BoundPort} · 在线 {online}/{_config.MaxPlayers} · 禁用模组 {_config.ModPolicy.BlockedModIds.Count}{extra}";
             _statusBadge.Foreground = new SolidColorBrush(Color.Parse("#86EFAC"));
         }
     }

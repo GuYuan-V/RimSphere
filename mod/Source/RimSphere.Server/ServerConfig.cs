@@ -16,6 +16,11 @@ public sealed class ServerConfig
 
     // Public-server integrity & anti-abuse settings
     public bool EnableLanDiscovery { get; set; } = true;
+    public bool AdvertiseToPublicDirectory { get; set; } = false;
+    public string PublicAddress { get; set; } = string.Empty;
+    public string PublicDirectoryUrl { get; set; } = ProtocolConstants.DefaultPublicDirectoryUrl;
+    public bool EnablePublicDirectoryHost { get; set; } = false;
+    public int PublicDirectoryPort { get; set; } = ProtocolConstants.DefaultDirectoryPort;
     public bool EnableMotionPreview { get; set; } = true;
     public int LanDiscoveryPort { get; set; } = 25671;
     public bool BlockDevMode { get; set; } = false;
@@ -98,6 +103,11 @@ public sealed class ServerConfig
         MaxPlayers = MaxPlayers,
         HasPassword = !string.IsNullOrEmpty(Password),
         EnableLanDiscovery = EnableLanDiscovery,
+        AdvertiseToPublicDirectory = AdvertiseToPublicDirectory,
+        PublicAddress = PublicAddress,
+        PublicDirectoryUrl = PublicDirectoryUrl,
+        EnablePublicDirectoryHost = EnablePublicDirectoryHost,
+        PublicDirectoryPort = PublicDirectoryPort,
         BlockDevMode = BlockDevMode,
         EnforceModPolicy = EnforceModPolicy,
         RequireCoreLoadOrderMatch = ModPolicy.RequireCoreLoadOrderMatch,

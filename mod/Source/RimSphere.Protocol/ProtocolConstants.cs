@@ -4,6 +4,8 @@ public static class ProtocolConstants
 {
     public const ushort ProtocolVersion = 6;
     public const int DefaultPort = 25670;
+    public const int DefaultDirectoryPort = 25672;
+    public const string DefaultPublicDirectoryUrl = "";
 
     /// <summary>Frame safety caps to protect 10+ player public servers from memory abuse.</summary>
     public const int MaxControlPayloadBytes = 256 * 1024;

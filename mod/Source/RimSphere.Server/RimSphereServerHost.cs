@@ -90,12 +90,23 @@ public sealed class RimSphereServerHost : IAsyncDisposable
     private Task? _acceptTask;
     private LanDiscoveryResponder? _lanResponder;
     private ReplicaDatagramServer? _motion;
+    private PublicDirectoryServer? _directoryServer;
+    private Task? _directoryHeartbeatTask;
+    private readonly string _directoryToken = Convert.ToHexString(System.Security.Cryptography.RandomNumberGenerator.GetBytes(16));
+    private readonly SemaphoreSlim _directorySignal = new(0, 1);
+    private string _lastAdvertisedHost = string.Empty;
+    private int _lastAdvertisedPort;
+    private string _lastAdvertisedUrl = string.Empty;
+    private bool _lastDirectoryWarned;
 
     public ServerConfig Config { get; }
     public ServerDatabase Database { get; }
     public ReplicaFanoutRouter ReplicaRouter { get; } = new();
     public AdminCommandProcessor Admin { get; }
     public int BoundPort { get; private set; }
+    public int BoundDirectoryPort => _directoryServer?.BoundPort ?? 0;
+    public bool IsAdvertisingPublic => Config.AdvertiseToPublicDirectory &&
+        PublicDirectoryClient.TryNormalizePublicEndpoint(Config.PublicAddress, BoundPort > 0 ? BoundPort : Config.Port, out _, out _);
 
     public RimSphereServerHost(ServerConfig config, Action<string>? log = null, bool sessionOnlySettlements = false)
     {
@@ -144,8 +155,165 @@ public sealed class RimSphereServerHost : IAsyncDisposable
             try { _motion = new ReplicaDatagramServer((IPEndPoint)_listener.LocalEndpoint); }
             catch (Exception ex) { _log($"[RimSphere.Server] 移动快传不可用，沿用原连接 ({ex.GetType().Name})。"); }
         }
+        EnsureDirectoryServerState();
+        _directoryHeartbeatTask = Task.Run(() => RunDirectoryHeartbeatLoopAsync(_cts.Token));
         _acceptTask = Task.Run(() => AcceptLoopAsync(_cts.Token));
         _log($"[RimSphere.Server] Listening on {Config.BindAddress}:{BoundPort} (MaxPlayers={Config.MaxPlayers}, RequiredMods={Config.RequiredMods.Count})");
+    }
+
+    private void EnsureDirectoryServerState()
+    {
+        bool want = Config.EnablePublicDirectoryHost;
+        int wantPort = Config.PublicDirectoryPort is >= 0 and <= 65535 ? Config.PublicDirectoryPort : ProtocolConstants.DefaultDirectoryPort;
+        if (!want)
+        {
+            if (_directoryServer != null)
+            {
+                var old = _directoryServer;
+                _directoryServer = null;
+                _ = Task.Run(async () => { try { await old.DisposeAsync().ConfigureAwait(false); } catch { } });
+            }
+            return;
+        }
+        if (wantPort == BoundPort && wantPort != 0)
+        {
+            _log($"[RimSphere.Directory] Directory port {wantPort} conflicts with game port; directory host disabled.");
+            return;
+        }
+        if (_directoryServer != null && _directoryServer.BoundPort == wantPort)
+            return;
+        if (_directoryServer != null)
+        {
+            var old = _directoryServer;
+            _directoryServer = null;
+            _ = Task.Run(async () => { try { await old.DisposeAsync().ConfigureAwait(false); } catch { } });
+        }
+        try
+        {
+            var srv = new PublicDirectoryServer(Config.BindAddress, wantPort, _log);
+            srv.Start();
+            _directoryServer = srv;
+        }
+        catch (Exception ex)
+        {
+            _log($"[RimSphere.Directory] Failed to start HTTP directory on port {wantPort}: {ex.Message}");
+        }
+    }
+
+    private void TriggerDirectoryRefresh()
+    {
+        try { _directorySignal.Release(); } catch (SemaphoreFullException) { }
+    }
+
+    private PublicDirectoryHeartbeatRequest? BuildDirectoryHeartbeat(bool unlist)
+    {
+        int gamePort = BoundPort > 0 ? BoundPort : Config.Port;
+        if (!PublicDirectoryClient.TryNormalizePublicEndpoint(Config.PublicAddress, gamePort, out string cleanHost, out int resolvedPort))
+            return null;
+        return new PublicDirectoryHeartbeatRequest
+        {
+            ServerToken = _directoryToken,
+            PublicHost = cleanHost,
+            GamePort = resolvedPort,
+            ServerName = PublicRoomListing.Text(Config.ServerName, PublicRoomListing.NameLimit),
+            ServerDescription = PublicRoomListing.Text(Config.ServerDescription, PublicRoomListing.DescriptionLimit),
+            GameVersionPrefix = Config.RequiredGameVersionPrefix,
+            ProtocolVersion = ProtocolConstants.ProtocolVersion,
+            OnlinePlayers = _sessionsByPlayerId.Count,
+            MaxPlayers = Config.MaxPlayers,
+            PasswordProtected = !string.IsNullOrEmpty(Config.Password),
+            RequiredModsCount = Config.RequiredMods.Count,
+            Unlist = unlist
+        };
+    }
+
+    private bool PointsToLocalDirectory(string normalizedUrl, string cleanHost)
+    {
+        if (_directoryServer == null || string.IsNullOrEmpty(normalizedUrl)) return false;
+        if (!Uri.TryCreate(normalizedUrl, UriKind.Absolute, out var uri)) return false;
+        if (uri.Port != _directoryServer.BoundPort) return false;
+        return string.Equals(uri.Host, cleanHost, StringComparison.OrdinalIgnoreCase) ||
+               string.Equals(uri.Host, "127.0.0.1", StringComparison.Ordinal) ||
+               string.Equals(uri.Host, "localhost", StringComparison.OrdinalIgnoreCase);
+    }
+
+    private async Task SendDirectoryPulseAsync(bool shuttingDown)
+    {
+        if (!shuttingDown && Config.AdvertiseToPublicDirectory)
+        {
+            var req = BuildDirectoryHeartbeat(unlist: false);
+            if (req == null)
+            {
+                if (!_lastDirectoryWarned && !string.IsNullOrWhiteSpace(Config.PublicAddress))
+                {
+                    _lastDirectoryWarned = true;
+                    _log($"[RimSphere.Directory] Invalid PublicAddress '{Config.PublicAddress}': must be a public IP or domain.");
+                }
+                return;
+            }
+            _lastDirectoryWarned = false;
+            if (!string.IsNullOrEmpty(_lastAdvertisedHost) &&
+                (!string.Equals(_lastAdvertisedHost, req.PublicHost, StringComparison.OrdinalIgnoreCase) || _lastAdvertisedPort != req.GamePort))
+            {
+                _directoryServer?.RemoveLocal(_lastAdvertisedHost, _lastAdvertisedPort, _directoryToken);
+            }
+            _lastAdvertisedHost = req.PublicHost;
+            _lastAdvertisedPort = req.GamePort;
+
+            if (_directoryServer != null)
+                _directoryServer.UpsertLocal(req);
+
+            string normUrl = PublicDirectoryClient.NormalizeDirectoryBaseUrl(Config.PublicDirectoryUrl);
+            _lastAdvertisedUrl = normUrl;
+            if (normUrl.Length > 0 && !PointsToLocalDirectory(normUrl, req.PublicHost))
+            {
+                var (ok, detail) = await PublicDirectoryClient.SendHeartbeatAsync(normUrl, req, _cts.Token).ConfigureAwait(false);
+                if (!ok) _log($"[RimSphere.Directory] Heartbeat to {normUrl} failed: {detail}");
+            }
+            return;
+        }
+
+        // Unlist previous registration when disabled or shutting down
+        if (!string.IsNullOrEmpty(_lastAdvertisedHost))
+        {
+            string prevHost = _lastAdvertisedHost;
+            int prevPort = _lastAdvertisedPort;
+            string prevUrl = _lastAdvertisedUrl;
+            _lastAdvertisedHost = string.Empty;
+            _lastAdvertisedPort = 0;
+            _lastAdvertisedUrl = string.Empty;
+            _directoryServer?.RemoveLocal(prevHost, prevPort, _directoryToken);
+            if (prevUrl.Length > 0 && !PointsToLocalDirectory(prevUrl, prevHost))
+            {
+                try
+                {
+                    using var unlistCts = new CancellationTokenSource(TimeSpan.FromMilliseconds(1500));
+                    await PublicDirectoryClient.SendHeartbeatAsync(prevUrl, new PublicDirectoryHeartbeatRequest
+                    {
+                        ServerToken = _directoryToken,
+                        PublicHost = prevHost,
+                        GamePort = prevPort,
+                        ProtocolVersion = ProtocolConstants.ProtocolVersion,
+                        Unlist = true
+                    }, unlistCts.Token).ConfigureAwait(false);
+                }
+                catch { }
+            }
+        }
+    }
+
+    private async Task RunDirectoryHeartbeatLoopAsync(CancellationToken ct)
+    {
+        while (!ct.IsCancellationRequested)
+        {
+            try
+            {
+                await SendDirectoryPulseAsync(shuttingDown: false).ConfigureAwait(false);
+                await _directorySignal.WaitAsync(TimeSpan.FromSeconds(30), ct).ConfigureAwait(false);
+            }
+            catch (OperationCanceledException) { break; }
+            catch { try { await Task.Delay(5000, ct).ConfigureAwait(false); } catch { break; } }
+        }
     }
 
     public List<PlayerInfoDto> GetOnlinePlayersSnapshot() =>
@@ -167,7 +335,9 @@ public sealed class RimSphereServerHost : IAsyncDisposable
         int settlements = Database.GetAllSettlements().Count;
         long totalSent = _sessionsByPlayerId.Values.Sum(s => s.Connection.Telemetry.GetSnapshot().TotalWireSent);
         long totalRecv = _sessionsByPlayerId.Values.Sum(s => s.Connection.Telemetry.GetSnapshot().TotalWireReceived);
-        return $"Server='{Config.ServerName}' Port={BoundPort} Online={online}/{Config.MaxPlayers} Settlements={settlements} WireSent={totalSent}B WireRecv={totalRecv}B";
+        string dirPart = _directoryServer != null ? $" DirPort={_directoryServer.BoundPort} DirServers={_directoryServer.LiveCount}" : "";
+        string pubPart = Config.AdvertiseToPublicDirectory ? $" Public={Config.PublicAddress}" : "";
+        return $"Server='{Config.ServerName}' Port={BoundPort} Online={online}/{Config.MaxPlayers} Settlements={settlements} WireSent={totalSent}B WireRecv={totalRecv}B{dirPart}{pubPart}";
     }
 
     public bool KickPlayer(string playerId, string reason)
@@ -229,12 +399,22 @@ public sealed class RimSphereServerHost : IAsyncDisposable
         if (name.Length is < 1 or > 64) return (false, "服务器名称长度须为 1~64 字符。");
         if (dto.MaxPlayers is < 1 or > 256) return (false, "最大人数须为 1~256。");
 
+        if (dto.EnablePublicDirectoryHost && dto.PublicDirectoryPort is < 1 or > 65535)
+            return (false, "目录服务端口须为 1~65535。");
+        if (dto.EnablePublicDirectoryHost && dto.PublicDirectoryPort == BoundPort && BoundPort > 0)
+            return (false, "目录服务端口不能与游戏端口相同。");
+
         bool prevBlockDev = Config.BlockDevMode;
         Config.ServerName = name;
         Config.ServerDescription = PublicRoomListing.Text(dto.ServerDescription ?? string.Empty, PublicRoomListing.DescriptionLimit);
         Config.MaxPlayers = dto.MaxPlayers;
         if (dto.ChangePassword) Config.Password = dto.Password ?? string.Empty;
         Config.EnableLanDiscovery = dto.EnableLanDiscovery;
+        Config.AdvertiseToPublicDirectory = dto.AdvertiseToPublicDirectory;
+        Config.PublicAddress = (dto.PublicAddress ?? string.Empty).Trim();
+        Config.PublicDirectoryUrl = (dto.PublicDirectoryUrl ?? string.Empty).Trim();
+        Config.EnablePublicDirectoryHost = dto.EnablePublicDirectoryHost;
+        Config.PublicDirectoryPort = dto.PublicDirectoryPort is >= 1 and <= 65535 ? dto.PublicDirectoryPort : ProtocolConstants.DefaultDirectoryPort;
         Config.BlockDevMode = dto.BlockDevMode;
         Config.EnforceModPolicy = dto.EnforceModPolicy;
         Config.ModPolicy.RequireCoreLoadOrderMatch = dto.RequireCoreLoadOrderMatch;
@@ -268,6 +448,9 @@ public sealed class RimSphereServerHost : IAsyncDisposable
 
         if (prevBlockDev != Config.BlockDevMode)
             BroadcastSystemNotice("DEVMODE_POLICY", Config.BlockDevMode ? "1" : "0", isWarning: false);
+
+        EnsureDirectoryServerState();
+        TriggerDirectoryRefresh();
 
         int kicked = EnforceBlockedModsOnConnectedClients();
         string extra = kicked > 0 ? $"，已断开 {kicked} 名使用了禁用模组的玩家" : "";
@@ -2308,9 +2491,14 @@ public sealed class RimSphereServerHost : IAsyncDisposable
 
     public async ValueTask DisposeAsync()
     {
+        try { await SendDirectoryPulseAsync(shuttingDown: true).ConfigureAwait(false); } catch { }
         _cts.Cancel();
         try { _listener.Stop(); } catch { }
 
+        if (_directoryHeartbeatTask != null)
+        {
+            try { await _directoryHeartbeatTask.ConfigureAwait(false); } catch { }
+        }
         if (_acceptTask != null)
         {
             try { await _acceptTask.ConfigureAwait(false); } catch { }
@@ -2325,9 +2513,11 @@ public sealed class RimSphereServerHost : IAsyncDisposable
         {
             foreach (var battle in _activeBattles.Values) battle.GraceCts?.Cancel();
         }
+        if (_directoryServer != null) await _directoryServer.DisposeAsync().ConfigureAwait(false);
         if (_lanResponder != null) await _lanResponder.DisposeAsync().ConfigureAwait(false);
         if (_motion != null) await _motion.DisposeAsync().ConfigureAwait(false);
         Database.Dispose();
+        _directorySignal.Dispose();
         _cts.Dispose();
     }
 }
