@@ -136,44 +136,31 @@ public static class Patch_SkipStorytellerAndWorldParamsOnMultiplayer
                 factions.Add(def);
         }
 
-        if (factions.Count == 0)
-        {
-            foreach (FactionDef def in FactionGenerator.ConfigurableFactions)
-            {
-                if (def.startingCountAtWorldCreation > 0)
-                {
-                    for (int i = 0; i < def.startingCountAtWorldCreation; i++)
-                        factions.Add(def);
-                }
-            }
-            foreach (FactionDef def in FactionGenerator.ConfigurableFactions)
-            {
-                if (def.replacesFaction != null)
-                    factions.RemoveAll(x => x == def.replacesFaction);
-            }
-        }
-
         float coverage = Mathf.Clamp(wp.PlanetCoverage, 0.05f, 1f);
         string seed = string.IsNullOrWhiteSpace(wp.SeedString) ? "rimsphere" : wp.SeedString;
-        RimSphereLog.Info("CLIENT", $"正在按服务器参数生成共享星球（种子={seed}，覆盖率={coverage:P0}，派系={factions.Count}）...");
+        RimSphereLog.Info("CLIENT", $"正在按服务器参数生成共享星球（种子={seed}，覆盖率={coverage:P0}，派系={(factions.Count > 0 ? factions.Count.ToString() : "默认")}）...");
 
         LongEventHandler.QueueLongEvent(() =>
         {
             Find.GameInitData.ResetWorldRelatedMapInitData();
             if (wp.DefaultMapSize is >= 50 and <= 500)
                 Find.GameInitData.mapSize = wp.DefaultMapSize;
-            Current.Game.World = WorldGenerator.GenerateWorld(
-                coverage,
-                seed,
-                (OverallRainfall)wp.Rainfall,
-                (OverallTemperature)wp.Temperature,
-                (OverallPopulation)wp.Population,
-                (LandmarkDensity)wp.LandmarkDensity,
-                factions,
-                wp.Pollution);
+            using (SharedWorldGenGuard.Enter(wp))
+            {
+                Current.Game.World = WorldGenerator.GenerateWorld(
+                    coverage,
+                    seed,
+                    (OverallRainfall)wp.Rainfall,
+                    (OverallTemperature)wp.Temperature,
+                    (OverallPopulation)wp.Population,
+                    (LandmarkDensity)wp.LandmarkDensity,
+                    factions.Count == 0 ? null : factions,
+                    wp.Pollution);
+            }
             LongEventHandler.ExecuteWhenFinished(() =>
             {
                 Find.WindowStack.Add(targetPage);
+                World.SharedWorldSync.SyncRemoteSettlements(RimSphereRuntime.Settlements, RimSphereRuntime.LocalPlayerId);
                 MemoryUtility.UnloadUnusedUnityAssets();
                 Find.World.renderer.RegenerateAllLayersNow();
             });
@@ -262,5 +249,71 @@ public static class Patch_EnforceServerMapSizeAfterAdvancedConfig
         catch
         {
         }
+    }
+}
+
+/// <summary>
+/// Thread-local guard active while generating a server-locked shared planet so a single
+/// modded faction leader generation error never aborts WorldGenStep_Factions for the rest
+/// of the planet.
+/// </summary>
+internal static class SharedWorldGenGuard
+{
+    [ThreadStatic] private static int _depth;
+    [ThreadStatic] private static WorldParamsDto? _activeParams;
+
+    public static bool IsActive => _depth > 0;
+    public static WorldParamsDto? ActiveParams => _depth > 0 ? _activeParams : null;
+
+    public static IDisposable Enter(WorldParamsDto? worldParams = null)
+    {
+        var previous = _activeParams;
+        _depth++;
+        if (worldParams != null)
+            _activeParams = worldParams;
+        return new Scope(previous);
+    }
+
+    private sealed class Scope : IDisposable
+    {
+        private readonly WorldParamsDto? _previous;
+        private bool _disposed;
+
+        public Scope(WorldParamsDto? previous) => _previous = previous;
+
+        public void Dispose()
+        {
+            if (_disposed) return;
+            _disposed = true;
+            if (_depth > 0) _depth--;
+            _activeParams = _previous;
+        }
+    }
+}
+
+[HarmonyPatch(typeof(WorldGenStep_Factions), nameof(WorldGenStep_Factions.GenerateFresh))]
+public static class Patch_ApplySharedWorldNpcBases
+{
+    public static void Postfix(PlanetLayer layer)
+    {
+        if (!SharedWorldGenGuard.IsActive || layer == null) return;
+        WorldParamsDto? wp = SharedWorldGenGuard.ActiveParams;
+        if (wp == null || wp.NpcSettlements.Count == 0) return;
+        World.SharedWorldSync.ApplyAuthoritativeNpcLayer(layer, wp);
+    }
+}
+
+[HarmonyPatch(typeof(Faction), nameof(Faction.TryGenerateNewLeader))]
+public static class Patch_GuardSharedWorldLeaderGen
+{
+    public static Exception? Finalizer(Faction __instance, ref bool __result, Exception? __exception)
+    {
+        if (__exception == null || !SharedWorldGenGuard.IsActive)
+            return __exception;
+
+        string label = __instance?.Name ?? __instance?.def?.defName ?? "unknown";
+        RimSphereLog.Warn("WORLD", $"生成派系「{label}」首领时第三方模组抛出异常，已跳过该首领以保持星球据点一致：{__exception.Message}");
+        __result = false;
+        return null;
     }
 }

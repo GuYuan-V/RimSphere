@@ -59,7 +59,7 @@
             <TextBlock Text="队友" FontWeight="SemiBold" Foreground="{StaticResource Teal}"/>
             <Button x:Name="FriendAddress" Margin="43,0,0,0" HorizontalAlignment="Left" FontFamily="Consolas" FontSize="14" Style="{StaticResource Link}"
               Content="127.0.0.1:35771" Click="Copy" ToolTip="单击复制队友地址"/>
-            <TextBlock Text="主菜单点「连接测试台」，申请加入" Margin="178,0,0,0"/>
+            <TextBlock Text="主菜单点「连接测试台」，可选共管或独立开档" Margin="178,0,0,0"/>
             <TextBlock x:Name="FriendState" Margin="0,0,88,0" HorizontalAlignment="Right" Foreground="{StaticResource Dim}"/>
             <Button x:Name="StartFriend" Content="启动" HorizontalAlignment="Right" Width="70" Height="28" Click="OpenGames"/>
           </Grid>

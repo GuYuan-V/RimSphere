@@ -13,6 +13,7 @@ namespace RimSphere.Client.Replica;
 public sealed class LiveReplicaMapParent : MapParent
 {
     public string SettlementKey = string.Empty;
+    public string OwnerPlayerId = string.Empty;
     public string SettlementLabel = string.Empty;
 
     public override string Label => string.IsNullOrEmpty(SettlementLabel) ? "实时镜像" : $"{SettlementLabel}（实时共管）";
@@ -25,6 +26,28 @@ public sealed class LiveReplicaMapParent : MapParent
     {
         alsoRemoveWorldObject = false;
         return false;
+    }
+
+    public override IEnumerable<FloatMenuOption> GetTransportersFloatMenuOptions(
+        IEnumerable<IThingHolder> pods,
+        Action<PlanetTile, TransportersArrivalAction> launchAction)
+    {
+        foreach (var opt in base.GetTransportersFloatMenuOptions(pods, launchAction))
+            yield return opt;
+        foreach (var opt in World.TransportersArrivalAction_RimSphereSupport.BuildFloatMenuOptions(
+                     SettlementKey, OwnerPlayerId, SettlementLabel, Tile, pods, launchAction, isShuttle: false))
+            yield return opt;
+    }
+
+    public override IEnumerable<FloatMenuOption> GetShuttleFloatMenuOptions(
+        IEnumerable<IThingHolder> pods,
+        Action<PlanetTile, TransportersArrivalAction> launchAction)
+    {
+        foreach (var opt in base.GetShuttleFloatMenuOptions(pods, launchAction))
+            yield return opt;
+        foreach (var opt in World.TransportersArrivalAction_RimSphereSupport.BuildFloatMenuOptions(
+                     SettlementKey, OwnerPlayerId, SettlementLabel, Tile, pods, launchAction, isShuttle: true))
+            yield return opt;
     }
 }
 
@@ -211,6 +234,58 @@ public static partial class ReplicaClientManager
     public static ColonyPermissionFlags CurrentPermissions { get; set; } = ColonyPermissionFlags.View;
     public static bool IsSilentInspecting { get; private set; }
     public static bool HasActiveReplica => ActiveMap != null && !ActiveMap.Disposed;
+    private static Map? _lastHomeMap;
+
+    public static Map? GetLocalHomeMap()
+    {
+        if (Current.Game?.Maps == null) return null;
+        if (_lastHomeMap is { Disposed: false, IsPlayerHome: true } cached && !IsReplicaMap(cached) && Current.Game.Maps.Contains(cached))
+            return cached;
+        var found = Current.Game.Maps.FirstOrDefault(m => m != null && !m.Disposed && m.IsPlayerHome && !IsReplicaMap(m));
+        if (found != null) _lastHomeMap = found;
+        return found;
+    }
+
+    public static bool CanSwitchBetweenHomeAndReplica =>
+        HasActiveReplica && !ShouldIsolatePureCoopReplica && GetLocalHomeMap() != null;
+
+    public static bool IsViewingReplicaMap =>
+        HasActiveReplica && IsReplicaMap(Find.CurrentMap);
+
+    public static bool SwitchToHomeMap()
+    {
+        Map? home = GetLocalHomeMap();
+        if (home == null || Current.Game == null) return false;
+        Current.Game.CurrentMap = home;
+        if (Find.World?.renderer != null && Find.World.renderer.wantedMode != RimWorld.Planet.WorldRenderMode.None)
+            Find.World.renderer.wantedMode = RimWorld.Planet.WorldRenderMode.None;
+        Find.Selector?.ClearSelection();
+        if (Find.UIRoot is UIRoot_Play play && play.mapUI != null)
+        {
+            play.mapUI.colonistBar?.MarkColonistsDirty();
+            MainTabWindowUtility.NotifyAllPawnTables_PawnsChanged();
+        }
+        return true;
+    }
+
+    public static bool SwitchToReplicaMap()
+    {
+        Map? replica = ActiveMap;
+        if (replica == null || replica.Disposed || Current.Game == null) return false;
+        if (Find.CurrentMap is { Disposed: false, IsPlayerHome: true } cur && !IsReplicaMap(cur))
+            _lastHomeMap = cur;
+        Current.Game.CurrentMap = replica;
+        if (Find.World?.renderer != null && Find.World.renderer.wantedMode != RimWorld.Planet.WorldRenderMode.None)
+            Find.World.renderer.wantedMode = RimWorld.Planet.WorldRenderMode.None;
+        Find.Selector?.ClearSelection();
+        if (Find.UIRoot is UIRoot_Play play && play.mapUI != null)
+        {
+            play.mapUI.colonistBar?.MarkColonistsDirty();
+            MainTabWindowUtility.NotifyAllPawnTables_PawnsChanged();
+        }
+        return true;
+    }
+
     // Never freeze or clean up a real colony based on the connection mode or a matching seed.
     public static bool ShouldIsolatePureCoopReplica =>
         _shellGame != null && ReferenceEquals(Current.Game, _shellGame);
@@ -643,8 +718,13 @@ public static partial class ReplicaClientManager
         IsSilentInspecting = wasSilent;
         ActiveSettlementKey = snap.SettlementKey;
 
+        if (Find.CurrentMap is { Disposed: false, IsPlayerHome: true } prevHome && !IsReplicaMap(prevHome))
+            _lastHomeMap = prevHome;
+
         var parent = (LiveReplicaMapParent)WorldObjectMaker.MakeWorldObject(RimSphereDefOf.RimSphere_LiveReplicaParent);
         parent.SettlementKey = snap.SettlementKey;
+        parent.OwnerPlayerId = RimSphereRuntime.Settlements.FirstOrDefault(s =>
+            string.Equals(s.SettlementKey, snap.SettlementKey, StringComparison.OrdinalIgnoreCase))?.OwnerPlayerId ?? string.Empty;
         parent.SettlementLabel = snap.SettlementName;
         parent.Tile = World.SharedWorldSync.ResolveHome(snap);
         Find.WorldObjects.Add(parent);
@@ -861,7 +941,7 @@ public static partial class ReplicaClientManager
         }
         ProgressiveBuildQueue.Enqueue(() => ReplicaReadouts.OnBuilt(map));
         CoopRecovery.Synced(snap.SettlementKey);
-        Messages.Message($"已进入「{snap.SettlementName}」，正在载入人物和建筑。", MessageTypeDefOf.PositiveEvent, false);
+        RimSphereLog.Info("REPLICA", $"已进入「{snap.SettlementName}」镜像视图，正在渐进载入人物和建筑。");
     }
 
     internal static void ReceiveFromNetwork(ReplicaDeltaBatchPacket batch)
@@ -1327,6 +1407,9 @@ public static partial class ReplicaClientManager
 
         if (Current.ProgramState == ProgramState.Playing)
         {
+            if (Find.CurrentMap is { Disposed: false, IsPlayerHome: true } curHome && !IsReplicaMap(curHome))
+                _lastHomeMap = curHome;
+
             if (_pendingEntrySnapshot != null || (!string.IsNullOrEmpty(_pendingEntrySettlementKey) && !HasActiveReplica))
                 TryConsumePendingEntryReplica();
 

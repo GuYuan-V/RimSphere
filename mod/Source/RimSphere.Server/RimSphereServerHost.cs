@@ -789,7 +789,35 @@ public sealed partial class RimSphereServerHost : IAsyncDisposable
             ActiveDlcIds = (src.ActiveDlcIds ?? []).Where(s => !string.IsNullOrWhiteSpace(s)).Take(64).ToList(),
             StorytellerDefName = (src.StorytellerDefName ?? string.Empty).Trim(),
             DifficultyDefName = (src.DifficultyDefName ?? string.Empty).Trim(),
-            DefaultMapSize = src.DefaultMapSize is >= 50 and <= 500 ? src.DefaultMapSize : 0
+            DefaultMapSize = src.DefaultMapSize is >= 50 and <= 500 ? src.DefaultMapSize : 0,
+            NpcFactions = (src.NpcFactions ?? [])
+                .Where(f => f != null && !string.IsNullOrWhiteSpace(f.DefName))
+                .Take(128)
+                .Select(f =>
+                {
+                    string name = (f.Name ?? string.Empty).Trim();
+                    return new NpcFactionDto
+                    {
+                        DefName = f.DefName.Trim(),
+                        Name = name.Length > 64 ? name[..64] : name,
+                        ColorFromSpectrum = float.IsFinite(f.ColorFromSpectrum) ? Math.Clamp(f.ColorFromSpectrum, 0f, 1f) : 0f
+                    };
+                }).ToList(),
+            NpcSettlements = (src.NpcSettlements ?? [])
+                .Where(s => s != null && !string.IsNullOrWhiteSpace(s.FactionDefName) && s.TileId >= 0 && s.LayerId >= 0)
+                .Take(1024)
+                .Select(s =>
+                {
+                    string name = (s.Name ?? string.Empty).Trim();
+                    return new NpcSettlementDto
+                    {
+                        FactionIndex = s.FactionIndex,
+                        FactionDefName = s.FactionDefName.Trim(),
+                        TileId = s.TileId,
+                        LayerId = s.LayerId,
+                        Name = name.Length > 64 ? name[..64] : name
+                    };
+                }).ToList()
         };
     }
 
@@ -1416,6 +1444,10 @@ public sealed partial class RimSphereServerHost : IAsyncDisposable
 
             case PawnReturnRequestPacket retReq:
                 HandlePawnReturnRequest(session, retReq);
+                break;
+
+            case SupportControlPacket supCtrl:
+                HandleSupportControl(session, supCtrl);
                 break;
 
             case ReplicaSubscribePacket sub:
@@ -2515,8 +2547,8 @@ public sealed partial class RimSphereServerHost : IAsyncDisposable
 
         if (_sessionsByPlayerId.TryGetValue(hostPlayerId, out var hostSession))
         {
-            // Host is online: forward live return request so host packs latest wounds/XP/gear/loot.
-            req.OwnerPlayerId = string.IsNullOrEmpty(req.OwnerPlayerId) ? caller.PlayerId : req.OwnerPlayerId;
+            // Host is online: stamp caller identity authoritatively and forward live return request.
+            req.OwnerPlayerId = caller.PlayerId;
             hostSession.Connection.TryEnqueue(req);
             return;
         }
@@ -2546,6 +2578,21 @@ public sealed partial class RimSphereServerHost : IAsyncDisposable
         });
     }
 
+    private void HandleSupportControl(ClientSession caller, SupportControlPacket pkt)
+    {
+        if (string.IsNullOrWhiteSpace(pkt.TargetSettlementKey))
+            return;
+
+        if (!TryGetLiveHost(pkt.TargetSettlementKey, out var host) || host == caller)
+            return;
+
+        if (Database.GetRelationBetween(caller.PlayerId, host.PlayerId) == DiplomacyRelation.Hostile)
+            return;
+
+        pkt.OwnerPlayerId = caller.PlayerId;
+        host.Connection.TryEnqueue(pkt);
+    }
+
     private void DeliverRecord(string targetPlayerId, PendingDeliveryRecord rec)
     {
         if (!_sessionsByPlayerId.TryGetValue(targetPlayerId, out var recipient) ||
@@ -2559,7 +2606,8 @@ public sealed partial class RimSphereServerHost : IAsyncDisposable
             FromPlayerName = rec.FromPlayerName,
             Summary = rec.Summary,
             PawnUids = rec.PawnUids,
-            PayloadBlob = rec.PayloadBlob
+            PayloadBlob = rec.PayloadBlob,
+            HostCanControl = rec.HostCanControl
         });
     }
 
@@ -3140,7 +3188,8 @@ public sealed partial class RimSphereServerHost : IAsyncDisposable
                 FromPlayerName = session.DisplayName,
                 Summary = prep.Summary,
                 PawnUids = prep.PawnUids,
-                PayloadBlob = prep.PayloadBlob
+                PayloadBlob = prep.PayloadBlob,
+                HostCanControl = prep.HostCanControl
             });
         }
     }

@@ -33,7 +33,8 @@ public static class Patch_PawnGizmosCoop
         if (RimSphereRuntime.IsConnected &&
             __instance.Faction == Faction.OfPlayer &&
             __instance.IsColonist &&
-            !ReplicaClientManager.IsReplicaMap(__instance.Map))
+            !ReplicaClientManager.IsReplicaMap(__instance.Map) &&
+            !Transfer.PawnTransferService.TryGetGuestOwner(__instance.thingIDNumber, out _))
         {
             __result = AppendHostLockGizmo(__instance, __result);
         }

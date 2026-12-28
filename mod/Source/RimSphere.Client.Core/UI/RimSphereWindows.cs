@@ -256,8 +256,15 @@ public sealed class Dialog_JoinRimSphere : Window
         else if (_useDesk && _desk != null)
         {
             list.Label($"本机测试台    ·    {_desk.Label}    ·    {_desk.Address}");
-            list.Label(_desk.Guest ? "已选中加入他人殖民地，连接后申请共管。" : "连接后可以继续原殖民地或新建。");
+            list.Label(_mode == PlayMode.PureCoop
+                ? "当前：加入他人殖民地（连接后申请共管）。"
+                : "当前：独立殖民地模式（可继续原档或新建）。");
             _playerName = list.TextEntryLabeled("RimSphere_PlayerName".Translate() + " ", _playerName);
+            list.Gap(4f);
+            if (list.RadioButton("RimSphere_Mode_Independent".Translate(), _mode == PlayMode.Independent))
+                _mode = PlayMode.Independent;
+            if (list.RadioButton("RimSphere_Mode_CoopJoin".Translate(), _mode == PlayMode.PureCoop))
+                _mode = PlayMode.PureCoop;
         }
         else
         {
@@ -1335,7 +1342,9 @@ public sealed class RimSphereMainTabWindow : MainTabWindow
         bool isPureCoop = RimSphereRuntime.ActiveMode == PlayMode.PureCoop ||
             Replica.ReplicaClientManager.ShouldIsolatePureCoopReplica;
 
-        Widgets.Label(new Rect(0f, y, view.width - 140f, 24f), "【跨殖民地外交、支援派兵、在线实时攻防与俘虏赎回】");
+        Widgets.Label(new Rect(0f, y, view.width - 245f, 24f), "【跨殖民地外交、载具支援、在线实时攻防与俘虏赎回】");
+        if (!isPureCoop && Widgets.ButtonText(new Rect(view.width - 238f, y, 96f, 24f), "发起求援"))
+            Combat.RaidAidManager.TrySendManualHelpAlert();
         if (!isPureCoop && Widgets.ButtonText(new Rect(view.width - 135f, y, 130f, 24f), $"俘虏赎回 ({Combat.WarClientManager.OpenRansoms.Count})"))
             Find.WindowStack.Add(new Dialog_PrisonerRansoms());
         y += 28f;
@@ -1378,8 +1387,8 @@ public sealed class RimSphereMainTabWindow : MainTabWindow
                 continue;
             }
 
-            if (Widgets.ButtonText(new Rect(bx, y, 92f, 26f), "派人支援"))
-                Find.WindowStack.Add(new Dialog_SendSupportPawns(s));
+            if (Widgets.ButtonText(new Rect(bx, y, 92f, 26f), "定位支援"))
+                Dialog_RaidReinforce.TryLocateSettlementOnWorld(s.SettlementKey, s.SettlementName);
             bx += 98f;
 
             if (rel == DiplomacyRelation.Neutral)
@@ -1416,26 +1425,42 @@ public sealed class RimSphereMainTabWindow : MainTabWindow
         {
             string names = string.Join("、", group.Select(a => a.DisplayName));
             string stlName = group.First().TargetColonyName;
+            bool hostCanCtrl = group.Any(a => a.HostCanControl);
+            string ctrlTag = hostCanCtrl ? "共控：已开" : "仅我方";
             Rect row = new Rect(0f, y, view.width, 28f);
-            Widgets.Label(row.LeftPart(0.48f), $"• 在「{stlName}」：{names}");
-            if (Widgets.ButtonText(new Rect(row.x + row.width * 0.50f, y, 96f, 26f), "进入实时画面"))
-                Replica.ReplicaClientManager.SubscribeToColony(group.Key, requestControl: true);
-            if (Widgets.ButtonText(new Rect(row.x + row.width * 0.66f, y, 88f, 26f), "正常召回"))
+            Widgets.Label(row.LeftPart(0.42f), $"• 「{stlName}」（{ctrlTag}）：{names}".Truncate(row.width * 0.42f));
+            float rx = row.x + row.width * 0.43f;
+            if (Widgets.ButtonText(new Rect(rx, y, 76f, 26f), "切到画面"))
+            {
+                if (Replica.ReplicaClientManager.HasActiveReplica &&
+                    string.Equals(Replica.ReplicaClientManager.ActiveSettlementKey, group.Key, StringComparison.OrdinalIgnoreCase))
+                    Replica.ReplicaClientManager.SwitchToReplicaMap();
+                else
+                    Replica.ReplicaClientManager.SubscribeToColony(group.Key, requestControl: true);
+            }
+            rx += 82f;
+            if (Widgets.ButtonText(new Rect(rx, y, 80f, 26f), hostCanCtrl ? "关闭共控" : "开启共控"))
+                Transfer.PawnTransferService.SetAwayHostCanControl(group.Key, !hostCanCtrl);
+            rx += 86f;
+            if (Widgets.ButtonText(new Rect(rx, y, 76f, 26f), "召回回家"))
                 Transfer.PawnTransferService.RequestRecallAwayPawns(group.Key, emergencyOffline: false);
-            if (Widgets.ButtonText(new Rect(row.x + row.width * 0.81f, y, 108f, 26f), "离线紧急召回"))
+            rx += 82f;
+            if (Widgets.ButtonText(new Rect(rx, y, 78f, 26f), "离线强召"))
                 Transfer.PawnTransferService.RequestRecallAwayPawns(group.Key, emergencyOffline: true);
             y += 32f;
         }
 
         y += 10f;
-        Widgets.Label(new Rect(0f, y, view.width, 24f), $"【正在我家做客/增援的盟友小人（{guests.Count} 人）】");
+        Widgets.Label(new Rect(0f, y, view.width, 24f), $"【正在我家支援的盟友小人（{guests.Count} 人）】");
         y += 28f;
         foreach (var group in guests.GroupBy(g => g.OwnerPlayerId, StringComparer.OrdinalIgnoreCase))
         {
             string ownerName = group.First().OwnerName;
+            bool canCtrl = group.Any(g => g.HostCanControl);
+            string ctrlTag = canCtrl ? "共同操控中" : "仅原主操控";
             Rect row = new Rect(0f, y, view.width, 28f);
-            Widgets.Label(row.LeftPart(0.70f), $"• 来自 {ownerName} 的 {group.Count()} 名小人");
-            if (Widgets.ButtonText(row.RightPart(0.26f), "全部打包送回"))
+            Widgets.Label(row.LeftPart(0.70f), $"• 来自 {ownerName} 的 {group.Count()} 名小人（{ctrlTag}）");
+            if (Widgets.ButtonText(row.RightPart(0.26f), "全部送回"))
                 Transfer.PawnTransferService.SendGuestsBackToOwner(group.Key);
             y += 32f;
         }

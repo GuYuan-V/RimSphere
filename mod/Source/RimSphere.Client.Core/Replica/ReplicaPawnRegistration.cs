@@ -26,6 +26,9 @@ internal static class ReplicaPawnRegistration
         try
         {
             GenSpawn.Spawn(pawn, cell, map, rotation, WipeMode.Vanish, respawningAfterLoad: true);
+            // Warm life-stage cache while loadingColonist is active so OnGUI's ColonistBar
+            // never triggers an initial adult transition with previousLifeStage == null.
+            _ = pawn.ageTracker?.CurLifeStageIndex;
         }
         catch (Exception ex) when (pawn.Spawned && pawn.Map == map)
         {
@@ -81,10 +84,13 @@ internal static class ReplicaPawnRegistration
 
     // A restored pawn has no cached previous stage. 1.7's adult event assumes
     // an actual birthday and reads previousLifeStage even on the first lookup.
-    // Keep age calculation and dynamic component creation, skip only this event.
+    // Keep age calculation and dynamic component creation, skip only this event
+    // for all replica pawns (including later OnGUI ColonistBar refreshes).
     internal static bool IsInitialAdultLoad(Pawn pawn, LifeStageDef? previous) =>
-        previous == null && loadingColonist != null && ReferenceEquals(pawn, loadingColonist) &&
-        ReplicaClientManager.IsReplicaMap(pawn.Map);
+        previous == null && pawn != null &&
+        ((loadingColonist != null && ReferenceEquals(pawn, loadingColonist)) ||
+         ReplicaClientManager.IsReplicaMap(pawn.Map) ||
+         ReplicaClientManager.TryGetPuppetState(pawn, out _));
 
     [HarmonyPatch(typeof(LifeStageWorker_HumanlikeAdult), nameof(LifeStageWorker_HumanlikeAdult.Notify_LifeStageStarted))]
     private static class Patch_InitialAdultLoad

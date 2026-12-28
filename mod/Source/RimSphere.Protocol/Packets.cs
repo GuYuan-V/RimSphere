@@ -119,7 +119,9 @@ public sealed class WelcomePacket : IPacket
         w.WriteVarInt64(ServerUnixTime);
         bool hasWorldExtras = !string.IsNullOrEmpty(WorldParams.StorytellerDefName) ||
                               !string.IsNullOrEmpty(WorldParams.DifficultyDefName) ||
-                              WorldParams.DefaultMapSize > 0;
+                              WorldParams.DefaultMapSize > 0 ||
+                              WorldParams.NpcFactions.Count > 0 ||
+                              WorldParams.NpcSettlements.Count > 0;
         bool includeInfo = ServerCapacity > 0 || ServerDescription.Length > 0 || RequiresPassword ||
                            SupportsWorldPointer || SupportsTravel || ServerBlockDevMode ||
                            WorldNeedsSetup || hasWorldExtras || ManagedSaves || SupportsLand;
@@ -144,6 +146,8 @@ public sealed class WelcomePacket : IPacket
                     w.WriteString(WorldParams.StorytellerDefName ?? string.Empty);
                     w.WriteString(WorldParams.DifficultyDefName ?? string.Empty);
                     w.WriteVarInt32(WorldParams.DefaultMapSize);
+                    if (WorldParams.NpcFactions.Count > 0 || WorldParams.NpcSettlements.Count > 0)
+                        WorldParams.WriteNpcWorldLayout(w);
                 }
             }
         }
@@ -165,7 +169,7 @@ public sealed class WelcomePacket : IPacket
         for (int i = 0; i < modCount; i++) p.ServerRequiredMods.Add(ModDescriptor.Read(ref r));
         p.AllowedClientOptionalModCount = r.ReadVarInt32();
         p.ServerUnixTime = r.ReadVarInt64();
-        if (r.Remaining is > 0 and <= 4096)
+        if (r.Remaining is > 0 and <= 262144)
         {
             p.MotionTicket = r.ReadBytes();
             if (p.MotionTicket.Length > 64) throw new InvalidDataException("Invalid motion ticket");
@@ -188,6 +192,8 @@ public sealed class WelcomePacket : IPacket
                         p.WorldParams.StorytellerDefName = r.ReadString();
                         p.WorldParams.DifficultyDefName = r.ReadString();
                         p.WorldParams.DefaultMapSize = r.ReadVarInt32();
+                        if (r.Remaining > 0)
+                            p.WorldParams.ReadNpcWorldLayout(ref r);
                     }
                 }
             }
@@ -335,6 +341,8 @@ public sealed class SettlementRegisterPacket : IPacket
                 w.WriteString(WorldSetup.StorytellerDefName ?? string.Empty);
                 w.WriteString(WorldSetup.DifficultyDefName ?? string.Empty);
                 w.WriteVarInt32(WorldSetup.DefaultMapSize);
+                if (WorldSetup.NpcFactions.Count > 0 || WorldSetup.NpcSettlements.Count > 0)
+                    WorldSetup.WriteNpcWorldLayout(w);
             }
         }
     }
@@ -356,6 +364,8 @@ public sealed class SettlementRegisterPacket : IPacket
             setup.StorytellerDefName = r.ReadString();
             setup.DifficultyDefName = r.ReadString();
             setup.DefaultMapSize = r.ReadVarInt32();
+            if (r.Remaining > 0)
+                setup.ReadNpcWorldLayout(ref r);
             p.WorldSetup = setup;
         }
         return p;
@@ -654,6 +664,7 @@ public sealed class TransferPreparePacket : IPacket
     public int DeclaredMarketValue { get; set; }
     public string Summary { get; set; } = string.Empty;
     public byte[] PayloadBlob { get; set; } = Array.Empty<byte>();
+    public bool HostCanControl { get; set; }
 
     public void Write(BinaryPackWriter w)
     {
@@ -665,6 +676,7 @@ public sealed class TransferPreparePacket : IPacket
         w.WriteVarInt32(DeclaredMarketValue);
         w.WriteString(Summary);
         w.WriteBytes(PayloadBlob);
+        w.WriteBool(HostCanControl);
     }
 
     public static TransferPreparePacket Read(ref BinaryPackReader r)
@@ -682,6 +694,7 @@ public sealed class TransferPreparePacket : IPacket
         p.DeclaredMarketValue = r.ReadVarInt32();
         p.Summary = r.ReadString();
         p.PayloadBlob = r.ReadBytes();
+        p.HostCanControl = r.Remaining > 0 && r.ReadBool();
         return p;
     }
 }
@@ -725,6 +738,7 @@ public sealed class TransferDeliverPacket : IPacket
     public string Summary { get; set; } = string.Empty;
     public List<string> PawnUids { get; set; } = new();
     public byte[] PayloadBlob { get; set; } = Array.Empty<byte>();
+    public bool HostCanControl { get; set; }
 
     public void Write(BinaryPackWriter w)
     {
@@ -735,6 +749,7 @@ public sealed class TransferDeliverPacket : IPacket
         w.WriteString(Summary);
         w.WriteList(PawnUids, static (bw, s) => bw.WriteString(s));
         w.WriteBytes(PayloadBlob);
+        w.WriteBool(HostCanControl);
     }
 
     public static TransferDeliverPacket Read(ref BinaryPackReader r)
@@ -751,6 +766,7 @@ public sealed class TransferDeliverPacket : IPacket
         p.PawnUids = new List<string>(count);
         for (int i = 0; i < count; i++) p.PawnUids.Add(r.ReadString());
         p.PayloadBlob = r.ReadBytes();
+        p.HostCanControl = r.Remaining > 0 && r.ReadBool();
         return p;
     }
 }
@@ -919,6 +935,7 @@ public static class PacketRegistry
             PacketType.TransferAck => TransferAckPacket.Read(ref r),
             PacketType.PawnReturnRequest => PawnReturnRequestPacket.Read(ref r),
             PacketType.PawnRevoked => PawnRevokedPacket.Read(ref r),
+            PacketType.SupportControl => SupportControlPacket.Read(ref r),
             PacketType.RaidHelpAlert => RaidHelpAlertPacket.Read(ref r),
             PacketType.WarAttackRequest => WarAttackRequestPacket.Read(ref r),
             PacketType.WarBattleStatus => WarBattleStatusPacket.Read(ref r),

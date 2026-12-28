@@ -24,6 +24,7 @@
     <expandingIcon>true</expandingIcon>
     <expandingIconPriority>12</expandingIconPriority>
     <fullyExpandedInSpace>true</fullyExpandedInSpace>
+    <validLaunchTarget>true</validLaunchTarget>
     <canHaveMap>false</canHaveMap>
   </WorldObjectDef>
 
@@ -39,6 +40,7 @@
     <expandingIcon>true</expandingIcon>
     <expandingIconPriority>13</expandingIconPriority>
     <fullyExpandedInSpace>true</fullyExpandedInSpace>
+    <validLaunchTarget>true</validLaunchTarget>
     <canHaveMap>true</canHaveMap>
   </WorldObjectDef>
 

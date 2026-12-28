@@ -1,8 +1,12 @@
 using HarmonyLib;
 using RimSphere.Client.Combat;
+using RimSphere.Client.Replica;
 using RimSphere.Client.Transfer;
+using RimSphere.Client.UI;
 using RimWorld;
+using UnityEngine;
 using Verse;
+using Verse.AI;
 
 namespace RimSphere.Client.Patches;
 
@@ -24,25 +28,56 @@ public static class Patch_DetectLocalRaid
 }
 
 /// <summary>
-/// Adds a convenient "Send Guest Home" gizmo on hosted visiting/reinforcing pawns for the host player.
+/// Controls local gizmos on hosted visiting/reinforcing pawns:
+/// - Always exposes a "Send Guest Home" gizmo.
+/// - When HostCanControl == false, replaces actionable commands with a clear read-only status indicator
+///   without mutating any shared/cached gizmo instances.
 /// </summary>
 [HarmonyPatch(typeof(Pawn), nameof(Pawn.GetGizmos))]
 public static class Patch_HostedGuestGizmo
 {
+    internal static bool IsExclusiveLocalGuest(Pawn? pawn, out HostedGuestRecord guest)
+    {
+        guest = null!;
+        if (pawn == null || !RimSphereRuntime.IsConnected || CoopAccess.InRemoteScope ||
+            ReplicaClientManager.IsReplicaMap(pawn.Map))
+            return false;
+        return PawnTransferService.TryGetGuestOwner(pawn.thingIDNumber, out guest) && !guest.HostCanControl;
+    }
+
     public static void Postfix(Pawn __instance, ref IEnumerable<Gizmo> __result)
     {
-        if (__instance == null || !RimSphereRuntime.IsConnected || Replica.ReplicaClientManager.IsReplicaMap(__instance.Map))
+        if (__instance == null || !RimSphereRuntime.IsConnected || ReplicaClientManager.IsReplicaMap(__instance.Map))
             return;
 
         if (PawnTransferService.TryGetGuestOwner(__instance.thingIDNumber, out var guest))
         {
-            __result = AppendSendHome(__result, guest);
+            __result = BuildGuestGizmos(__result, guest, allowLocalCommands: guest.HostCanControl || CoopAccess.InRemoteScope);
         }
     }
 
-    private static IEnumerable<Gizmo> AppendSendHome(IEnumerable<Gizmo> existing, HostedGuestRecord guest)
+    private static IEnumerable<Gizmo> BuildGuestGizmos(IEnumerable<Gizmo> existing, HostedGuestRecord guest, bool allowLocalCommands)
     {
-        foreach (var g in existing) yield return g;
+        if (allowLocalCommands)
+        {
+            foreach (var g in existing) yield return g;
+        }
+        else
+        {
+            foreach (var g in existing)
+            {
+                if (g is not Command)
+                    yield return g;
+            }
+            var lockInfo = new Command_Action
+            {
+                defaultLabel = "原主专属操控",
+                defaultDesc = $"该支援小人当前仅由 {guest.OwnerName} 操控，对方可随时开启共同操控。",
+                icon = TexCommand.ForbidOff
+            };
+            lockInfo.Disable($"当前仅由 {guest.OwnerName} 操控");
+            yield return lockInfo;
+        }
 
         yield return new Command_Action
         {
@@ -51,5 +86,85 @@ public static class Patch_HostedGuestGizmo
             icon = TexCommand.Install,
             action = () => PawnTransferService.SendGuestsBackToOwner(guest.OwnerPlayerId, new List<string> { guest.PawnUid })
         };
+    }
+}
+
+[HarmonyPatch(typeof(FloatMenuMakerMap), nameof(FloatMenuMakerMap.GetOptions))]
+public static class Patch_BlockExclusiveGuestFloatMenu
+{
+    public static bool Prefix(ref List<Pawn> selectedPawns, ref List<FloatMenuOption> __result, out FloatMenuContext? context)
+    {
+        context = null;
+        if (selectedPawns == null || selectedPawns.Count == 0 || CoopAccess.InRemoteScope ||
+            ReplicaClientManager.IsReplicaMap(Find.CurrentMap))
+            return true;
+
+        bool hasExclusive = false;
+        for (int i = 0; i < selectedPawns.Count; i++)
+        {
+            if (Patch_HostedGuestGizmo.IsExclusiveLocalGuest(selectedPawns[i], out _))
+            {
+                hasExclusive = true;
+                break;
+            }
+        }
+        if (!hasExclusive) return true;
+
+        var allowed = new List<Pawn>(selectedPawns.Count);
+        for (int i = 0; i < selectedPawns.Count; i++)
+        {
+            if (!Patch_HostedGuestGizmo.IsExclusiveLocalGuest(selectedPawns[i], out _))
+                allowed.Add(selectedPawns[i]);
+        }
+
+        if (allowed.Count == 0)
+        {
+            __result = new List<FloatMenuOption>();
+            return false;
+        }
+
+        selectedPawns = allowed;
+        return true;
+    }
+}
+
+[HarmonyPatch(typeof(Pawn_JobTracker), nameof(Pawn_JobTracker.TryTakeOrderedJob))]
+public static class Patch_BlockExclusiveGuestOrderedJob
+{
+    private static float _lastWarnAt;
+
+    public static bool Prefix(Pawn ___pawn, ref bool __result)
+    {
+        if (!Patch_HostedGuestGizmo.IsExclusiveLocalGuest(___pawn, out var guest))
+            return true;
+
+        if (Time.realtimeSinceStartup - _lastWarnAt > 1.5f)
+        {
+            _lastWarnAt = Time.realtimeSinceStartup;
+            Messages.Message($"{___pawn.LabelShortCap} 当前仅由 {guest.OwnerName} 操控。", MessageTypeDefOf.RejectInput, false);
+        }
+        __result = false;
+        return false;
+    }
+}
+
+[HarmonyPatch(typeof(Pawn_DraftController), nameof(Pawn_DraftController.Drafted), MethodType.Setter)]
+public static class Patch_BlockExclusiveGuestDraft
+{
+    private static float _lastWarnAt;
+
+    public static bool Prefix(Pawn ___pawn)
+    {
+        if (Event.current == null || ___pawn == null || ___pawn.Dead || ___pawn.Downed || ___pawn.InMentalState)
+            return true;
+        if (!Patch_HostedGuestGizmo.IsExclusiveLocalGuest(___pawn, out var guest))
+            return true;
+
+        if (Time.realtimeSinceStartup - _lastWarnAt > 1.5f)
+        {
+            _lastWarnAt = Time.realtimeSinceStartup;
+            Messages.Message($"{___pawn.LabelShortCap} 当前仅由 {guest.OwnerName} 操控（未开启共同操控）。", MessageTypeDefOf.RejectInput, false);
+        }
+        return false;
     }
 }

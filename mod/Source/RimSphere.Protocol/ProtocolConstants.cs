@@ -100,6 +100,7 @@ public enum PacketType : ushort
     ManagedSave = 0x0406,
     RaidHelpAlert = 0x0410,
     RaidReinforceRequest = 0x0411,
+    SupportControl = 0x0412,
     WarAttackRequest = 0x0420,
     WarBattleStatus = 0x0421,
     WarRetreatRequest = 0x0422,

@@ -1,5 +1,53 @@
 namespace RimSphere.Protocol;
 
+public sealed class NpcFactionDto
+{
+    public string DefName { get; set; } = string.Empty;
+    public string Name { get; set; } = string.Empty;
+    public float ColorFromSpectrum { get; set; }
+
+    public void Write(BinaryPackWriter w)
+    {
+        w.WriteString(DefName);
+        w.WriteString(Name);
+        w.WriteSingle(ColorFromSpectrum);
+    }
+
+    public static NpcFactionDto Read(ref BinaryPackReader r) => new()
+    {
+        DefName = r.ReadString(),
+        Name = r.ReadString(),
+        ColorFromSpectrum = r.ReadSingle()
+    };
+}
+
+public sealed class NpcSettlementDto
+{
+    public int FactionIndex { get; set; } = -1;
+    public string FactionDefName { get; set; } = string.Empty;
+    public int TileId { get; set; }
+    public int LayerId { get; set; }
+    public string Name { get; set; } = string.Empty;
+
+    public void Write(BinaryPackWriter w)
+    {
+        w.WriteVarInt32(FactionIndex);
+        w.WriteString(FactionDefName);
+        w.WriteVarInt32(TileId);
+        w.WriteVarInt32(LayerId);
+        w.WriteString(Name);
+    }
+
+    public static NpcSettlementDto Read(ref BinaryPackReader r) => new()
+    {
+        FactionIndex = r.ReadVarInt32(),
+        FactionDefName = r.ReadString(),
+        TileId = r.ReadVarInt32(),
+        LayerId = r.ReadVarInt32(),
+        Name = r.ReadString()
+    };
+}
+
 public sealed class WorldParamsDto
 {
     public string WorldName { get; set; } = "RimSphere";
@@ -16,6 +64,31 @@ public sealed class WorldParamsDto
     public string StorytellerDefName { get; set; } = string.Empty;
     public string DifficultyDefName { get; set; } = string.Empty;
     public int DefaultMapSize { get; set; } = 0;
+    public List<NpcFactionDto> NpcFactions { get; set; } = new();
+    public List<NpcSettlementDto> NpcSettlements { get; set; } = new();
+
+    public void WriteNpcWorldLayout(BinaryPackWriter w)
+    {
+        var factions = NpcFactions.Take(128).ToList();
+        var settlements = NpcSettlements.Take(1024).ToList();
+        w.WriteList(factions, static (bw, f) => f.Write(bw));
+        w.WriteList(settlements, static (bw, s) => s.Write(bw));
+    }
+
+    public void ReadNpcWorldLayout(ref BinaryPackReader r)
+    {
+        if (r.Remaining <= 0) return;
+        int fCount = r.ReadListCount();
+        if (fCount > 128) throw new InvalidDataException($"NPC faction count {fCount} exceeds max 128.");
+        NpcFactions = new List<NpcFactionDto>(fCount);
+        for (int i = 0; i < fCount; i++) NpcFactions.Add(NpcFactionDto.Read(ref r));
+
+        if (r.Remaining <= 0) return;
+        int sCount = r.ReadListCount();
+        if (sCount > 1024) throw new InvalidDataException($"NPC settlement count {sCount} exceeds max 1024.");
+        NpcSettlements = new List<NpcSettlementDto>(sCount);
+        for (int i = 0; i < sCount; i++) NpcSettlements.Add(NpcSettlementDto.Read(ref r));
+    }
 
     public void Write(BinaryPackWriter w)
     {

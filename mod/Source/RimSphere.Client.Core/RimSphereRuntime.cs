@@ -725,6 +725,10 @@ public static class RimSphereRuntime
                 Transfer.PawnTransferService.OnPawnRevoked(revoked);
                 break;
 
+            case SupportControlPacket supCtrl:
+                Transfer.PawnTransferService.OnSupportControlUpdated(supCtrl);
+                break;
+
             case WarBattleStatusPacket warStatus:
                 Combat.WarClientManager.OnWarBattleStatus(warStatus);
                 break;

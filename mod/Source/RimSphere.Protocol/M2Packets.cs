@@ -283,3 +283,36 @@ public sealed class PawnRevokedPacket : IPacket
         return p;
     }
 }
+
+public sealed class SupportControlPacket : IPacket
+{
+    public PacketType Type => PacketType.SupportControl;
+    public PacketChannel Channel => PacketChannel.Transfer;
+
+    public string TargetSettlementKey { get; set; } = string.Empty;
+    public string OwnerPlayerId { get; set; } = string.Empty;
+    public List<string> PawnUids { get; set; } = new();
+    public bool HostCanControl { get; set; }
+
+    public void Write(BinaryPackWriter w)
+    {
+        w.WriteString(TargetSettlementKey);
+        w.WriteString(OwnerPlayerId);
+        w.WriteList(PawnUids, static (bw, s) => bw.WriteString(s));
+        w.WriteBool(HostCanControl);
+    }
+
+    public static SupportControlPacket Read(ref BinaryPackReader r)
+    {
+        var p = new SupportControlPacket
+        {
+            TargetSettlementKey = r.ReadString(),
+            OwnerPlayerId = r.ReadString()
+        };
+        int count = r.ReadListCount();
+        p.PawnUids = new List<string>(count);
+        for (int i = 0; i < count; i++) p.PawnUids.Add(r.ReadString());
+        p.HostCanControl = r.ReadBool();
+        return p;
+    }
+}

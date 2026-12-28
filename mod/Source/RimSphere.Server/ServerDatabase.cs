@@ -30,7 +30,8 @@ public sealed record PendingDeliveryRecord(
     string FromPlayerName,
     string Summary,
     List<string> PawnUids,
-    byte[] PayloadBlob);
+    byte[] PayloadBlob,
+    bool HostCanControl = false);
 
 public sealed record AuditEntry(
     long Id,
@@ -208,6 +209,7 @@ public sealed partial class ServerDatabase : IDisposable
                     summary TEXT NOT NULL DEFAULT '',
                     state INTEGER NOT NULL,
                     payload_blob BLOB NOT NULL,
+                    host_can_control INTEGER NOT NULL DEFAULT 0,
                     created_at INTEGER NOT NULL,
                     updated_at INTEGER NOT NULL
                 );
@@ -234,6 +236,28 @@ public sealed partial class ServerDatabase : IDisposable
                 CREATE INDEX IF NOT EXISTS idx_audit_time ON audit_logs(unix_time DESC);
                 """;
             cmd.ExecuteNonQuery();
+
+            // Safe schema migration for pre-existing databases.
+            bool hasHostCtrl = false;
+            using (var info = _conn.CreateCommand())
+            {
+                info.CommandText = "PRAGMA table_info(escrow_transfers);";
+                using var ir = info.ExecuteReader();
+                while (ir.Read())
+                {
+                    if (string.Equals(ir.GetString(1), "host_can_control", StringComparison.OrdinalIgnoreCase))
+                    {
+                        hasHostCtrl = true;
+                        break;
+                    }
+                }
+            }
+            if (!hasHostCtrl)
+            {
+                using var alter = _conn.CreateCommand();
+                alter.CommandText = "ALTER TABLE escrow_transfers ADD COLUMN host_can_control INTEGER NOT NULL DEFAULT 0;";
+                alter.ExecuteNonQuery();
+            }
         }
     }
 
@@ -734,8 +758,8 @@ public sealed partial class ServerDatabase : IDisposable
                     ins.CommandText = """
                         INSERT INTO escrow_transfers
                             (transfer_id, client_nonce, kind, from_player_id, from_player_name, to_player_id,
-                             target_settlement_key, pawn_uids_json, declared_value, summary, state, payload_blob, created_at, updated_at)
-                        VALUES ($tid, $nonce, $kind, $fromId, $fromName, $toId, $stl, $pawns, $val, $sum, $state, $blob, $now, $now)
+                             target_settlement_key, pawn_uids_json, declared_value, summary, state, payload_blob, host_can_control, created_at, updated_at)
+                        VALUES ($tid, $nonce, $kind, $fromId, $fromName, $toId, $stl, $pawns, $val, $sum, $state, $blob, $hostCtrl, $now, $now)
                         """;
                     ins.Parameters.AddWithValue("$tid", transferId);
                     ins.Parameters.AddWithValue("$nonce", req.ClientNonce);
@@ -749,6 +773,7 @@ public sealed partial class ServerDatabase : IDisposable
                     ins.Parameters.AddWithValue("$sum", req.Summary ?? string.Empty);
                     ins.Parameters.AddWithValue("$state", (int)TransferState.Locked);
                     ins.Parameters.AddWithValue("$blob", req.PayloadBlob);
+                    ins.Parameters.AddWithValue("$hostCtrl", req.HostCanControl ? 1 : 0);
                     ins.Parameters.AddWithValue("$now", now);
                     ins.ExecuteNonQuery();
                 }
@@ -837,7 +862,7 @@ public sealed partial class ServerDatabase : IDisposable
             var list = new List<PendingDeliveryRecord>();
             using var cmd = _conn.CreateCommand();
             cmd.CommandText = """
-                SELECT transfer_id, kind, from_player_id, from_player_name, summary, pawn_uids_json, payload_blob
+                SELECT transfer_id, kind, from_player_id, from_player_name, summary, pawn_uids_json, payload_blob, host_can_control
                 FROM escrow_transfers
                 WHERE to_player_id = $to AND state IN ($locked, $delivered)
                 ORDER BY created_at ASC
@@ -855,7 +880,8 @@ public sealed partial class ServerDatabase : IDisposable
                     r.GetString(3),
                     r.GetString(4),
                     JsonSerializer.Deserialize<List<string>>(r.GetString(5)) ?? new List<string>(),
-                    (byte[])r[6]));
+                    (byte[])r[6],
+                    r.GetInt32(7) != 0));
             }
             return list;
         }

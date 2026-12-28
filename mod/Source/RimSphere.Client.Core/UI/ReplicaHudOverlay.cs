@@ -95,8 +95,17 @@ public static class Patch_ReplicaHudBanner
         bool isBattle = WarClientManager.ActiveBattle != null &&
                         string.Equals(WarClientManager.ActiveBattle.TargetSettlementKey, ReplicaClientManager.ActiveSettlementKey, StringComparison.OrdinalIgnoreCase);
         bool isSilent = !isBattle && ReplicaClientManager.IsSilentInspecting;
+        bool canSwitchHome = ReplicaClientManager.CanSwitchBetweenHomeAndReplica;
+        bool hasAwayHere = !isBattle && !isSilent &&
+                           Transfer.PawnTransferService.HasAwayPawnsAt(ReplicaClientManager.ActiveSettlementKey);
 
-        float width = isBattle ? 794f : 680f;
+        float rightControlsWidth = 54f + 96f; // 隐藏 + 退出镜像
+        if (isBattle) rightControlsWidth += 100f;
+        if (canSwitchHome) rightControlsWidth += 106f;
+        if (hasAwayHere) rightControlsWidth += 96f + 86f;
+
+        float width = Math.Max(680f, 360f + rightControlsWidth);
+        width = Math.Min(width, Math.Max(420f, Verse.UI.screenWidth - 24f));
         float x = (Verse.UI.screenWidth - width) * 0.5f;
         Rect bar = new Rect(x, 8f, width, 34f);
 
@@ -121,7 +130,7 @@ public static class Patch_ReplicaHudBanner
                 : "实时镜像共管";
         string text = $"【{modeTag}】{colonyLabel} ｜ {RimSphereRuntime.Transport.PingMs}ms ｜ ↑{BandwidthTracker.FormatRate(stats.SentBytesPerSec)} ↓{BandwidthTracker.FormatRate(stats.RecvBytesPerSec)}";
 
-        float labelWidth = bar.width - (isBattle ? 264f : 162f);
+        float labelWidth = Math.Max(80f, bar.width - rightControlsWidth - 22f);
         GameFont prevFont = Text.Font;
         TextAnchor prevAnchor = Text.Anchor;
         Color prevColor = GUI.color;
@@ -139,20 +148,47 @@ public static class Patch_ReplicaHudBanner
             GUI.color = prevColor;
         }
 
-        if (isBattle)
-        {
-            if (Widgets.ButtonText(new Rect(bar.xMax - 250f, bar.y + 4f, 94f, 26f), "撤离部队"))
-                WarClientManager.RequestRetreatFromActiveBattle();
-        }
-
-        if (Widgets.ButtonText(new Rect(bar.xMax - 150f, bar.y + 4f, 90f, 26f), "退出镜像"))
-            ReplicaClientManager.CloseReplica(notifyServer: true);
-
-        if (Widgets.ButtonText(new Rect(bar.xMax - 54f, bar.y + 4f, 48f, 26f), "隐藏"))
+        float bx = bar.xMax - 6f;
+        bx -= 48f;
+        if (Widgets.ButtonText(new Rect(bx, bar.y + 4f, 48f, 26f), "隐藏"))
         {
             RimSphereMod.Settings.ShowReplicaBanner = false;
             RimSphereMod.Settings.Write();
             Messages.Message("已隐藏顶部共管横条（可在星环面板总览页或模组设置重新开启）。", MessageTypeDefOf.NeutralEvent, false);
+        }
+
+        bx -= 96f;
+        if (Widgets.ButtonText(new Rect(bx, bar.y + 4f, 90f, 26f), "退出镜像"))
+            ReplicaClientManager.CloseReplica(notifyServer: true);
+
+        if (canSwitchHome)
+        {
+            bx -= 106f;
+            if (Widgets.ButtonText(new Rect(bx, bar.y + 4f, 100f, 26f), "切回自己基地"))
+                ReplicaClientManager.SwitchToHomeMap();
+        }
+
+        if (hasAwayHere)
+        {
+            string key = ReplicaClientManager.ActiveSettlementKey;
+            bool hostCanCtrl = Transfer.PawnTransferService.GetAwayHostCanControl(key);
+            bx -= 86f;
+            if (Widgets.ButtonText(new Rect(bx, bar.y + 4f, 80f, 26f), "召回小人"))
+                Transfer.PawnTransferService.RequestRecallAwayPawns(key, emergencyOffline: false);
+
+            bx -= 96f;
+            Color oldBtn = GUI.color;
+            GUI.color = hostCanCtrl ? new Color(0.72f, 1f, 0.78f) : Color.white;
+            if (Widgets.ButtonText(new Rect(bx, bar.y + 4f, 90f, 26f), hostCanCtrl ? "共控：已开" : "共控：已关"))
+                Transfer.PawnTransferService.SetAwayHostCanControl(key, !hostCanCtrl);
+            GUI.color = oldBtn;
+        }
+
+        if (isBattle)
+        {
+            bx -= 100f;
+            if (Widgets.ButtonText(new Rect(bx, bar.y + 4f, 94f, 26f), "撤离部队"))
+                WarClientManager.RequestRetreatFromActiveBattle();
         }
     }
 
@@ -180,11 +216,17 @@ public static class Patch_ReplicaHudBanner
             const float headerH = 22f;
             const float rowH = 18f;
             const float trafficH = 22f;
+            const float switchH = 22f;
+            bool showSwitchSupport = connected &&
+                                     !ReplicaClientManager.IsViewingReplicaMap &&
+                                     !ReplicaClientManager.ShouldIsolatePureCoopReplica &&
+                                     (ReplicaClientManager.CanSwitchBetweenHomeAndReplica ||
+                                      Transfer.PawnTransferService.GetAwayPawns().Count > 0);
             int visibleCount = Math.Min(players.Count, 10);
             bool showMoreHint = players.Count > 10;
             bool showEmpty = connected && players.Count == 0;
             float bodyH = (visibleCount * rowH) + (showEmpty ? rowH : 0f) + (showMoreHint ? 16f : 0f) + 4f;
-            float totalH = headerH + bodyH + (connected ? trafficH : 0f);
+            float totalH = headerH + bodyH + (connected ? trafficH : 0f) + (showSwitchSupport ? switchH : 0f);
 
             float x = RimSphereMod.Settings.OnlineHudPosX >= 0f
                 ? RimSphereMod.Settings.OnlineHudPosX
@@ -197,13 +239,20 @@ public static class Patch_ReplicaHudBanner
             y = Mathf.Clamp(y, 4f, Math.Max(4f, Verse.UI.screenHeight - totalH - 4f));
 
             Rect panel = new Rect(x, y, width, totalH);
-            Rect rates = new Rect(panel.x + 1f, panel.yMax - trafficH, width - 2f, trafficH - 1f);
+            Rect switchRect = new Rect(panel.x + 1f, panel.yMax - switchH, width - 2f, switchH - 1f);
+            Rect rates = new Rect(panel.x + 1f, panel.yMax - trafficH - (showSwitchSupport ? switchH : 0f), width - 2f, trafficH - 1f);
 
             Event ev = Event.current;
             bool clickedRates = false;
+            bool clickedSwitch = false;
             if (ev != null)
             {
-                if (connected && ev.type == EventType.MouseDown && ev.button == 0 && rates.Contains(ev.mousePosition))
+                if (showSwitchSupport && ev.type == EventType.MouseDown && ev.button == 0 && switchRect.Contains(ev.mousePosition))
+                {
+                    clickedSwitch = true;
+                    ev.Use();
+                }
+                else if (connected && ev.type == EventType.MouseDown && ev.button == 0 && rates.Contains(ev.mousePosition))
                 {
                     clickedRates = true;
                     ev.Use();
@@ -222,8 +271,10 @@ public static class Patch_ReplicaHudBanner
                     RimSphereMod.Settings.OnlineHudPosY = ny;
                     panel.x = nx;
                     panel.y = ny;
+                    switchRect.x = panel.x + 1f;
+                    switchRect.y = panel.yMax - switchH;
                     rates.x = panel.x + 1f;
-                    rates.y = panel.yMax - trafficH;
+                    rates.y = panel.yMax - trafficH - (showSwitchSupport ? switchH : 0f);
                     ev.Use();
                 }
                 else if ((ev.type == EventType.MouseUp || ev.type == EventType.Ignore) && _draggingHud)
@@ -231,6 +282,15 @@ public static class Patch_ReplicaHudBanner
                     _draggingHud = false;
                     RimSphereMod.Settings.Write();
                 }
+            }
+
+            if (clickedSwitch)
+            {
+                if (ReplicaClientManager.CanSwitchBetweenHomeAndReplica)
+                    ReplicaClientManager.SwitchToReplicaMap();
+                else if (Transfer.PawnTransferService.GetAwayPawns().FirstOrDefault() is { } away)
+                    ReplicaClientManager.SubscribeToColony(away.TargetSettlementKey, requestControl: true);
+                return;
             }
 
             if (clickedRates)
@@ -329,6 +389,22 @@ public static class Patch_ReplicaHudBanner
 
                 if (Mouse.IsOver(rates))
                     TooltipHandler.TipRegion(rates, $"点击查看网络监控\n累计上传 {BandwidthTracker.FormatMegabytes(stats.TotalWireSent)}\n累计下载 {BandwidthTracker.FormatMegabytes(stats.TotalWireReceived)}");
+            }
+
+            if (showSwitchSupport)
+            {
+                bool hoverSwitch = Mouse.IsOver(switchRect) && !_draggingHud;
+                GUI.color = Color.white;
+                Widgets.DrawBoxSolid(switchRect, hoverSwitch
+                    ? new Color(0.14f, 0.30f, 0.28f, 0.96f)
+                    : new Color(0.08f, 0.18f, 0.20f, 0.92f));
+                if (hoverSwitch)
+                    Widgets.DrawBoxSolidWithOutline(switchRect, Color.clear, new Color(0.55f, 0.95f, 0.80f, 0.9f), 1);
+                Text.Anchor = TextAnchor.MiddleCenter;
+                GUI.color = new Color(0.76f, 1f, 0.88f);
+                Widgets.Label(switchRect, "切到支援基地");
+                if (Mouse.IsOver(switchRect))
+                    TooltipHandler.TipRegion(switchRect, "快速切换到正在支援的盟友殖民地（本基地继续后台运行）");
             }
         }
         finally

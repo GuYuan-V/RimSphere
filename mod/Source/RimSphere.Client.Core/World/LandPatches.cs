@@ -63,6 +63,8 @@ internal static class PatchReturnToSiteSelection
     private static void Postfix()
     {
         if (LandClient.Independent) LandClient.Cancel();
+        if (RimSphereRuntime.IsConnected && RimSphereRuntime.ActiveMode == PlayMode.Independent)
+            SharedWorldSync.SyncRemoteSettlements(RimSphereRuntime.Settlements, RimSphereRuntime.LocalPlayerId);
     }
 }
 

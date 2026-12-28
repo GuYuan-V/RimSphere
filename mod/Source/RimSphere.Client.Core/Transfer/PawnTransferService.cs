@@ -13,6 +13,7 @@ public sealed class AwayPawnRecord : IExposable
     public string TargetSettlementKey = string.Empty;
     public string TargetColonyName = string.Empty;
     public string BackupPayloadBase64 = string.Empty;
+    public bool HostCanControl;
 
     public void ExposeData()
     {
@@ -22,6 +23,7 @@ public sealed class AwayPawnRecord : IExposable
         Scribe_Values.Look(ref TargetSettlementKey, "targetStl", string.Empty);
         Scribe_Values.Look(ref TargetColonyName, "targetName", string.Empty);
         Scribe_Values.Look(ref BackupPayloadBase64, "backup", string.Empty);
+        Scribe_Values.Look(ref HostCanControl, "hostCtrl", false);
     }
 }
 
@@ -31,6 +33,7 @@ public sealed class HostedGuestRecord : IExposable
     public string OwnerPlayerId = string.Empty;
     public string OwnerName = string.Empty;
     public int LocalThingId;
+    public bool HostCanControl;
 
     public void ExposeData()
     {
@@ -38,6 +41,7 @@ public sealed class HostedGuestRecord : IExposable
         Scribe_Values.Look(ref OwnerPlayerId, "ownerId", string.Empty);
         Scribe_Values.Look(ref OwnerName, "ownerName", string.Empty);
         Scribe_Values.Look(ref LocalThingId, "localId", 0);
+        Scribe_Values.Look(ref HostCanControl, "hostCtrl", false);
     }
 }
 
@@ -71,16 +75,179 @@ public static class PawnTransferService
         return false;
     }
 
+    public static bool HasAwayPawnsAt(string settlementKey) =>
+        !string.IsNullOrEmpty(settlementKey) &&
+        GetAwayPawns().Any(a => string.Equals(a.TargetSettlementKey, settlementKey, StringComparison.OrdinalIgnoreCase));
+
+    public static bool GetAwayHostCanControl(string settlementKey) =>
+        GetAwayPawns().Any(a => string.Equals(a.TargetSettlementKey, settlementKey, StringComparison.OrdinalIgnoreCase) && a.HostCanControl);
+
+    public static void SetAwayHostCanControl(string targetSettlementKey, bool hostCanControl)
+    {
+        if (!RimSphereRuntime.IsConnected || string.IsNullOrEmpty(targetSettlementKey)) return;
+        var away = GetAwayPawns()
+            .Where(a => string.Equals(a.TargetSettlementKey, targetSettlementKey, StringComparison.OrdinalIgnoreCase))
+            .ToList();
+        if (away.Count == 0) return;
+
+        foreach (var rec in away)
+            rec.HostCanControl = hostCanControl;
+
+        RimSphereRuntime.Transport.Send(new SupportControlPacket
+        {
+            TargetSettlementKey = targetSettlementKey,
+            OwnerPlayerId = RimSphereRuntime.LocalPlayerId,
+            PawnUids = away.Select(a => a.PawnUid).ToList(),
+            HostCanControl = hostCanControl
+        });
+        Messages.Message(
+            hostCanControl
+                ? "已允许对方共同操控你派出的支援小人（你仍可同时操控）。"
+                : "已收回对方操控权，支援小人当前仅由我方操控。",
+            MessageTypeDefOf.NeutralEvent, false);
+    }
+
+    public static void OnSupportControlUpdated(SupportControlPacket pkt)
+    {
+        if (string.IsNullOrEmpty(pkt.OwnerPlayerId)) return;
+        var guests = GetHostedGuests();
+        int changed = 0;
+        string ownerName = pkt.OwnerPlayerId;
+        foreach (var g in guests)
+        {
+            if (!string.Equals(g.OwnerPlayerId, pkt.OwnerPlayerId, StringComparison.OrdinalIgnoreCase))
+                continue;
+            if (pkt.PawnUids.Count > 0 && !pkt.PawnUids.Contains(g.PawnUid))
+                continue;
+            g.HostCanControl = pkt.HostCanControl;
+            ownerName = string.IsNullOrEmpty(g.OwnerName) ? ownerName : g.OwnerName;
+            changed++;
+        }
+        if (changed > 0)
+        {
+            Messages.Message(
+                pkt.HostCanControl
+                    ? $"{ownerName} 已允许你共同操控其 {changed} 名支援小人。"
+                    : $"{ownerName} 已关闭共同操控，其 {changed} 名支援小人当前仅由原主人操控。",
+                MessageTypeDefOf.NeutralEvent, false);
+        }
+    }
+
+    public static bool DispatchLoadedSupport(
+        string targetPlayerId,
+        string targetSettlementKey,
+        string targetColonyName,
+        List<Pawn> pawns,
+        List<Thing> cargoItems,
+        TransferKind pawnKind,
+        bool hostCanControl,
+        bool autoOpenReplica = true)
+    {
+        if (RimSphereRuntime.WaitingForSave || !RimSphereRuntime.IsConnected) return false;
+        if (pawns.Count == 0 && cargoItems.Count == 0) return false;
+
+        try
+        {
+            bool sentAny = false;
+            if (pawns.Count > 0)
+            {
+                var pawnUids = pawns.Select(p => $"{RimSphereRuntime.LocalPlayerId}_p_{p.thingIDNumber}").ToList();
+                byte[] packed = ScribeTransferPacker.PackPawns(pawns, out int mv, out string summary);
+                string nonce = Guid.NewGuid().ToString("N");
+                string backupB64 = Convert.ToBase64String(packed);
+
+                var comp = Current.Game.GetComponent<RimSphereGameComponent>();
+                for (int i = 0; i < pawns.Count; i++)
+                {
+                    Pawn p = pawns[i];
+                    comp.AwayPawns.Add(new AwayPawnRecord
+                    {
+                        PawnUid = pawnUids[i],
+                        DisplayName = p.LabelShortCap ?? "Colonist",
+                        TargetPlayerId = targetPlayerId,
+                        TargetSettlementKey = targetSettlementKey,
+                        TargetColonyName = targetColonyName,
+                        BackupPayloadBase64 = backupB64,
+                        HostCanControl = hostCanControl
+                    });
+                    if (p.Spawned) p.DeSpawn(DestroyMode.Vanish);
+                    if (Find.WorldPawns != null && Find.WorldPawns.Contains(p))
+                        Find.WorldPawns.RemovePawn(p);
+                }
+
+                PendingOutbounds[nonce] = new PendingOutbound(nonce, pawnKind, pawnUids, packed);
+                RimSphereRuntime.Transport.Send(new TransferPreparePacket
+                {
+                    ClientNonce = nonce,
+                    Kind = pawnKind,
+                    TargetPlayerId = targetPlayerId,
+                    TargetSettlementKey = targetSettlementKey,
+                    PawnUids = pawnUids,
+                    DeclaredMarketValue = mv,
+                    Summary = summary,
+                    PayloadBlob = packed,
+                    HostCanControl = hostCanControl
+                });
+                sentAny = true;
+                string modeHint = hostCanControl ? "允许对方共同操控" : "仅我方操控";
+                Messages.Message($"已将 {summary} 送抵「{targetColonyName}」（{modeHint}）。", MessageTypeDefOf.PositiveEvent, false);
+            }
+
+            if (cargoItems.Count > 0)
+            {
+                byte[] cargoPacked = ScribeTransferPacker.PackItems(cargoItems, out int cargoMv, out string cargoSummary);
+                string cargoNonce = Guid.NewGuid().ToString("N");
+                foreach (var t in cargoItems)
+                {
+                    if (t.Spawned) t.DeSpawn(DestroyMode.Vanish);
+                }
+
+                PendingOutbounds[cargoNonce] = new PendingOutbound(cargoNonce, TransferKind.GiftItems, new List<string>(), cargoPacked);
+                RimSphereRuntime.Transport.Send(new TransferPreparePacket
+                {
+                    ClientNonce = cargoNonce,
+                    Kind = TransferKind.GiftItems,
+                    TargetPlayerId = targetPlayerId,
+                    TargetSettlementKey = targetSettlementKey,
+                    DeclaredMarketValue = cargoMv,
+                    Summary = cargoSummary,
+                    PayloadBlob = cargoPacked
+                });
+                sentAny = true;
+                Messages.Message($"已将支援物资 {cargoSummary} 送抵「{targetColonyName}」。", MessageTypeDefOf.PositiveEvent, false);
+            }
+
+            Find.ColonistBar?.MarkColonistsDirty();
+            if (autoOpenReplica && pawns.Count > 0)
+            {
+                if (ReplicaClientManager.HasActiveReplica &&
+                    string.Equals(ReplicaClientManager.ActiveSettlementKey, targetSettlementKey, StringComparison.OrdinalIgnoreCase))
+                    ReplicaClientManager.SwitchToReplicaMap();
+                else
+                    ReplicaClientManager.SubscribeToColony(targetSettlementKey, requestControl: true);
+            }
+
+            return sentAny;
+        }
+        catch (Exception ex)
+        {
+            Log.Error($"[RimSphere.Transfer] DispatchLoadedSupport failed: {ex}");
+            Messages.Message($"载具支援发送失败：{ex.Message}", MessageTypeDefOf.RejectInput, false);
+            return false;
+        }
+    }
+
     public static bool DispatchPawns(
         string targetPlayerId,
         string targetSettlementKey,
         string targetColonyName,
         List<Pawn> pawns,
         TransferKind kind,
-        bool autoOpenReplica = true)
+        bool autoOpenReplica = true,
+        bool hostCanControl = false)
     {
         if (RimSphereRuntime.WaitingForSave || !RimSphereRuntime.IsConnected || pawns.Count == 0) return false;
-        Map? homeMap = Find.Maps?.FirstOrDefault(m => m.IsPlayerHome && !ReplicaClientManager.IsReplicaMap(m));
+        Map? homeMap = ReplicaClientManager.GetLocalHomeMap();
         if (homeMap == null) return false;
 
         try
@@ -102,10 +269,12 @@ public static class PawnTransferService
                     TargetPlayerId = targetPlayerId,
                     TargetSettlementKey = targetSettlementKey,
                     TargetColonyName = targetColonyName,
-                    BackupPayloadBase64 = backupB64
+                    BackupPayloadBase64 = backupB64,
+                    HostCanControl = hostCanControl
                 });
                 if (p.Spawned) p.DeSpawn(DestroyMode.Vanish);
             }
+            Find.ColonistBar?.MarkColonistsDirty();
 
             PendingOutbounds[nonce] = new PendingOutbound(nonce, kind, pawnUids, packed);
             RimSphereRuntime.Transport.Send(new TransferPreparePacket
@@ -117,7 +286,8 @@ public static class PawnTransferService
                 PawnUids = pawnUids,
                 DeclaredMarketValue = mv,
                 Summary = summary,
-                PayloadBlob = packed
+                PayloadBlob = packed,
+                HostCanControl = hostCanControl
             });
 
             Messages.Message($"已派遣 {summary} 前往「{targetColonyName}」！（携带完整装备与 Mod 能力）", MessageTypeDefOf.PositiveEvent, false);
@@ -193,6 +363,15 @@ public static class PawnTransferService
         foreach (var rec in guests)
         {
             Pawn? p = home.mapPawns.AllPawnsSpawned.FirstOrDefault(x => x.thingIDNumber == rec.LocalThingId);
+            if (p == null)
+            {
+                p = home.mapPawns.AllPawns.FirstOrDefault(x =>
+                    x.thingIDNumber == rec.LocalThingId &&
+                    x.ParentHolder is Pawn_CarryTracker carrier &&
+                    carrier.pawn?.Map == home);
+                if (p?.ParentHolder is Pawn_CarryTracker ct)
+                    ct.TryDropCarriedThing(ct.pawn.Position, ThingPlaceMode.Near, out _);
+            }
             if (p != null && !p.Dead)
             {
                 livingPawns.Add(p);
@@ -214,6 +393,7 @@ public static class PawnTransferService
             {
                 if (p.Spawned) p.DeSpawn(DestroyMode.Vanish);
             }
+            Find.ColonistBar?.MarkColonistsDirty();
             GetHostedGuests().RemoveAll(g => returningUids.Contains(g.PawnUid));
 
             RimSphereRuntime.Transport.Send(new TransferPreparePacket
@@ -300,14 +480,19 @@ public static class PawnTransferService
                         PawnUid = uid,
                         OwnerPlayerId = pkt.FromPlayerId,
                         OwnerName = pkt.FromPlayerName,
-                        LocalThingId = guests[i].thingIDNumber
+                        LocalThingId = guests[i].thingIDNumber,
+                        HostCanControl = pkt.HostCanControl
                     });
                 }
+                Find.ColonistBar?.MarkColonistsDirty();
 
+                string controlDesc = pkt.HostCanControl
+                    ? "对方已授权你共同操控这些支援小人（对方仍可同时远程操控）。"
+                    : "当前仅由原主人操控这些支援小人（如需归还可点击「送回」）。";
                 RimSphereRuntime.Transport.Send(new TransferAckPacket { TransferId = pkt.TransferId, Accepted = true });
                 Find.LetterStack.ReceiveLetter(
                     pkt.Kind == TransferKind.RaidReinforcePawns ? $"{pkt.FromPlayerName} 的空投增援已抵达！" : $"{pkt.FromPlayerName} 的支援小人抵达",
-                    $"{pkt.FromPlayerName} 派来的 {pkt.Summary} 已空投降落在你的殖民地！对方可在实时画面中直接指挥自己的小人与你并肩作战。",
+                    $"{pkt.FromPlayerName} 派来的 {pkt.Summary} 已降落在你的殖民地！\n\n{controlDesc}",
                     LetterDefOf.PositiveEvent,
                     new LookTargets(guests));
                 return;
@@ -318,6 +503,7 @@ public static class PawnTransferService
                 List<Pawn> returned = ScribeTransferPacker.UnpackPawns(pkt.PayloadBlob, Faction.OfPlayer);
                 DropPodUtility.DropThingsNear(dropSpot, home, returned.Cast<Thing>(), openDelay: 45, leaveSlag: false, canRoofPunch: false, forbid: false);
                 GetAwayPawns().RemoveAll(a => pkt.PawnUids.Contains(a.PawnUid));
+                Find.ColonistBar?.MarkColonistsDirty();
 
                 RimSphereRuntime.Transport.Send(new TransferAckPacket { TransferId = pkt.TransferId, Accepted = true });
                 Find.LetterStack.ReceiveLetter(

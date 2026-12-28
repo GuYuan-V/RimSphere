@@ -35,6 +35,7 @@ internal static class CoopAccess
     private static int _session;
     private static bool _restricted;
     [ThreadStatic] private static bool _remote;
+    internal static bool InRemoteScope => _remote;
 
     internal static bool Request(CoopJoinRequestPacket request)
     {

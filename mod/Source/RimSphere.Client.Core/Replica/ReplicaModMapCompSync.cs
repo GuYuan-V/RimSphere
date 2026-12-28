@@ -233,16 +233,19 @@ internal static class ReplicaModMapCompSync
             doc.LoadXml(xml);
             if (doc.DocumentElement == null) return;
 
+            Scribe.loader.crossRefs.Clear(errorIfNotEmpty: false);
             Scribe.loader.curParent = null;
             Scribe.loader.curPathRelToParent = null;
             Scribe.loader.curXmlParent = doc.DocumentElement;
             Scribe.mode = LoadSaveMode.LoadingVars;
             comp.ExposeData();
+            Scribe.loader.crossRefs.Clear(errorIfNotEmpty: false);
             Scribe.loader.FinalizeLoading();
         }
         catch (Exception ex)
         {
             DisabledTypes.Add(comp.GetType());
+            try { Scribe.loader.crossRefs.Clear(errorIfNotEmpty: false); } catch { }
             try { Scribe.ForceStop(); } catch { }
             Log.WarningOnce($"[RimSphere] 应用第三方地图组件失败 {comp.GetType().FullName}：{ex.Message}",
                 509900 + (comp.GetType().FullName?.GetHashCode() ?? 0));

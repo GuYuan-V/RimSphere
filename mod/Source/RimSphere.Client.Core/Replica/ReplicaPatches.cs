@@ -299,7 +299,7 @@ public static class Patch_ReplicaColonistBarFilter
     [HarmonyPriority(Priority.Last)]
     public static void Postfix(ColonistBar __instance, bool __state)
     {
-        if (!__state || !ReplicaClientManager.HasActiveReplica || !ReplicaClientManager.ShouldIsolatePureCoopReplica)
+        if (!__state || !ReplicaClientManager.HasActiveReplica)
             return;
 
         Map? replicaMap = ReplicaClientManager.ActiveMap;
@@ -309,29 +309,66 @@ public static class Patch_ReplicaColonistBarFilter
         if (CachedEntriesField?.GetValue(__instance) is not List<ColonistBar.Entry> cachedEntries)
             return;
 
-        bool needsFilter = false;
-        for (int i = 0; i < cachedEntries.Count; i++)
-        {
-            if (cachedEntries[i].map != replicaMap || cachedEntries[i].pawn == null)
-            {
-                needsFilter = true;
-                break;
-            }
-        }
-        if (!needsFilter && !TravelPortraits.HasPassengers)
-            return;
+        bool isolate = ReplicaClientManager.ShouldIsolatePureCoopReplica;
+        bool viewingReplica = isolate || Find.CurrentMap == replicaMap;
 
         var filtered = new List<ColonistBar.Entry>(cachedEntries.Count);
-        for (int i = 0; i < cachedEntries.Count; i++)
+        int groups;
+        if (viewingReplica)
         {
-            var e = cachedEntries[i];
-            if (e.map == replicaMap && e.pawn != null)
-                filtered.Add(new ColonistBar.Entry(e.pawn, e.map, 0));
-        }
+            bool needsFilter = false;
+            for (int i = 0; i < cachedEntries.Count; i++)
+            {
+                if (cachedEntries[i].map != replicaMap || cachedEntries[i].pawn == null)
+                {
+                    needsFilter = true;
+                    break;
+                }
+            }
+            if (!needsFilter && (!isolate || !TravelPortraits.HasPassengers))
+                return;
 
-        int groups = filtered.Count > 0 ? 1 : 0;
-        if (Find.PlaySettings.showColonistBar)
-            groups = TravelPortraits.AppendGroups(filtered, groups);
+            for (int i = 0; i < cachedEntries.Count; i++)
+            {
+                var e = cachedEntries[i];
+                if (e.map == replicaMap && e.pawn != null)
+                    filtered.Add(new ColonistBar.Entry(e.pawn, e.map, 0));
+            }
+
+            groups = filtered.Count > 0 ? 1 : 0;
+            if (isolate && Find.PlaySettings.showColonistBar)
+                groups = TravelPortraits.AppendGroups(filtered, groups);
+        }
+        else
+        {
+            bool hasReplicaEntry = false;
+            for (int i = 0; i < cachedEntries.Count; i++)
+            {
+                if (cachedEntries[i].map == replicaMap || cachedEntries[i].pawn == null)
+                {
+                    hasReplicaEntry = true;
+                    break;
+                }
+            }
+            if (!hasReplicaEntry)
+                return;
+
+            var groupRemap = new Dictionary<int, int>();
+            int nextGroup = 0;
+            for (int i = 0; i < cachedEntries.Count; i++)
+            {
+                var e = cachedEntries[i];
+                if (e.map == replicaMap || e.pawn == null)
+                    continue;
+                if (!groupRemap.TryGetValue(e.group, out int mapped))
+                {
+                    mapped = nextGroup++;
+                    groupRemap[e.group] = mapped;
+                }
+                filtered.Add(new ColonistBar.Entry(e.pawn, e.map, mapped));
+            }
+            groups = nextGroup;
+        }
 
         cachedEntries.Clear();
         cachedEntries.AddRange(filtered);

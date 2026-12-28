@@ -1,0 +1,438 @@
+using Microsoft.Data.Sqlite;
+using RimSphere.Protocol;
+using RimSphere.Server;
+using RimSphere.Transport;
+using Xunit;
+
+namespace RimSphere.Tests;
+
+public sealed class Round54SupportAndWorldTests
+{
+    private static IPacket RoundTrip(IPacket packet) =>
+        PacketRegistry.DeserializePayload(packet.Type, PacketRegistry.SerializePayload(packet));
+
+    [Fact]
+    public void SupportControlPacket_RoundTripsCleanly()
+    {
+        var src = new SupportControlPacket
+        {
+            TargetSettlementKey = "stl_alpha",
+            OwnerPlayerId = "p_owner",
+            PawnUids = new List<string> { "p_owner_p_1", "p_owner_p_2" },
+            HostCanControl = true
+        };
+
+        var dst = Assert.IsType<SupportControlPacket>(RoundTrip(src));
+        Assert.Equal("stl_alpha", dst.TargetSettlementKey);
+        Assert.Equal("p_owner", dst.OwnerPlayerId);
+        Assert.Equal(new[] { "p_owner_p_1", "p_owner_p_2" }, dst.PawnUids);
+        Assert.True(dst.HostCanControl);
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void TransferPackets_RoundTripHostCanControl(bool hostCanControl)
+    {
+        var prep = new TransferPreparePacket
+        {
+            ClientNonce = "nonce_1",
+            Kind = TransferKind.VisitSupportPawns,
+            TargetPlayerId = "host_1",
+            TargetSettlementKey = "stl_host",
+            PawnUids = new List<string> { "sup_p_1" },
+            DeclaredMarketValue = 1234,
+            Summary = "Alice",
+            PayloadBlob = new byte[] { 10, 20, 30 },
+            HostCanControl = hostCanControl
+        };
+        var prepDst = Assert.IsType<TransferPreparePacket>(RoundTrip(prep));
+        Assert.Equal(hostCanControl, prepDst.HostCanControl);
+
+        var del = new TransferDeliverPacket
+        {
+            TransferId = "tx_1",
+            Kind = TransferKind.RaidReinforcePawns,
+            FromPlayerId = "sup_1",
+            FromPlayerName = "Supporter",
+            Summary = "Bob",
+            PawnUids = new List<string> { "sup_p_2" },
+            PayloadBlob = new byte[] { 40, 50 },
+            HostCanControl = hostCanControl
+        };
+        var delDst = Assert.IsType<TransferDeliverPacket>(RoundTrip(del));
+        Assert.Equal(hostCanControl, delDst.HostCanControl);
+    }
+
+    [Fact]
+    public void ServerDatabase_MigratesLegacyEscrowSchema_AndPersistsHostCanControl()
+    {
+        string dbPath = Path.Combine(Path.GetTempPath(), $"rimsphere_r54_{Guid.NewGuid():N}.db");
+        try
+        {
+            // Seed a legacy escrow_transfers table WITHOUT host_can_control column.
+            using (var conn = new SqliteConnection($"Data Source={dbPath}"))
+            {
+                conn.Open();
+                using var cmd = conn.CreateCommand();
+                cmd.CommandText = """
+                    CREATE TABLE escrow_transfers (
+                        transfer_id TEXT PRIMARY KEY,
+                        client_nonce TEXT NOT NULL UNIQUE,
+                        kind INTEGER NOT NULL,
+                        from_player_id TEXT NOT NULL,
+                        from_player_name TEXT NOT NULL,
+                        to_player_id TEXT NOT NULL,
+                        target_settlement_key TEXT NOT NULL DEFAULT '',
+                        pawn_uids_json TEXT NOT NULL DEFAULT '[]',
+                        declared_value INTEGER NOT NULL DEFAULT 0,
+                        summary TEXT NOT NULL DEFAULT '',
+                        state INTEGER NOT NULL,
+                        payload_blob BLOB NOT NULL,
+                        created_at INTEGER NOT NULL,
+                        updated_at INTEGER NOT NULL
+                    );
+                    """;
+                cmd.ExecuteNonQuery();
+            }
+
+            using var db = new ServerDatabase(dbPath);
+            var prep = db.TryPrepareTransfer("alice", "Alice", new TransferPreparePacket
+            {
+                ClientNonce = "r54_ctrl_true",
+                Kind = TransferKind.VisitSupportPawns,
+                TargetPlayerId = "bob",
+                TargetSettlementKey = "stl_bob",
+                PawnUids = new List<string> { "alice_p_7" },
+                DeclaredMarketValue = 1500,
+                Summary = "Scout",
+                PayloadBlob = new byte[] { 1, 2, 3 },
+                HostCanControl = true
+            }, maxMarketValue: 250000);
+
+            Assert.True(prep.Ok);
+            var pending = db.GetPendingDeliveriesFor("bob");
+            Assert.Single(pending);
+            Assert.True(pending[0].HostCanControl);
+        }
+        finally
+        {
+            SqliteConnection.ClearAllPools();
+            try { if (File.Exists(dbPath)) File.Delete(dbPath); } catch { }
+        }
+    }
+
+    [Fact]
+    public async Task ServerHost_StampsSupportControlAndReturnAuthoritatively_AndAllowsClosedCoopSupportSubscribe()
+    {
+        var cfg = new ServerConfig
+        {
+            ServerName = "Support Control Test",
+            BindAddress = "127.0.0.1",
+            Port = 0,
+            DatabasePath = ":memory:",
+            EnforceModPolicy = false
+        };
+
+        await using var server = new RimSphereServerHost(cfg, _ => { });
+        server.Start();
+
+        using var host = new RimSphereClientTransport();
+        using var ally = new RimSphereClientTransport();
+
+        WelcomePacket? wHost = null, wAlly = null;
+        TransferDeliverPacket? hostGotTransfer = null;
+        SupportControlPacket? hostGotCtrl = null;
+        PawnReturnRequestPacket? hostGotReturn = null;
+        ReplicaStreamStatePacket? hostStreamState = null;
+
+        void Drain()
+        {
+            host.DrainEvents(ev =>
+            {
+                if (ev.PacketData is WelcomePacket w) wHost = w;
+                else if (ev.PacketData is TransferDeliverPacket d) hostGotTransfer = d;
+                else if (ev.PacketData is SupportControlPacket sc) hostGotCtrl = sc;
+                else if (ev.PacketData is PawnReturnRequestPacket ret) hostGotReturn = ret;
+                else if (ev.PacketData is ReplicaStreamStatePacket st) hostStreamState = st;
+            });
+            ally.DrainEvents(ev =>
+            {
+                if (ev.PacketData is WelcomePacket w) wAlly = w;
+            });
+        }
+
+        host.Connect("127.0.0.1", server.BoundPort, new HelloPacket { GameVersion = "1.7.5041", DisplayName = "Host" });
+        ally.Connect("127.0.0.1", server.BoundPort, new HelloPacket { GameVersion = "1.7.5041", DisplayName = "Ally" });
+        await WaitUntilAsync(() => { Drain(); return wHost != null && wAlly != null; }, 4000);
+
+        host.Send(new SettlementRegisterPacket { SettlementKey = "stl_host", SettlementName = "Home", TileId = 100, CoopOpen = false });
+        await WaitUntilAsync(() => server.Database.GetAllSettlements().Any(s => s.SettlementKey == "stl_host"), 3000);
+
+        string pawnUid = $"{wAlly!.AssignedPlayerId}_p_12";
+        ally.Send(new TransferPreparePacket
+        {
+            ClientNonce = "r54_sup_1",
+            Kind = TransferKind.VisitSupportPawns,
+            TargetPlayerId = wHost!.AssignedPlayerId,
+            TargetSettlementKey = "stl_host",
+            PawnUids = new List<string> { pawnUid },
+            DeclaredMarketValue = 2000,
+            Summary = "Medic",
+            PayloadBlob = new byte[] { 9, 8, 7 },
+            HostCanControl = true
+        });
+        await WaitUntilAsync(() => { Drain(); return hostGotTransfer != null; }, 3000);
+        Assert.NotNull(hostGotTransfer);
+        Assert.True(hostGotTransfer!.HostCanControl);
+
+        host.Send(new TransferAckPacket { TransferId = hostGotTransfer.TransferId, Accepted = true });
+        await WaitUntilAsync(() => server.Database.GetPawnLocation(pawnUid) == PawnLocationState.AtRemoteHost, 3000);
+
+        // Even with CoopOpen = false, supporter with active pawns can subscribe to view & command own pawns.
+        ally.Send(new ReplicaSubscribePacket { TargetSettlementKey = "stl_host", RequestControl = true });
+        await WaitUntilAsync(() => { Drain(); return hostStreamState != null && hostStreamState.ShouldStream; }, 3000);
+        Assert.NotNull(hostStreamState);
+        Assert.True(hostStreamState!.ShouldStream);
+
+        // Spoofed OwnerPlayerId in SupportControlPacket & PawnReturnRequestPacket MUST be overwritten by server.
+        ally.Send(new SupportControlPacket
+        {
+            TargetSettlementKey = "stl_host",
+            OwnerPlayerId = "spoofed_player",
+            PawnUids = new List<string> { pawnUid },
+            HostCanControl = false
+        });
+        ally.Send(new PawnReturnRequestPacket
+        {
+            SettlementKey = "stl_host",
+            OwnerPlayerId = "spoofed_player",
+            PawnUids = new List<string> { pawnUid }
+        });
+        await WaitUntilAsync(() => { Drain(); return hostGotCtrl != null && hostGotReturn != null; }, 3000);
+        Assert.Equal(wAlly.AssignedPlayerId, hostGotCtrl!.OwnerPlayerId);
+        Assert.False(hostGotCtrl.HostCanControl);
+        Assert.Equal(wAlly.AssignedPlayerId, hostGotReturn!.OwnerPlayerId);
+    }
+
+    [Fact]
+    public async Task DeskMode_AllowsTwoIndependentColonies()
+    {
+        var cfg = new ServerConfig
+        {
+            ServerName = "CoopDesk Test",
+            BindAddress = "127.0.0.1",
+            Port = 0,
+            DatabasePath = ":memory:",
+            EnforceModPolicy = false
+        };
+
+        await using var server = new RimSphereServerHost(cfg, _ => { }, sessionOnlySettlements: true);
+        server.Start();
+
+        using var owner = new RimSphereClientTransport();
+        using var friend = new RimSphereClientTransport();
+        WelcomePacket? wOwner = null, wFriend = null;
+
+        owner.Connect("127.0.0.1", server.BoundPort, new HelloPacket
+        {
+            GameVersion = "1.7.5041",
+            DisplayName = "Owner",
+            RequestedMode = PlayMode.Independent
+        });
+        friend.Connect("127.0.0.1", server.BoundPort, new HelloPacket
+        {
+            GameVersion = "1.7.5041",
+            DisplayName = "Friend",
+            RequestedMode = PlayMode.Independent
+        });
+
+        await WaitUntilAsync(() =>
+        {
+            owner.DrainEvents(ev => { if (ev.PacketData is WelcomePacket w) wOwner = w; });
+            friend.DrainEvents(ev => { if (ev.PacketData is WelcomePacket w) wFriend = w; });
+            return wOwner != null && wFriend != null;
+        }, 4000);
+
+        Assert.NotNull(wOwner);
+        Assert.NotNull(wFriend);
+        Assert.NotEqual(wOwner!.AssignedPlayerId, wFriend!.AssignedPlayerId);
+    }
+
+    [Fact]
+    public void WorldParamsNpcLayout_RoundTripsLargeWelcomeAndSettlementRegister()
+    {
+        var wp = new WorldParamsDto
+        {
+            WorldName = "SharedTest",
+            SeedString = "alpha-seed",
+            PlanetCoverage = 0.3f,
+            StorytellerDefName = "Cassandra",
+            DifficultyDefName = "Rough",
+            DefaultMapSize = 250,
+            FactionDefs = new List<string> { "OutlanderCivil", "Pirate" },
+            NpcFactions = new List<NpcFactionDto>
+            {
+                new() { DefName = "OutlanderCivil", Name = "北方联盟", ColorFromSpectrum = 0.25f },
+                new() { DefName = "Pirate", Name = "铁爪帮", ColorFromSpectrum = 0.75f }
+            },
+            NpcSettlements = Enumerable.Range(0, 120).Select(i => new NpcSettlementDto
+            {
+                FactionIndex = i % 2,
+                FactionDefName = i % 2 == 0 ? "OutlanderCivil" : "Pirate",
+                TileId = 1000 + i * 7,
+                LayerId = 0,
+                Name = $"据点-{i:000}-星环测试基地名称较长以确保总长度超过四千字节"
+            }).ToList()
+        };
+
+        var welcome = new WelcomePacket
+        {
+            ServerName = "World Sync Server",
+            AssignedPlayerId = "p2",
+            IssuedAuthToken = "tok",
+            Role = PlayerRole.Player,
+            WorldParams = wp,
+            ServerCapacity = 16
+        };
+        byte[] welcomeBytes = PacketRegistry.SerializePayload(welcome);
+        Assert.True(welcomeBytes.Length > 4096, $"Expected >4096 bytes to verify raised guard, got {welcomeBytes.Length}");
+        var welcomeDst = Assert.IsType<WelcomePacket>(PacketRegistry.DeserializePayload(PacketType.Welcome, welcomeBytes));
+        Assert.Equal(2, welcomeDst.WorldParams.NpcFactions.Count);
+        Assert.Equal("北方联盟", welcomeDst.WorldParams.NpcFactions[0].Name);
+        Assert.Equal(0.25f, welcomeDst.WorldParams.NpcFactions[0].ColorFromSpectrum, 3);
+        Assert.Equal(120, welcomeDst.WorldParams.NpcSettlements.Count);
+        Assert.Equal(1000 + 119 * 7, welcomeDst.WorldParams.NpcSettlements[119].TileId);
+        Assert.Equal(wp.NpcSettlements[119].Name, welcomeDst.WorldParams.NpcSettlements[119].Name);
+
+        var reg = new SettlementRegisterPacket
+        {
+            SettlementKey = "stl_1",
+            SettlementName = "Origin",
+            TileId = 500,
+            LayerId = 0,
+            WorldSetup = wp
+        };
+        var regDst = Assert.IsType<SettlementRegisterPacket>(RoundTrip(reg));
+        Assert.NotNull(regDst.WorldSetup);
+        Assert.Equal(2, regDst.WorldSetup!.NpcFactions.Count);
+        Assert.Equal(120, regDst.WorldSetup.NpcSettlements.Count);
+        Assert.Equal("铁爪帮", regDst.WorldSetup.NpcFactions[1].Name);
+    }
+
+    [Fact]
+    public async Task ServerHost_PropagatesAuthoritativeNpcLayoutViaWorldLockedAndWelcome()
+    {
+        var cfg = new ServerConfig
+        {
+            ServerName = "Authoritative World Test",
+            BindAddress = "127.0.0.1",
+            Port = 0,
+            DatabasePath = ":memory:",
+            EnforceModPolicy = false
+        };
+
+        await using var server = new RimSphereServerHost(cfg, _ => { });
+        server.Start();
+
+        using var p1 = new RimSphereClientTransport();
+        using var p3 = new RimSphereClientTransport();
+        WelcomePacket? w1 = null, w3 = null;
+        ServerNoticePacket? p3Locked = null;
+
+        p1.Connect("127.0.0.1", server.BoundPort, new HelloPacket
+        {
+            GameVersion = "1.7.5041",
+            DisplayName = "Creator",
+            RequestedMode = PlayMode.Independent,
+            SupportsWorldSetup = true
+        });
+        p3.Connect("127.0.0.1", server.BoundPort, new HelloPacket
+        {
+            GameVersion = "1.7.5041",
+            DisplayName = "Waiting",
+            RequestedMode = PlayMode.Independent,
+            SupportsWorldSetup = true
+        });
+        await WaitUntilAsync(() =>
+        {
+            p1.DrainEvents(ev => { if (ev.PacketData is WelcomePacket w) w1 = w; });
+            p3.DrainEvents(ev => { if (ev.PacketData is WelcomePacket w) w3 = w; });
+            return w1 != null && w3 != null;
+        }, 4000);
+
+        p1.Send(new SettlementRegisterPacket
+        {
+            SettlementKey = "stl_creator",
+            SettlementName = "Capital",
+            TileId = 42,
+            LayerId = 0,
+            WorldSetup = new WorldParamsDto
+            {
+                WorldName = "OneWorld",
+                SeedString = "shared-seed",
+                PlanetCoverage = 0.3f,
+                DefaultMapSize = 250,
+                FactionDefs = new List<string> { "OutlanderCivil" },
+                NpcFactions = new List<NpcFactionDto>
+                {
+                    new() { DefName = "OutlanderCivil", Name = "晨曦联邦", ColorFromSpectrum = 0.42f }
+                },
+                NpcSettlements = new List<NpcSettlementDto>
+                {
+                    new() { FactionIndex = 0, FactionDefName = "OutlanderCivil", TileId = 777, LayerId = 0, Name = "星门哨站" }
+                }
+            }
+        });
+
+        await WaitUntilAsync(() =>
+        {
+            p3.DrainEvents(ev =>
+            {
+                if (ev.PacketData is ServerNoticePacket n && n.Code == "WORLD_LOCKED") p3Locked = n;
+            });
+            return p3Locked != null;
+        }, 3000);
+
+        Assert.NotNull(p3Locked);
+        var lockedDto = System.Text.Json.JsonSerializer.Deserialize<WorldParamsDto>(p3Locked!.Message);
+        Assert.NotNull(lockedDto);
+        Assert.Single(lockedDto!.NpcFactions);
+        Assert.Equal("晨曦联邦", lockedDto.NpcFactions[0].Name);
+        Assert.Single(lockedDto.NpcSettlements);
+        Assert.Equal(777, lockedDto.NpcSettlements[0].TileId);
+
+        using var p2 = new RimSphereClientTransport();
+        WelcomePacket? w2 = null;
+        p2.Connect("127.0.0.1", server.BoundPort, new HelloPacket
+        {
+            GameVersion = "1.7.5041",
+            DisplayName = "LateJoiner",
+            RequestedMode = PlayMode.Independent,
+            SupportsWorldSetup = true
+        });
+        await WaitUntilAsync(() =>
+        {
+            p2.DrainEvents(ev => { if (ev.PacketData is WelcomePacket w) w2 = w; });
+            return w2 != null;
+        }, 4000);
+
+        Assert.NotNull(w2);
+        Assert.Single(w2!.WorldParams.NpcFactions);
+        Assert.Equal("晨曦联邦", w2.WorldParams.NpcFactions[0].Name);
+        Assert.Equal(0.42f, w2.WorldParams.NpcFactions[0].ColorFromSpectrum, 3);
+        Assert.Single(w2.WorldParams.NpcSettlements);
+        Assert.Equal("星门哨站", w2.WorldParams.NpcSettlements[0].Name);
+        Assert.Equal(777, w2.WorldParams.NpcSettlements[0].TileId);
+    }
+
+    private static async Task WaitUntilAsync(Func<bool> predicate, int timeoutMs)
+    {
+        long deadline = Environment.TickCount64 + timeoutMs;
+        while (Environment.TickCount64 < deadline)
+        {
+            if (predicate()) return;
+            await Task.Delay(25);
+        }
+    }
+}
