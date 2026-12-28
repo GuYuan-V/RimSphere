@@ -39,7 +39,7 @@ public static class ReplicaHostSampler
         public ReplicaPositionMode PositionMode;
         public int Deferred, Routed, Coordinates, SwitchedCost, SwitchedError, SwitchedTurn, SwitchedBlock, Recovered;
         public float MaxPredictionError;
-        public readonly Dictionary<int, bool> LastDoorStates = new();
+        public readonly Dictionary<int, byte> LastDoorStates = new();
         public readonly Dictionary<int, (int CellX, int CellZ, byte Angle, int WarmupBucket)> LastCombatAims = new();
         public readonly Dictionary<int, int> LastFireSizes = new();
         public float NextFireSyncRealtime;
@@ -64,6 +64,8 @@ public static class ReplicaHostSampler
         public string LastRightPanelSig = string.Empty;
         public ReplicaWorkState WorkState = new();
         public readonly HostLetterOutbox Letters = new();
+        public readonly HashSet<int> SentExactColonistIds = new();
+        public string LastSentFactionName = string.Empty;
 
         public void ResetForMap(Map newMap)
         {
@@ -99,6 +101,8 @@ public static class ReplicaHostSampler
             LastRightPanelSig = string.Empty;
             WorkState = new();
             Letters.Clear();
+            SentExactColonistIds.Clear();
+            LastSentFactionName = string.Empty;
         }
     }
 
@@ -314,22 +318,28 @@ public static class ReplicaHostSampler
 
         if (thing is Pawn pawn)
         {
+            int devBits = pawn.RaceProps.Humanlike ? ((int)pawn.DevelopmentalStage & 0xF) : 0;
             s.PendingEvents.Add(new MapDeltaEvent
             {
                 Kind = MapDeltaEventKind.PawnSpawned,
                 ThingId = pawn.thingIDNumber,
                 DefName = pawn.kindDef?.defName ?? pawn.def.defName,
                 StuffDefName = pawn.def.defName,
+                IntValue = ((int)pawn.gender & 0x3) | (devBits << 2),
                 CellX = (ushort)Math.Clamp(pawn.Position.x, 0, 65535),
                 CellZ = (ushort)Math.Clamp(pawn.Position.z, 0, 65535),
                 Rotation = pawn.Rotation.AsByte,
                 Flags = ReplicaHostility.SpawnFlags(ComputeFactionTag(pawn.Faction), pawn),
                 Label = pawn.LabelShortCap ?? pawn.LabelCap ?? "Pawn"
             });
+            if (pawn.Faction == Faction.OfPlayer) RequestPanelRefresh(pawn.Map);
             return;
         }
 
-        int spawnedIntVal = thing is Fire spawnFire ? EncodeFireSize(spawnFire) : s.WildPlants.SpawnValue(thing);
+        int spawnedIntVal = thing is Fire spawnFire ? EncodeFireSize(spawnFire)
+            : thing is Building && thing.def.stackLimit == 1 && thing.Faction != null && thing.Faction != Faction.OfPlayer
+                ? (ComputeFactionTag(thing.Faction) == 3 ? -3 : -2)
+                : s.WildPlants.SpawnValue(thing);
         if (thing is Fire) s.LastFireSizes[thing.thingIDNumber] = spawnedIntVal;
         s.PendingEvents.Add(new MapDeltaEvent
         {
@@ -357,6 +367,7 @@ public static class ReplicaHostSampler
         {
             s.Walks.Remove(thing.thingIDNumber);
             s.UnsupportedPaths.Remove(thing.thingIDNumber);
+            s.SentExactColonistIds.Remove(thing.thingIDNumber);
         }
         s.LastDoorStates.Remove(thing.thingIDNumber);
         s.LastCombatAims.Remove(thing.thingIDNumber);
@@ -545,6 +556,7 @@ public static class ReplicaHostSampler
                 {
                     batch.ColonyStatus = ReplicaReadouts.CaptureWithViews(
                         sessionMap, initial: false, session.UsingViews ? session.Views : null);
+                    batch.ColonyStatus.Pawns?.AddProfileEvents(session.PendingEvents);
                     if (batch.ColonyStatus.Fields is { } fields)
                         session.WildPlants.AppendChanges(sessionMap, fields, now);
                     session.WorkState.Sample(sessionMap, session.PendingEvents, now);
@@ -557,6 +569,47 @@ public static class ReplicaHostSampler
                         session.NextFogRefresh = now + 8f;
                     }
                     session.Letters.CheckOpenStack();
+                    string curFactionName = Faction.OfPlayer?.Name ?? string.Empty;
+                    if (curFactionName.Length is > 0 and <= 64 && curFactionName != session.LastSentFactionName)
+                    {
+                        session.LastSentFactionName = curFactionName;
+                        session.PendingEvents.Add(new MapDeltaEvent { Kind = MapDeltaEventKind.ColonyFactionName, Label = curFactionName });
+                    }
+                    const int HydrateRawChunk = 9000;
+                    int hydratedCount = 0;
+                    foreach (Pawn hp in sessionMap.mapPawns.SpawnedPawnsInFaction(Faction.OfPlayer))
+                    {
+                        if (hp == null || !hp.Spawned || hp.Dead || !hp.RaceProps.Humanlike ||
+                            !session.SentExactColonistIds.Add(hp.thingIDNumber)) continue;
+                        try
+                        {
+                            byte[] blob = Transfer.ScribeTransferPacker.PackReplicaPawns([hp]);
+                            if (blob.Length is > 0 and <= HydrateRawChunk * 16)
+                            {
+                                int totalParts = (blob.Length + HydrateRawChunk - 1) / HydrateRawChunk;
+                                for (int pi = 0; pi < totalParts; pi++)
+                                {
+                                    int offset = pi * HydrateRawChunk;
+                                    int len = Math.Min(HydrateRawChunk, blob.Length - offset);
+                                    session.PendingEvents.Add(new MapDeltaEvent
+                                    {
+                                        Kind = MapDeltaEventKind.PawnScribeHydrate,
+                                        ThingId = hp.thingIDNumber,
+                                        CellX = (ushort)Math.Clamp(hp.Position.x, 0, 65535),
+                                        CellZ = (ushort)Math.Clamp(hp.Position.z, 0, 65535),
+                                        Rotation = hp.Rotation.AsByte,
+                                        IntValue = (pi << 16) | totalParts,
+                                        Label = Convert.ToBase64String(blob, offset, len)
+                                    });
+                                }
+                            }
+                        }
+                        catch (Exception ex)
+                        {
+                            RimSphereLog.Warn("REPLICA", $"打包新成员 {hp.thingIDNumber} 完整数据失败，将保留基础外观：{ex.Message}");
+                        }
+                        if (++hydratedCount >= 2) break;
+                    }
                 }
             }
             else if (session.ViewerCount > session.HostileFoggedViewers.Count)
@@ -724,10 +777,10 @@ public static class ReplicaHostSampler
                 foreach (var door in doors)
                 {
                     if (door == null || !door.Spawned) continue;
-                    bool open = door.Open;
-                    if (!session.LastDoorStates.TryGetValue(door.thingIDNumber, out bool wasOpen) || wasOpen != open)
+                    byte state = ReplicaDoor.State(door);
+                    if (!session.LastDoorStates.TryGetValue(door.thingIDNumber, out byte previous) || previous != state)
                     {
-                        session.LastDoorStates[door.thingIDNumber] = open;
+                        session.LastDoorStates[door.thingIDNumber] = state;
                         session.PendingEvents.Add(new MapDeltaEvent
                         {
                             Kind = MapDeltaEventKind.ThingUpdated,
@@ -1009,7 +1062,10 @@ public static class ReplicaHostSampler
                 {
                     snap.ColonistScribeBlob = blob;
                     snap.ColonistScribeThingIds = ordered.Select(p => p.thingIDNumber).ToList();
+                    foreach (int id in snap.ColonistScribeThingIds)
+                        session.SentExactColonistIds.Add(id);
                 }
+                session.LastSentFactionName = string.Empty;
             }
             catch (Exception ex)
             {
@@ -1318,10 +1374,10 @@ public static class ReplicaHostSampler
     {
         byte flags = 0;
         if (ReplicaForbidState.Read(t)) flags |= 0x01;
-        if (t is Building_Door door && door.Open) flags |= 0x02;
         if (t is Blueprint || t is Frame) flags |= 0x04;
         if (t.Faction == Faction.OfPlayer) flags |= 0x08;
-        return ReplicaItemSync.WithQuality(t, flags);
+        flags = ReplicaItemSync.WithQuality(t, flags);
+        return t is Building_Door door ? (byte)(flags | ReplicaDoor.State(door)) : flags;
     }
 
     private static byte BuildPawnFlags(Pawn p, bool moving)

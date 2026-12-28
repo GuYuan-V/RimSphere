@@ -32,6 +32,19 @@ internal static class ComponentBridge
     private static int selectedOffset;
     private static readonly System.Reflection.MethodInfo Inspect = AccessTools.Method(typeof(ThingWithComps), "InspectStringPartsFromComps");
 
+    private static bool Inspectable(Building b) =>
+        b.Spawned && !b.Position.Fogged(b.Map) && (b.AllComps.Count > 0 || b.GetType() != typeof(Building));
+
+    private static string ReadFullInspect(Building b)
+    {
+        string main = b.GetInspectString() ?? "";
+        string low = b.GetInspectStringLowPriority() ?? "";
+        string combined = string.IsNullOrWhiteSpace(low) ? main
+            : string.IsNullOrWhiteSpace(main) ? low
+            : main.TrimEnd() + "\n" + low;
+        return Short(combined.Trim(), 3000);
+    }
+
     private static bool Extension(ThingComp comp)
     {
         var type = comp.GetType();
@@ -41,8 +54,9 @@ internal static class ComponentBridge
         return extension;
     }
 
-    private static bool Mirror(Building b) => ReplicaClientManager.ShouldIsolatePureCoopReplica &&
-        b.Spawned && ReplicaClientManager.CurrentReplica(b.Map);
+    private static bool Mirror(Building b) =>
+        b.Spawned && ReplicaClientManager.CurrentReplica(b.Map) &&
+        (ReplicaClientManager.ShouldIsolatePureCoopReplica || UI.CoopAccess.IsManagingColony(ReplicaClientManager.ActiveSettlementKey));
 
     private static bool Supported(Building b) => b is not Building_Turret && b.Faction == Faction.OfPlayer &&
         b.AllComps.Any(c => c != null && Extension(c));
@@ -136,11 +150,19 @@ internal static class ComponentBridge
             (RemoteCommandKind.QueryComponents or RemoteCommandKind.EditComponent)) return Fail("建筑操作无效。");
         int id = cmd.ClickedThingIds[0];
         var b = map.listerBuildings.allBuildingsColonist.FirstOrDefault(x => x.thingIDNumber == id);
-        if (b == null || !b.Spawned || b.Map != map || b.def.defName != cmd.DefName ||
-            b.Faction != Faction.OfPlayer || b.Position.Fogged(map)) return Fail("建筑已不存在或不属于你的殖民地。");
+        if (b == null && cmd.Kind == RemoteCommandKind.QueryComponents)
+            b = map.listerBuildings.allBuildingsNonColonist.FirstOrDefault(x => x.thingIDNumber == id);
+        if (b == null || !b.Spawned || b.Map != map || b.def.defName != cmd.DefName || b.Position.Fogged(map) ||
+            (cmd.Kind == RemoteCommandKind.EditComponent && b.Faction != Faction.OfPlayer))
+            return Fail("建筑已不存在或不属于你的殖民地。");
         if (cmd.Kind == RemoteCommandKind.EditComponent)
         {
-            if (ComponentSliders.Handles(cmd.Label))
+            if (cmd.Label == ReplicaDoor.Command)
+            {
+                if (b is not Building_Door door || !ReplicaDoor.SetOnHost(door, cmd.BoolFlag))
+                    return Fail("这扇门当前无法更改保持敞开设置。");
+            }
+            else if (ComponentSliders.Handles(cmd.Label))
             {
                 string? reason = ComponentSliders.Execute(b, cmd);
                 if (reason != null) return Fail(reason);
@@ -162,11 +184,15 @@ internal static class ComponentBridge
             }
             ReplicaHostSampler.RequestPanelRefresh(map);
         }
-        if (Supported(b) && b.Spawned && b.Map == map)
+        if (b.Spawned && b.Map == map)
         {
-            try { reply.ComponentText = Short(Inspect.Invoke(b, null) as string, 3000); }
-            catch (Exception ex) { Log.WarningOnce($"[RimSphere] {b.def.defName} 状态读取失败：{ex.GetBaseException().Message}", 509573); }
-            reply.Gizmos = Read(b).Select(x => x.State).ToList();
+            if (Inspectable(b))
+            {
+                try { reply.ComponentText = ReadFullInspect(b); }
+                catch (Exception ex) { Log.WarningOnce($"[RimSphere] {b.def.defName} 状态读取失败：{ex.GetBaseException().Message}", 509573); }
+            }
+            if (Supported(b))
+                reply.Gizmos = Read(b).Select(x => x.State).ToList();
         }
         reply.Success = true;
         return reply;
@@ -230,7 +256,7 @@ internal static class ComponentBridge
             if (selectedOffset >= selected.Count) selectedOffset = 0;
             var obj = selected[selectedOffset++];
             if (obj is not Building b || !Mirror(b) || b.Map != Find.CurrentMap ||
-                !ReplicaClientManager.TryGetRemoteId(b, out int id) || !Supported(b)) continue;
+                !ReplicaClientManager.TryGetRemoteId(b, out int id) || !Inspectable(b)) continue;
             if (Views.TryGetValue(b, out var view) && now < view.Next) continue;
             Submit(b, id, null, false, 0);
             if (++sent >= 2) break;
@@ -250,9 +276,9 @@ internal static class ComponentBridge
         {
             // Base-game sliders share this request path but use their own
             // inspection text. Only substitute a queried component report.
-            view.Text = Supported(b) ? Short(reply.ComponentText, 3000) : null;
-            view.Buttons = reply.Gizmos.Where(g => g.GizmoKey.StartsWith("toggle:", StringComparison.Ordinal) &&
-                g.TargetMode == GizmoTargetMode.Toggle).Take(24).ToList();
+            view.Text = Inspectable(b) && reply.ComponentText != null ? Short(reply.ComponentText, 3000) : null;
+            view.Buttons = Supported(b) ? reply.Gizmos.Where(g => g.GizmoKey.StartsWith("toggle:", StringComparison.Ordinal) &&
+                g.TargetMode == GizmoTargetMode.Toggle).Take(24).ToList() : [];
         }
         else
         {
@@ -274,14 +300,14 @@ internal static class ComponentBridge
         selectedOffset = 0;
     }
 
-    [HarmonyPatch(typeof(ThingWithComps), "InspectStringPartsFromComps")]
-    private static class InspectPatch
+    [HarmonyPatch(typeof(InspectPaneFiller), nameof(InspectPaneFiller.DrawInspectStringFor))]
+    private static class InspectBuildingPatch
     {
-        public static bool Prefix(ThingWithComps __instance, ref string __result)
+        public static bool Prefix(ISelectable __0, Rect __1)
         {
-            if (__instance is not Building b || !Mirror(b) || !Views.TryGetValue(b, out var view) ||
-                view.Text == null) return true;
-            __result = view.Text;
+            if (__0 is not Building b || !Mirror(b) || b.Map != Find.CurrentMap || b.Position.Fogged(b.Map) ||
+                !Views.TryGetValue(b, out var view) || view.Text == null) return true;
+            InspectPaneFiller.DrawInspectString(view.Text, __1);
             return false;
         }
     }

@@ -66,6 +66,29 @@ public static class ReplicaSnapshotPolicy
         return hash;
     }
 
+    public static ulong ComputePawnSignature(ReplicaPawnDetails row)
+    {
+        ulong hash = ComputeHealthSignature(row.Downed, row.Care, row.Conditions);
+        foreach (var item in row.Held)
+        {
+            HashInt(ref hash, item.Id);
+            HashByte(ref hash, (byte)item.Slot);
+            HashString(ref hash, item.DefName);
+            HashString(ref hash, item.Stuff);
+            HashInt(ref hash, item.Count);
+            HashInt(ref hash, item.HitPoints);
+            HashByte(ref hash, item.Quality);
+            HashByte(ref hash, item.Locked ? (byte)1 : (byte)0);
+        }
+        foreach (var h in row.Conditions)
+        {
+            HashInt(ref hash, BitConverter.SingleToInt32Bits(h.TendQuality));
+            HashInt(ref hash, (int)MathF.Round(h.Severity * 1000f));
+        }
+        foreach (byte b in row.Profile) HashByte(ref hash, b);
+        return hash;
+    }
+
     private static void HashByte(ref ulong hash, byte b)
     {
         hash ^= b;

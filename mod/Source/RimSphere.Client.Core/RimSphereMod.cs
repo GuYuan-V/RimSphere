@@ -166,7 +166,7 @@ public sealed class RimSphereMod : Mod
         LongEventHandler.ExecuteWhenFinished(Client.Compat.ModContentIndex.Begin);
         LongEventHandler.ExecuteWhenFinished(() => Settings.SyncSteamDefaults(writeIfChanged: true));
         AppDomain.CurrentDomain.ProcessExit += (_, _) => RimSphereRuntime.StopLocalDedicatedServer();
-        RimSphereLog.Info("CLIENT", $"星环共境 v0.1.0 loaded (RimWorld {VersionControl.CurrentVersionStringWithRev}, Protocol v{RimSphere.Protocol.ProtocolConstants.ProtocolVersion})");
+        RimSphereLog.Info("CLIENT", $"星环共境 v0.1.3 loaded (RimWorld {VersionControl.CurrentVersionStringWithRev}, Protocol v{RimSphere.Protocol.ProtocolConstants.ProtocolVersion})");
     }
 
     private static void DiscoverExternalCompatModules()
@@ -251,7 +251,7 @@ public sealed class RimSphereMod : Mod
         }
         Settings.LastServerAddress = list.TextEntryLabeled("RimSphere_ServerAddress".Translate() + " ", Settings.LastServerAddress);
         list.GapLine();
-        list.CheckboxLabeled(en ? "Reconnect when loading a save" : "读档时自动重连上次服务器", ref Settings.AutoReconnectOnLoad);
+        list.CheckboxLabeled(en ? "Reconnect on load or network interruption" : "读档或网络中断时自动重连（共管保留画面 30 秒）", ref Settings.AutoReconnectOnLoad);
         list.CheckboxLabeled(en ? "Open new colonies for co-op by default" : "新殖民地默认开放共管", ref Settings.AllowCoopJoinDefault);
         list.CheckboxLabeled(en ? "Search public Steam rooms when refreshing" : "刷新服务器列表时也搜索 Steam 公开房间", ref Settings.SearchSteamRooms);
         list.CheckboxLabeled(en ? "Fetch public directory server list when refreshing" : "刷新列表时拉取公网目录服务器", ref Settings.SearchPublicDirectory);

@@ -149,7 +149,7 @@ public static class SharedWorldSync
 
         var activeKeys = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
 
-        foreach (var dto in settlements)
+        foreach (var dto in LandClient.WithAdditionalMarkers(settlements))
         {
             if (string.Equals(dto.OwnerPlayerId, localPlayerId, StringComparison.OrdinalIgnoreCase))
                 continue;

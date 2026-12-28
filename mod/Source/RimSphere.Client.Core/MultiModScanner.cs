@@ -16,16 +16,18 @@ public static class MultiModScanner
         var list = new List<ModDescriptor>();
         int idx = 0;
 
-        foreach (ModMetaData mod in ModsConfig.ActiveModsInLoadOrder)
+        // ModsConfig may already describe a pending restart or a removed workshop
+        // item. Compare the same packs that provided the live Defs and hashes.
+        foreach (var pack in LoadedModManager.RunningModsListForReading)
         {
-            if (mod == null) continue;
-            string? contentId = mod.Official ? null : Compat.ModContentIndex.Get(mod.PackageId ?? "");
-            ModCategory category = ClassifyMod(mod, policy, contentId);
+            if (string.IsNullOrWhiteSpace(pack?.PackageId)) continue;
+            var mod = pack.ModMetaData;
+            string? contentId = mod?.Official == true ? null : Compat.ModContentIndex.Get(pack.PackageId);
+            ModCategory category = mod == null ? ModCategory.CoreContent : ClassifyMod(mod, policy, contentId);
             ulong workshopId = 0;
             try
             {
-                var pfid = mod.GetPublishedFileId();
-                workshopId = pfid.m_PublishedFileId;
+                if (mod != null) workshopId = mod.GetPublishedFileId().m_PublishedFileId;
             }
             catch
             {
@@ -33,9 +35,9 @@ public static class MultiModScanner
 
             list.Add(new ModDescriptor
             {
-                PackageId = mod.PackageId ?? string.Empty,
-                Name = mod.Name ?? mod.PackageId ?? "Unknown",
-                Version = mod.ModVersion ?? string.Empty,
+                PackageId = pack.PackageId,
+                Name = pack.Name ?? pack.PackageId,
+                Version = mod?.ModVersion ?? string.Empty,
                 ContentId = category == ModCategory.CoreContent ? contentId ?? "" : "",
                 WorkshopId = workshopId,
                 Category = category,
@@ -63,7 +65,7 @@ public static class MultiModScanner
         if (mod.Official || pkgId.StartsWith("ludeon.rimworld", StringComparison.OrdinalIgnoreCase))
             return ModCategory.OfficialDlc;
 
-        if (pkgId == "ceteam.combatextended") return ModCategory.CoreContent;
+        if (ModPolicyEvaluator.RequiresSharedGameplay(pkgId)) return ModCategory.CoreContent;
         if (policy.ClientOptionalAllowlist.Contains(pkgId))
             return ModCategory.ClientOptional;
         if (contentId != null)
@@ -144,12 +146,21 @@ public static class MultiModScanner
                     if (!string.IsNullOrWhiteSpace(id)) policy.BlockedModIds.Add(id.Trim().ToLowerInvariant());
             }
             var installedById = ModLister.AllInstalledMods
+                .Where(m => !string.IsNullOrWhiteSpace(m?.PackageId))
                 .GroupBy(m => m.PackageId.ToLowerInvariant())
                 .ToDictionary(g => g.Key, g => g.First(), StringComparer.OrdinalIgnoreCase);
+            var installedByNonUnique = ModLister.AllInstalledMods
+                .Where(m => !string.IsNullOrWhiteSpace(m?.PackageIdNonUnique))
+                .GroupBy(m => m.PackageIdNonUnique.ToLowerInvariant())
+                .ToDictionary(g => g.Key, g => g.First(), StringComparer.OrdinalIgnoreCase);
+
+            ModMetaData? FindInstalled(string normalizedId) =>
+                installedById.TryGetValue(normalizedId, out var exact) ? exact :
+                installedByNonUnique.TryGetValue(normalizedId, out var fallback) ? fallback : null;
 
             foreach (var req in serverRequiredMods.Where(m => !ModPolicyEvaluator.IsClientOptional(m, policy) && !policy.IsBlocked(m.PackageId)))
             {
-                if (!installedById.ContainsKey(req.NormalizedId))
+                if (FindInstalled(req.NormalizedId) == null)
                     missingNotInstalled.Add(req);
             }
 
@@ -171,7 +182,10 @@ public static class MultiModScanner
 
             // 2. Build aligned list preserving player's ClientOptional UI/localization mods while stripping blocked mods.
             var currentActive = CaptureActiveMods(policy);
-            List<string> targetIds = ModPolicyEvaluator.BuildAlignedModList(serverRequiredMods, currentActive, policy);
+            List<string> targetIds = ModPolicyEvaluator.BuildAlignedModList(serverRequiredMods, currentActive, policy)
+                .Select(id => FindInstalled(id)?.PackageId.ToLowerInvariant() ?? id)
+                .Distinct(StringComparer.OrdinalIgnoreCase)
+                .ToList();
 
             // Reset would automatically activate installed DLC ahead of Harmony.
             ModsConfig.SaveFromList(targetIds);

@@ -370,7 +370,8 @@ internal static partial class Trial
 
                 OpsSend(new RemoteCommandPacket { Kind = RemoteCommandKind.DraftToggle, PawnIds = [opsColonistId], BoolFlag = true });
                 OpsSend(new RemoteCommandPacket { Kind = RemoteCommandKind.FireAtWillToggle, PawnIds = [opsColonistId], BoolFlag = false });
-                OpsSend(new RemoteCommandPacket { Kind = RemoteCommandKind.GotoCell, PawnIds = [opsColonistId], PackedCells = [opsGotoCellPacked] });
+                RemoteCommandPacket.UnpackCell(opsGotoCellPacked, out int gx, out int gz);
+                OpsSend(new RemoteCommandPacket { Kind = RemoteCommandKind.GotoCell, PawnIds = [opsColonistId], ClickX = gx + 0.5f, ClickZ = gz + 0.5f, PackedCells = [opsGotoCellPacked] });
                 opsStage = 1;
                 break;
 

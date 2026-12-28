@@ -266,15 +266,20 @@ public sealed class ModCompatibilityReport
     public List<ModDescriptor> BlockedMods { get; set; } = new();
     public List<(ModDescriptor Host, ModDescriptor Local)> DifferentMods { get; } = new();
     public bool CoreOrderMismatch { get; set; }
+    public List<(ModDescriptor Mod, int ExpectedPosition, int LocalPosition)> OrderDiffs { get; } = new();
+    public List<string> DuplicateModIds { get; } = new();
     public List<ModDescriptor> AllowedClientOnlyMods { get; set; } = new();
     public string Summary { get; set; } = string.Empty;
 }
 
 public static class ModPolicyEvaluator
 {
+    public static bool RequiresSharedGameplay(string normalizedId) =>
+        normalizedId is "ceteam.combatextended" or "ferny.progressionammunition";
+
     public static bool IsClientOptional(ModDescriptor mod, ModPolicyConfig policy)
     {
-        if (mod.Category == ModCategory.OfficialDlc || mod.NormalizedId == "ceteam.combatextended") return false;
+        if (mod.Category == ModCategory.OfficialDlc || RequiresSharedGameplay(mod.NormalizedId)) return false;
         if (mod.Category == ModCategory.CoreContent && !string.IsNullOrEmpty(mod.ContentId) &&
             !policy.ClientOptionalAllowlist.Contains(mod.NormalizedId)) return false;
         if (policy.IsAllowlisted(mod.PackageId)) return true;
@@ -348,6 +353,10 @@ public static class ModPolicyEvaluator
 
         var serverSet = requiredServerCore.DistinctBy(m => m.NormalizedId).ToDictionary(m => m.NormalizedId);
         var clientSet = clientCore.DistinctBy(m => m.NormalizedId).ToDictionary(m => m.NormalizedId);
+        report.DuplicateModIds.AddRange(clientCore
+            .GroupBy(m => m.NormalizedId, StringComparer.OrdinalIgnoreCase)
+            .Where(g => g.Count() > 1)
+            .Select(g => g.Key));
         report.CoreOrderMismatch = serverSet.Count != requiredServerCore.Count || clientSet.Count != clientCore.Count;
 
         foreach (var req in requiredServerCore)
@@ -367,14 +376,23 @@ public static class ModPolicyEvaluator
                 report.ExtraCoreMods.Add(cli);
         }
 
-        if (!report.CoreOrderMismatch && policy.RequireCoreLoadOrderMatch && report.MissingCoreMods.Count == 0 && report.ExtraCoreMods.Count == 0)
+        if (!report.CoreOrderMismatch && policy.RequireCoreLoadOrderMatch &&
+            report.MissingCoreMods.Count == 0 && report.ExtraCoreMods.Count == 0 &&
+            clientCore.Count == requiredServerCore.Count)
         {
+            var localPositions = new Dictionary<string, int>(StringComparer.OrdinalIgnoreCase);
+            for (int j = 0; j < clientCore.Count; j++)
+                localPositions.TryAdd(clientCore[j].NormalizedId, j + 1);
+
             for (int i = 0; i < requiredServerCore.Count; i++)
             {
                 if (!string.Equals(requiredServerCore[i].NormalizedId, clientCore[i].NormalizedId, StringComparison.OrdinalIgnoreCase))
                 {
                     report.CoreOrderMismatch = true;
-                    break;
+                    report.OrderDiffs.Add((
+                        requiredServerCore[i],
+                        i + 1,
+                        localPositions.GetValueOrDefault(requiredServerCore[i].NormalizedId, -1)));
                 }
             }
         }

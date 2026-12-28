@@ -19,7 +19,8 @@ internal static partial class Trial
         SingleStep("ALLOWED_AREA", () => SingleAllowed(map, p));
         SingleStep("SHELVES", () => SingleShelves(map));
         SingleStep("BED", () => SingleBed(map, p));
-        SingleStep("HEATER", () => SingleHeater(map));
+        SingleStep("HEATER", () => SingleClimate(map, "Heater", 3000));
+        SingleStep("COOLER", () => SingleClimate(map, "Cooler", -10000));
         SingleStep("GROWTH", () => SingleGrowth(map, p));
         SingleStep("INVENTORY", () => SingleInventory(map, p));
         SingleStep("MULTIPAGE", () => SingleItemPages(map, p));
@@ -238,9 +239,10 @@ internal static partial class Trial
         }
     }
 
-    private static void SingleHeater(Map map)
+    private static void SingleClimate(Map map, string def, int delta)
     {
-        var heater = SingleBuilding<Building>(map, "Heater");
+        var heater = SingleBuilding<Building>(map, def);
+        string prefix = def == "Heater" ? "" : "COOLER_";
         var temp = heater.GetComp<CompTempControl>();
         var flick = heater.GetComp<CompFlickable>();
         bool Request(string action, int value) => ManagementOrder(map, new()
@@ -252,18 +254,22 @@ internal static partial class Trial
         try
         {
             float before = temp.TargetTemperature;
-            SingleAssert("HEATER_TARGET", Request("Temperature", 3000) && temp.TargetTemperature == before + 3 &&
-                Copy() is var state && (state.State & 16) != 0 && state.Target == before + 3);
-            SingleAssert("HEATER_RESET", Request("Temperature", 0) && temp.TargetTemperature == 21 && Copy().Target == 21);
+            SingleAssert(def.ToUpperInvariant() + "_TARGET", Request("Temperature", delta) && temp.TargetTemperature == before + delta / 1000f &&
+                Copy() is var state && (state.State & 16) != 0 && state.Target == before + delta / 1000f);
+            SingleAssert(def.ToUpperInvariant() + "_RESET", Request("Temperature", 0) && temp.TargetTemperature == 21 && Copy().Target == 21);
             bool on = flick.SwitchIsOn;
-            SingleAssert("FLICK_PENDING", Request("Flick", on ? 0 : 1) && flick.WantsFlick() && flick.SwitchIsOn == on &&
+            SingleAssert(prefix + "FLICK_PENDING", Request("Flick", on ? 0 : 1) && flick.WantsFlick() && flick.SwitchIsOn == on &&
                 (Copy().State & (4 | 8 | 64)) == (on ? 4 | 8 : 4 | 64));
+            SingleAssert(prefix + "FLICK_CANCEL", Request("Flick", on ? 1 : 0) && !flick.WantsFlick() &&
+                map.designationManager.DesignationOn(heater, DesignationDefOf.Flick) == null);
+            SingleAssert(prefix + "FLICK_RETRY", Request("Flick", on ? 0 : 1) && Request("Flick", on ? 0 : 1) &&
+                flick.WantsFlick() && map.designationManager.DesignationOn(heater, DesignationDefOf.Flick) != null);
             if (flick.WantsFlick()) flick.DoFlick();
             FlickUtility.UpdateFlickDesignation(heater);
-            SingleAssert("FLICK_APPLIED", flick.SwitchIsOn != on && !flick.WantsFlick() &&
+            SingleAssert(prefix + "FLICK_APPLIED", flick.SwitchIsOn != on && !flick.WantsFlick() &&
                 (Copy().State & (4 | 8 | 64)) == (on ? 4 : 4 | 8 | 64));
             heater.HitPoints -= 5;
-            SingleAssert("BUILDING_HP", Copy().Health == heater.HitPoints && heater.HitPoints < heater.MaxHitPoints);
+            SingleAssert(prefix + "BUILDING_HP", Copy().Health == heater.HitPoints && heater.HitPoints < heater.MaxHitPoints);
         }
         finally { heater.DeSpawn(); }
     }

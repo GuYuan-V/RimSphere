@@ -22,9 +22,20 @@ public static class Patch_ReplicaHudBanner
     public static void Postfix()
     {
         if (Find.ScreenshotModeHandler?.FiltersCurrentEvent == true) return;
+        if (CoopRecovery.Waiting)
+        {
+            var box = new Rect((Verse.UI.screenWidth - 448f) / 2f, 92f, 448f, 48f);
+            Widgets.DrawWindowBackground(box);
+            Widgets.Label(new Rect(box.x + 12f, box.y + 12f, 346f, 28f),
+                $"{CoopRecovery.Status} · 只读 {CoopRecovery.Seconds} 秒");
+            if (Widgets.ButtonText(new Rect(box.xMax - 86f, box.y + 8f, 76f, 32f), "退出"))
+                CoopRecovery.Cancel("已退出共管。");
+            return;
+        }
         if (ReplicaClientManager.IsReplicaMap(Find.CurrentMap))
         {
             DrawReplicaBanner();
+            ReplicaTradeClient.DrawReopen();
             ReplicaDamageNumbers.Draw();
         }
 

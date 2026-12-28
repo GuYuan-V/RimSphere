@@ -38,7 +38,8 @@ public sealed class SessionColonyListTests
 
     private static SettlementRegisterPacket Register(string key) => new()
     {
-        SettlementKey = key, SettlementName = key, TileId = 17, CoopOpen = true
+        // This test switches between two distinct colonies, not two claims to a single tile.
+        SettlementKey = key, SettlementName = key, TileId = key == "old" ? 17 : 18, CoopOpen = true
     };
 
     [Theory]

@@ -79,6 +79,12 @@ public static partial class RemoteControlHost
                     SendReply(cmd, rejection == null, rejection ?? string.Empty);
                     break;
                 case RemoteCommandKind.RefreshColonyPanels:
+                    if (TradePanel.IsRequest(cmd))
+                    {
+                        var tradeError = ReplicaTradeHost.Handle(map, cmd);
+                        SendReply(cmd, tradeError == null, tradeError ?? "");
+                        return;
+                    }
                     ReplicaQuestSync.ForceNextCapture(map);
                     ReplicaModStateSync.ForceNextCapture(map);
                     ReplicaHostSampler.RequestPanelRefresh(map);
@@ -488,6 +494,13 @@ public static partial class RemoteControlHost
     private static void ExecuteDesignateOrder(Map map, RemoteCommandPacket cmd)
     {
         string order = cmd.DefName;
+        if (order == DesignationDefOf.Hunt.defName || order == DesignationDefOf.Tame.defName)
+        {
+            int count = WildlifeOrders.Execute(map, cmd);
+            SendReply(cmd, count > 0, count == 0 ? "动物已离开或不符合指定条件。" :
+                count < cmd.ClickedThingIds.Count ? $"已处理 {count}/{cmd.ClickedThingIds.Count} 只动物，其余目标不可用。" : "");
+            return;
+        }
         if (order is "PlanAdd" or "PlanRemove" or "PlanDelete" or "PlanColor" or "PlanHidden" or "PlanName")
         {
             bool ok = ReplicaPlanSync.Execute(map, cmd);
@@ -561,7 +574,7 @@ public static partial class RemoteControlHost
                     {
                         foreach (Thing t in cell.GetThingList(map))
                         {
-                            if (t is Pawn && desDef != DesignationDefOf.Hunt && desDef != DesignationDefOf.Tame) continue;
+                            if (t is Pawn) continue;
                             if (map.designationManager.DesignationOn(t, desDef) == null)
                             {
                                 map.designationManager.AddDesignation(new Designation(t, desDef));

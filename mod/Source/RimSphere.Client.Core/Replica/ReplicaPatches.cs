@@ -561,3 +561,24 @@ public static class Patch_ReplicaBlockScenarioPostMapGenerate
     [HarmonyPriority(Priority.First)]
     public static bool Prefix(Map map) => map?.Parent is not LiveReplicaMapParent;
 }
+
+[HarmonyPatch(typeof(Pawn), nameof(Pawn.SetFaction))]
+public static class Patch_HostPawnFactionChanged
+{
+    public static void Postfix(Pawn __instance)
+    {
+        if (ReplicaHostSampler.IsSamplingAny && __instance.Spawned && __instance.Map != null)
+            ReplicaHostSampler.RequestPanelRefresh(__instance.Map);
+    }
+}
+
+[HarmonyPatch(typeof(Pawn), nameof(Pawn.Name), MethodType.Setter)]
+public static class Patch_HostPawnNameChanged
+{
+    public static void Postfix(Pawn __instance)
+    {
+        if (ReplicaHostSampler.IsSamplingAny && __instance.Spawned && __instance.Map != null &&
+            !ReplicaClientManager.IsReplicaMap(__instance.Map))
+            ReplicaHostSampler.RequestPanelRefresh(__instance.Map);
+    }
+}

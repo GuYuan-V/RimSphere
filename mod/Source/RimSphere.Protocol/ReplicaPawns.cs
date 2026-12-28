@@ -2,7 +2,7 @@ namespace RimSphere.Protocol;
 
 public enum ReplicaPawnAction : byte
 {
-    Drop = 1, Consume, SetCare, SetSelfTend, AddOperation, CancelOperation, SuspendOperation, MoveOperation
+    Drop = 1, Consume, SetCare, SetSelfTend, AddOperation, CancelOperation, SuspendOperation, MoveOperation, Rename
 }
 
 // The containing RemoteCommandPacket names exactly one controlled pawn.
@@ -76,12 +76,52 @@ public sealed class ReplicaPawnDetails
     public List<ReplicaCondition> Conditions { get; } = new();
     public List<ReplicaOperation> Operations { get; } = new();
     public ReplicaCombatWeapon? CombatWeapon { get; set; }
+    // Carried outside the fixed v6 row, only on the friendly stream.
+    public byte[] Profile { get; set; } = [];
 }
 
 public sealed class ReplicaPawns
 {
+    public const int MaxProfileBytes = 12000;
     public List<ReplicaPawnDetails> Rows { get; } = new();
     public ReplicaSuppression? Suppression { get; set; }
+
+    public void AddProfileEvents(List<MapDeltaEvent> events)
+    {
+        int left = 96 * 1024;
+        foreach (var row in Rows)
+        {
+            if (row.Profile.Length is 0 or > MaxProfileBytes || row.Profile.Length > left) continue;
+            left -= row.Profile.Length;
+            events.Add(new MapDeltaEvent { Kind = MapDeltaEventKind.PawnProfile, ThingId = row.PawnId,
+                Label = Convert.ToBase64String(row.Profile) });
+        }
+    }
+
+    public void AttachProfile(MapDeltaEvent ev)
+    {
+        if (ev.Kind != MapDeltaEventKind.PawnProfile || ev.Label.Length > MaxProfileBytes * 4 / 3) return;
+        var row = Rows.Find(p => p.PawnId == ev.ThingId);
+        if (row == null) return;
+        try { row.Profile = Convert.FromBase64String(ev.Label); }
+        catch (FormatException) { }
+    }
+
+    // Rows for unchanged visitors are deliberately omitted. Keep their last
+    // changed gear and health if several updates are compacted while loading.
+    internal static ReplicaPawns? Merge(ReplicaPawns? old, ReplicaPawns? current)
+    {
+        if (old == null || current == null) return current ?? old;
+        var merged = new ReplicaPawns { Suppression = current.Suppression };
+        merged.Rows.AddRange(current.Rows);
+        var seen = current.Rows.Select(p => p.PawnId).ToHashSet();
+        foreach (var row in old.Rows)
+        {
+            if (merged.Rows.Count >= 512) break;
+            if (seen.Add(row.PawnId)) merged.Rows.Add(row);
+        }
+        return merged;
+    }
 
     public static void Write(BinaryPackWriter w, ReplicaPawns? value)
     {

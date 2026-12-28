@@ -260,6 +260,7 @@ public static partial class RemoteControlClient
     {
         if (!RimSphereRuntime.IsConnected || !ReplicaClientManager.HasActiveReplica) return false;
         if (!ReplicaClientManager.CurrentReplica(Find.CurrentMap)) return ReplicaClientManager.IsReplicaMap(Find.CurrentMap);
+        if (WildlifeOrders.Forward(designator, cells)) return true;
         if (ReplicaItemSync.TryForwardDesignator(designator, cells)) return true;
         if (ReplicaZoneSync.TryForwardDesignator(designator, cells)) return true;
 

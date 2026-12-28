@@ -395,6 +395,7 @@ public sealed class CoopJoinRequestPacket : IPacket
     // v6.3 requires an exact one-byte Hello extension. Negotiate the optional
     // mixed layout here, where earlier servers ignore trailing fields.
     public bool SupportsCompactRoutes { get; set; }
+    public bool SupportsModAlignList { get; set; }
 
     public void Write(BinaryPackWriter w)
     {
@@ -402,17 +403,27 @@ public sealed class CoopJoinRequestPacket : IPacket
         w.WriteString(RequesterPlayerId);
         w.WriteString(RequesterName);
         w.WriteString(Message);
-        if (SupportsCompactRoutes) w.WriteByte(1);
+        byte flags = (byte)((SupportsCompactRoutes ? 1 : 0) | (SupportsModAlignList ? 2 : 0));
+        if (flags != 0) w.WriteByte(flags);
     }
 
-    public static CoopJoinRequestPacket Read(ref BinaryPackReader r) => new()
+    public static CoopJoinRequestPacket Read(ref BinaryPackReader r)
     {
-        TargetSettlementKey = r.ReadString(),
-        RequesterPlayerId = r.ReadString(),
-        RequesterName = r.ReadString(),
-        Message = r.ReadString(),
-        SupportsCompactRoutes = r.Remaining == 1 && r.ReadByte() == 1
-    };
+        var pkt = new CoopJoinRequestPacket
+        {
+            TargetSettlementKey = r.ReadString(),
+            RequesterPlayerId = r.ReadString(),
+            RequesterName = r.ReadString(),
+            Message = r.ReadString()
+        };
+        if (r.Remaining == 1)
+        {
+            byte flags = r.ReadByte();
+            pkt.SupportsCompactRoutes = (flags & 1) != 0;
+            pkt.SupportsModAlignList = (flags & 2) != 0;
+        }
+        return pkt;
+    }
 }
 
 public sealed class CoopJoinDecisionPacket : IPacket
@@ -427,9 +438,14 @@ public sealed class CoopJoinDecisionPacket : IPacket
     public string Reason { get; set; } = string.Empty;
     // A dedicated server's defaults can differ from the save the owner actually loaded.
     public WorldParamsDto? HostWorld { get; set; }
+    // Sent on mod-mismatch rejection when the requester opted in via SupportsModAlignList.
+    public List<ModDescriptor> HostRequiredMods { get; set; } = new();
+    public List<string> BlockedModIds { get; set; } = new();
 
     private const byte JoinExtMagic0 = 0x7D;
     private const byte JoinExtMagic1 = 0xE7;
+    private const byte JoinModMismatchMagic0 = 0x7D;
+    private const byte JoinModMismatchMagic1 = 0xE8;
     private const byte JoinNoWorldSentinel = 0xFF;
 
     public void Write(BinaryPackWriter w)
@@ -439,7 +455,17 @@ public sealed class CoopJoinDecisionPacket : IPacket
         w.WriteBool(Approved);
         w.WriteByte((byte)((uint)GrantedPermissions & 0xFFu));
         w.WriteString(Reason);
-        if (!Approved) return;
+        if (!Approved)
+        {
+            if (HostRequiredMods.Count > 0 || BlockedModIds.Count > 0)
+            {
+                w.WriteByte(JoinModMismatchMagic0);
+                w.WriteByte(JoinModMismatchMagic1);
+                w.WriteList(HostRequiredMods, static (bw, m) => m.Write(bw, includeContent: true));
+                w.WriteList(BlockedModIds, static (bw, id) => bw.WriteString(id));
+            }
+            return;
+        }
         uint ext = (uint)GrantedPermissions >> 8;
         if (HostWorld != null)
         {
@@ -470,6 +496,24 @@ public sealed class CoopJoinDecisionPacket : IPacket
             GrantedPermissions = (ColonyPermissionFlags)r.ReadByte(),
             Reason = r.ReadString()
         };
+        if (!pkt.Approved)
+        {
+            if (r.Remaining >= 2)
+            {
+                var peek = r;
+                if (peek.ReadByte() == JoinModMismatchMagic0 && peek.ReadByte() == JoinModMismatchMagic1)
+                {
+                    r = peek;
+                    int modCount = r.ReadListCount();
+                    pkt.HostRequiredMods = new List<ModDescriptor>(modCount);
+                    for (int i = 0; i < modCount; i++) pkt.HostRequiredMods.Add(ModDescriptor.Read(ref r, includeContent: true));
+                    int blockedCount = r.ReadListCount();
+                    pkt.BlockedModIds = new List<string>(blockedCount);
+                    for (int i = 0; i < blockedCount; i++) pkt.BlockedModIds.Add(r.ReadString());
+                }
+            }
+            return pkt;
+        }
         if (r.Remaining > 0)
         {
             bool noWorldExt = false;

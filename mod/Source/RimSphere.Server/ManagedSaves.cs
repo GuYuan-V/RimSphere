@@ -1,3 +1,4 @@
+using System.Security.Cryptography;
 using RimSphere.Protocol;
 using RimSphere.Transport;
 using static RimSphere.Protocol.ManagedSavePacket;
@@ -10,6 +11,9 @@ internal sealed class SaveSession
     internal bool DeferDeliveries;
     internal volatile bool Ready;
     internal long Version, LastTick, UploadFloor;
+    internal long ChallengeVersion;
+    internal string ChallengeDigest = "";
+    internal byte[]? ChallengeNonce;
     internal int Position;
     internal string Digest = "";
     internal byte[]? Download;
@@ -24,6 +28,12 @@ internal sealed class SaveSession
         Upload = null;
         Expected = Position = 0;
         Digest = "";
+    }
+    internal void ClearChallenge()
+    {
+        ChallengeVersion = 0;
+        ChallengeDigest = "";
+        ChallengeNonce = null;
     }
 }
 
@@ -48,10 +58,29 @@ public sealed partial class RimSphereServerHost
 
     private void SendSaveStatus(ClientSession session)
     {
-        var head = Database.SaveVersions(session.PlayerId).FirstOrDefault();
-        if (head == null) SaveReply(session, SaveOp.Empty);
-        else SaveReply(session, head.Held ? SaveOp.Review : head.Approved ? SaveOp.Available : SaveOp.Pending,
-            version: head.Version, total: head.Bytes, digest: head.Digest);
+        lock (_streamChanges)
+        {
+            var head = Database.SaveVersions(session.PlayerId).FirstOrDefault();
+            if (head == null)
+            {
+                session.Saves.ClearChallenge();
+                SaveReply(session, SaveOp.Empty);
+            }
+            else if (head is { Approved: true, Held: false })
+            {
+                byte[] nonce = RandomNumberGenerator.GetBytes(ChallengeLength);
+                session.Saves.ChallengeVersion = head.Version;
+                session.Saves.ChallengeDigest = head.Digest;
+                session.Saves.ChallengeNonce = nonce;
+                SaveReply(session, SaveOp.Available, version: head.Version, total: head.Bytes, digest: head.Digest, data: nonce);
+            }
+            else
+            {
+                session.Saves.ClearChallenge();
+                SaveReply(session, head.Held ? SaveOp.Review : SaveOp.Pending,
+                    version: head.Version, total: head.Bytes, digest: head.Digest);
+            }
+        }
     }
 
     internal (int Active, int Waiting) SaveCounts => _saveQueue.Counts;
@@ -140,6 +169,7 @@ public sealed partial class RimSphereServerHost
             if (s.Ready) Database.ReviewSave(session.PlayerId, s.Version, "hold", 0, "SERVER");
             s.Ready = false;
             s.Reset();
+            s.ClearChallenge();
             RetireColony(session);
             SaveReply(session, SaveOp.Review, reason);
             session.Connection.CloseAfterFlush();
@@ -253,14 +283,46 @@ public sealed partial class RimSphereServerHost
             }
             if (p.Op == SaveOp.Loaded && !s.Ready)
             {
+                bool cacheHit = false;
+                if (p.Data.Length == ProofLength && s.Upload == null && s.Position == 0)
+                {
+                    if (!s.Starts.TryConsume()) { Deny("操作频繁，请稍后再试。"); return; }
+                    byte[]? nonce;
+                    long challengeVersion;
+                    string challengeDigest;
+                    lock (_streamChanges)
+                    {
+                        nonce = s.ChallengeNonce;
+                        challengeVersion = s.ChallengeVersion;
+                        challengeDigest = s.ChallengeDigest;
+                    }
+                    if (nonce is { Length: ChallengeLength } && challengeVersion == p.Version && challengeDigest == p.Digest)
+                    {
+                        var stored = Database.ReadSave(id, p.Version);
+                        if (stored != null && stored.Length > 0 && Hash(stored) == p.Digest)
+                        {
+                            var expected = ComputeCacheProof(nonce, stored);
+                            cacheHit = CryptographicOperations.FixedTimeEquals(expected, p.Data);
+                        }
+                    }
+                }
                 lock (_streamChanges)
                 {
                     var h = Database.SaveVersions(id).FirstOrDefault();
+                    bool downloadedOk = h != null && s.Position == h.Bytes && s.Digest == h.Digest && s.Version == h.Version;
+                    bool cacheOk = h != null && cacheHit && s.ChallengeNonce != null &&
+                        s.ChallengeVersion == h.Version && s.ChallengeDigest == h.Digest;
                     if (h is not { Approved: true, Held: false } || p.Version != h.Version || p.Digest != h.Digest
-                        || s.Position != h.Bytes || s.Digest != h.Digest || s.Version != h.Version || s.Upload != null ||
+                        || (!downloadedOk && !cacheOk) || s.Upload != null ||
                         !_sessionsByPlayerId.TryGetValue(id, out live) || live != session)
-                    { Deny("载入版本未确认，请重连。"); return; }
+                    {
+                        s.ClearChallenge();
+                        Deny("载入版本未确认，请重连。");
+                        return;
+                    }
                     s.Reset();
+                    s.ClearChallenge();
+                    s.Version = h.Version;
                     s.LastTick = h.Tick;
                     Database.SetLoadedSave(id, h.Guid, h.Tick);
                     s.Ready = true;

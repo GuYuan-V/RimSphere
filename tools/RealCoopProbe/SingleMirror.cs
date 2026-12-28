@@ -238,7 +238,7 @@ internal static partial class Trial
             if (grass.Spawned) grass.Destroy(DestroyMode.Vanish);
         }
 
-        // 2. Hostile enemy health sync without stripping apparel/weapon + zero-bandwidth damage numbers + heal clear
+        // 2. A visitor generated independently by the viewer must match the host.
         Faction hostileFaction = Find.FactionManager.AllFactions.FirstOrDefault(f => f.HostileTo(Faction.OfPlayer)) ?? Faction.OfPirates;
         Pawn hostEnemy = PawnGenerator.GeneratePawn(new PawnGenerationRequest(PawnKindDefOf.Drifter, hostileFaction,
             PawnGenerationContext.NonPlayer, forceGenerateNewPawn: true, canGeneratePawnRelations: false));
@@ -247,16 +247,37 @@ internal static partial class Trial
         var knife = (ThingWithComps)ThingMaker.MakeThing(DefDatabase<ThingDef>.GetNamed("MeleeWeapon_Knife"), ThingDefOf.Steel);
         repEnemy.equipment?.DestroyAllEquipment();
         repEnemy.equipment?.AddEquipment(knife);
-        int origApparelCount = repEnemy.apparel?.WornApparelCount ?? 0;
         repEnemy.health?.hediffSet?.hediffs.Clear();
         repEnemy.health?.hediffSet?.DirtyCache();
         try
         {
             GenSpawn.Spawn(hostEnemy, SingleCell(home), home);
+            hostEnemy.equipment.DestroyAllEquipment();
+            hostEnemy.apparel.DestroyAll();
+            hostEnemy.inventory.innerContainer.ClearAndDestroyContents();
+            var rifle = (ThingWithComps)ThingMaker.MakeThing(ThingDef.Named("Gun_AssaultRifle"));
+            rifle.TryGetComp<CompQuality>().SetQuality(QualityCategory.Poor, null);
+            hostEnemy.equipment.AddEquipment(rifle);
+            var code = rifle.TryGetComp<CompBiocodable>();
+            code?.CodeFor(hostEnemy);
+            var pants = (Apparel)ThingMaker.MakeThing(ThingDef.Named("Apparel_Pants"), ThingDefOf.Cloth);
+            pants.TryGetComp<CompQuality>().SetQuality(QualityCategory.Good, null);
+            hostEnemy.apparel.Wear(pants);
+            var meals = ThingMaker.MakeThing(ThingDef.Named("MealSurvivalPack"));
+            meals.stackCount = 3;
+            hostEnemy.inventory.innerContainer.TryAdd(meals);
+            hostEnemy.skills.GetSkill(SkillDefOf.Shooting).levelInt = 19;
             HediffDef gunshotDef = DefDatabase<HediffDef>.GetNamed("Gunshot");
             var w1 = HediffMaker.MakeHediff(gunshotDef, hostEnemy, hostEnemy.RaceProps.body.corePart);
             w1.Severity = 7f;
+            w1.sourceDef = rifle.def;
+            w1.sourceToolLabel = "Probe";
             hostEnemy.health.AddHediff(w1);
+            var ear = hostEnemy.RaceProps.body.AllParts.First(part => part.def.defName == "Ear");
+            var missing = (Hediff_MissingPart)HediffMaker.MakeHediff(HediffDefOf.MissingBodyPart, hostEnemy, ear);
+            missing.lastInjury = HediffDefOf.Cut;
+            missing.IsFresh = true;
+            hostEnemy.health.AddHediff(missing);
 
             var reg = AccessTools.Method(typeof(Viewer), "RegisterReplicaThing");
             var byId = (System.Collections.IDictionary)AccessTools.Field(typeof(Viewer), "PuppetsByRemoteId").GetValue(null)!;
@@ -279,27 +300,67 @@ internal static partial class Trial
             var dmgList = (System.Collections.IList)AccessTools.Field(dmgType, "Entries").GetValue(null)!;
             dmgList.Clear();
 
-            var firstSnap = (ReplicaPawns)capture.Invoke(null, [home, true])!;
+            ReplicaPawns Transfer(bool initial)
+            {
+                var rows = (ReplicaPawns)capture.Invoke(null, [home, initial])!;
+                var events = new List<MapDeltaEvent>();
+                if (!initial)
+                {
+                    rows.AddProfileEvents(events);
+                    foreach (var row in rows.Rows) row.Profile = [];
+                }
+                var snap = new MapSnapshotData { SizeX = 1, SizeZ = 1, TerrainGrid = [0], RoofGrid = [0],
+                    FogGrid = [0], ColonyStatus = new() { Pawns = rows } };
+                var result = MapSnapshotData.Decode(snap.Encode()).ColonyStatus!.Pawns!;
+                foreach (var e in MapDeltaEvent.DecodeList(MapDeltaEvent.EncodeList(events))) result.AttachProfile(e);
+                return result;
+            }
+            var firstSnap = Transfer(true);
             var enemyRow = firstSnap.Rows.SingleOrDefault(r => r.PawnId == hostEnemy.thingIDNumber);
             apply.Invoke(null, [replica, firstSnap]);
-            SingleAssert("MIRROR_ENEMY_HEALTH", enemyRow != null && enemyRow.Held.Count == 0 &&
-                repEnemy.health!.hediffSet!.hediffs.Any(h => h.def == gunshotDef) &&
-                repEnemy.health.hediffSet.BleedRateTotal > 0f &&
-                repEnemy.equipment?.Primary == knife &&
-                (repEnemy.apparel?.WornApparelCount ?? 0) == origApparelCount);
+            SingleAssert("MIRROR_ENEMY_HEALTH", enemyRow?.Profile.Length > 0 &&
+                repEnemy.health!.hediffSet!.hediffs.Any(h => h.def == gunshotDef && h.sourceToolLabel == "Probe") &&
+                repEnemy.health.hediffSet.hediffs.OfType<Hediff_MissingPart>().Any(h =>
+                    h.Part == ear && h.IsFresh && h.lastInjury == missing.lastInjury));
+            SingleAssert("MIRROR_ENEMY_VITALS", hostEnemy.health.hediffSet.BleedRateTotal > 0f &&
+                repEnemy.health!.hediffSet!.BleedRateTotal == hostEnemy.health.hediffSet.BleedRateTotal &&
+                repEnemy.health.hediffSet.PainTotal == hostEnemy.health.hediffSet.PainTotal &&
+                repEnemy.health.capacities.GetLevel(PawnCapacityDefOf.Hearing) ==
+                    hostEnemy.health.capacities.GetLevel(PawnCapacityDefOf.Hearing));
+            SingleAssert("MIRROR_ENEMY_PROFILE", hostEnemy.ageTracker.AgeBiologicalTicks / 60000 ==
+                repEnemy.ageTracker.AgeBiologicalTicks / 60000 && hostEnemy.gender == repEnemy.gender &&
+                repEnemy.skills.GetSkill(SkillDefOf.Shooting).levelInt == 19);
+            SingleAssert("MIRROR_ENEMY_EQUIPMENT", repEnemy.equipment?.Primary?.def == rifle.def &&
+                repEnemy.equipment.Primary.TryGetComp<CompQuality>().Quality == QualityCategory.Poor &&
+                (code == null || repEnemy.equipment.Primary.TryGetComp<CompBiocodable>()?.CodedPawn == repEnemy));
+            SingleAssert("MIRROR_ENEMY_APPAREL", repEnemy.apparel.WornApparel.Count == 1 &&
+                repEnemy.apparel.WornApparel.Any(i => i.Stuff == pants.Stuff && i.def == pants.def &&
+                i.TryGetComp<CompQuality>().Quality == QualityCategory.Good));
+            SingleAssert("MIRROR_ENEMY_MEALS", repEnemy.inventory.innerContainer.Count == 1 &&
+                repEnemy.inventory.innerContainer.Any(i => i.def == meals.def && i.stackCount == 3));
 
             var w2 = HediffMaker.MakeHediff(gunshotDef, hostEnemy, hostEnemy.RaceProps.body.corePart);
             w2.Severity = 11f;
             hostEnemy.health.AddHediff(w2);
-            var delta1 = (ReplicaPawns)capture.Invoke(null, [home, false])!;
+            var delta1 = Transfer(false);
             apply.Invoke(null, [replica, delta1]);
             SingleAssert("MIRROR_DAMAGE_NUMBERS", dmgList.Count > 0);
+            missing.Tended(0.75f, 1f);
+            hostEnemy.equipment.DestroyAllEquipment();
+            hostEnemy.apparel.DestroyAll();
+            hostEnemy.inventory.innerContainer.ClearAndDestroyContents();
+            apply.Invoke(null, [replica, Transfer(false)]);
+            SingleAssert("MIRROR_ENEMY_TEND", repEnemy.health!.hediffSet!.hediffs.OfType<Hediff_MissingPart>()
+                .Any(h => h.Part == ear && h.TryGetComp<HediffComp_TendDuration>()?.tendTicksLeft > 0) &&
+                repEnemy.health!.hediffSet!.BleedRateTotal == hostEnemy.health.hediffSet.BleedRateTotal);
+            SingleAssert("MIRROR_ENEMY_STRIPPED", repEnemy.equipment?.Primary == null &&
+                repEnemy.apparel.WornApparel.Count == 0 && repEnemy.inventory.innerContainer.Count == 0);
 
             hostEnemy.health.RemoveAllHediffs();
             bool sawClear = false;
             for (int p = 0; p < 5 && !sawClear; p++)
             {
-                var d = (ReplicaPawns)capture.Invoke(null, [home, false])!;
+                var d = Transfer(false);
                 apply.Invoke(null, [replica, d]);
                 sawClear = repEnemy.health!.hediffSet!.hediffs.Count == 0;
             }

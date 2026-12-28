@@ -20,6 +20,13 @@ internal static partial class ReplicaPawnSync
     private static readonly AccessTools.FieldRef<Pawn_HealthTracker, PawnHealthState> HealthState =
         AccessTools.FieldRefAccess<Pawn_HealthTracker, PawnHealthState>("healthState");
 
+    internal static void ClearGeneratedGear(Pawn pawn)
+    {
+        if (pawn.apparel != null) Replace(ApparelOwner(pawn.apparel), []);
+        if (pawn.equipment != null) Replace(EquipmentOwner(pawn.equipment), []);
+        if (pawn.inventory != null) Replace(pawn.inventory.innerContainer, []);
+    }
+
     // Keep the existing modded instances, colors, quality and comps from Scribe.
     // Newly acquired gear is constructed once, then matched by the host's item ID.
     private static void ApplyEquipment(Binding binding, ReplicaPawnDetails row)
@@ -175,7 +182,7 @@ internal static partial class ReplicaPawnSync
             }
             // Do not call AddHediff/RemoveHediff, Tend or Severity setters. Their
             // normal simulation side effects include death, spawning drops and AI.
-            changed |= Severity(h) != health.Severity;
+            changed |= Severity(h) != health.Severity || Visible(h) != health.Visible;
             Severity(h) = health.Severity;
             Visible(h) = health.Visible;
             h.ageTicks = health.Age;

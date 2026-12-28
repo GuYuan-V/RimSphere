@@ -88,6 +88,7 @@ public sealed partial class ServerDatabase : IDisposable
         _conn = new SqliteConnection(sb.ToString());
         _conn.Open();
         InitializeSchema();
+        InitializeLand();
     }
 
     private void InitializeSchema()
@@ -497,7 +498,8 @@ public sealed partial class ServerDatabase : IDisposable
         string ownerPlayerId,
         string ownerName,
         SettlementRegisterPacket reg,
-        int protectionHours)
+        int protectionHours,
+        IReadOnlyList<LandClaim>? homes = null)
     {
         long now = DateTimeOffset.UtcNow.ToUnixTimeSeconds();
         string key = string.IsNullOrWhiteSpace(reg.SettlementKey)
@@ -507,7 +509,10 @@ public sealed partial class ServerDatabase : IDisposable
 
         lock (_dbLock)
         {
+            using var tx = _conn.BeginTransaction();
+            ClaimHomes(tx, ownerPlayerId, key, reg, homes);
             using var cmd = _conn.CreateCommand();
+            cmd.Transaction = tx;
             cmd.CommandText = """
                 INSERT INTO settlements (settlement_key, owner_player_id, owner_name, settlement_name, tile_id, layer_id, coop_open, protection_until_unix, last_active_at)
                 VALUES ($key, $owner, $ownerName, $name, $tile, $layer, $coop, $prot, $now)
@@ -530,6 +535,7 @@ public sealed partial class ServerDatabase : IDisposable
             cmd.Parameters.AddWithValue("$prot", protectionUntil);
             cmd.Parameters.AddWithValue("$now", now);
             cmd.ExecuteNonQuery();
+            tx.Commit();
 
             return GetSettlementLocked(key) ?? new SettlementInfoDto
             {
@@ -604,7 +610,10 @@ public sealed partial class ServerDatabase : IDisposable
             cmd.CommandText = """
                 SELECT settlement_key, owner_player_id, owner_name, settlement_name, tile_id, layer_id,
                        colonists, wealth, days_passed, coop_open, under_raid, protection_until_unix
-                FROM settlements ORDER BY last_active_at DESC
+                FROM settlements AS s WHERE EXISTS (
+                    SELECT 1 FROM settlement_tiles t WHERE t.layer_id=s.layer_id
+                    AND t.tile_id=s.tile_id AND t.settlement_key=s.settlement_key
+                ) ORDER BY last_active_at DESC
                 """;
             using var r = cmd.ExecuteReader();
             while (r.Read())

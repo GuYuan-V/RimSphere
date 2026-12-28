@@ -28,7 +28,7 @@ public sealed class AdminCommandProcessor
         string cmd = parts[0].ToLowerInvariant();
         return cmd switch
         {
-            "help" => (true, "Commands: /status, /players, /admins, /kick <id>, /ban <id> [mins] [reason], /unban <id>, /mute <id> [mins], /role <id> <player|mod|admin|superadmin>, /reset-token <id>, /reset-world confirm, /audit [n], /prune <days>, /transfer-abort <txId>, /announce <msg>, /config get|set <json>, /modban list|add|remove [pkgId], /modallow list|add|remove [pkgId], /devmode on|off"),
+            "help" => (true, "Commands: /status, /players, /admins, /kick <id>, /ban <id> [mins] [reason], /unban <id>, /mute <id> [mins], /role <id> <player|mod|admin|superadmin>, /reset-token <id>, /reset-world confirm, /audit [n], /lands, /release-tile <layer> <tile> <playerId> confirm, /prune <days>, /transfer-abort <txId>, /announce <msg>, /config get|set <json>, /modban list|add|remove [pkgId], /modallow list|add|remove [pkgId], /devmode on|off"),
             "status" => (true, _host.FormatStatusSummary()),
             "players" => HandlePlayers(),
             "admins" => Require(callerRole, PlayerRole.Admin, () => (true, string.Join("\n",
@@ -41,6 +41,9 @@ public sealed class AdminCommandProcessor
             "reset-token" => Require(callerRole, PlayerRole.Admin, () => HandleResetToken(parts)),
             "reset-world" => Require(callerRole, PlayerRole.SuperAdmin, () => HandleResetWorld(parts, callerId)),
             "audit" => Require(callerRole, PlayerRole.Admin, () => HandleAudit(parts)),
+            "lands" => Require(callerRole, PlayerRole.Admin, () => (true, string.Join("\n",
+                _host.Database.GetLandClaims().Select(h => $"{h.Site.Layer} {h.Site.Tile} | {h.Player} | {h.Owner} | {h.Name}")))),
+            "release-tile" => Require(callerRole, PlayerRole.Admin, () => _host.AdminReleaseTile(parts,callerId)),
             "prune" => Require(callerRole, PlayerRole.Admin, () => HandlePrune(parts)),
             "transfer-abort" => Require(callerRole, PlayerRole.Admin, () => HandleTransferAbort(parts)),
             "announce" => Require(callerRole, PlayerRole.Moderator, () => HandleAnnounce(trimmed)),
@@ -153,7 +156,7 @@ public sealed class AdminCommandProcessor
         if (parts.Length < 2 || !int.TryParse(parts[1], out int days) || days < 1)
             return (false, "Usage: /prune <inactiveDays>");
         int pruned = _host.Database.PruneInactiveSettlements(days);
-        _host.BroadcastSettlementList();
+        _host.BroadcastSettlementList(landChanged: true);
         return (true, $"Pruned {pruned} inactive settlements (> {days} days).");
     }
 

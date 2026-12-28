@@ -42,7 +42,7 @@ internal sealed class MainWindow : Window
     private long _shownAccountRevision = -1;
     private readonly TextBox _webPanelPassBox = new() { PasswordChar = '*', PlaceholderText = "留空首次启动自动生成随机密码" };
     private readonly CheckBox _blockDevCheck = new() { Content = "禁止普通玩家使用开发者模式" };
-    private readonly CheckBox _enforceModsCheck = new() { Content = "核对核心模组一致" };
+    private readonly CheckBox _enforceModsCheck = new() { Content = "核对核心模组（共管时与房主比对）" };
     private readonly CheckBox _orderCheck = new() { Content = "要求加载顺序一致" };
     private readonly CheckBox _autoOptCheck = new() { Content = "放行纯 UI / 汉化模组" };
     private readonly CheckBox _exemptAdminCheck = new() { Content = "管理员豁免禁用检查" };
@@ -89,7 +89,7 @@ internal sealed class MainWindow : Window
 
     public MainWindow()
     {
-        Title = "星环共境服务端管理器 v0.1.0 (RimSphere Server GUI)";
+        Title = "星环共境服务端管理器 v0.1.3 (RimSphere Server GUI)";
         Width = 940;
         Height = 680;
         MinWidth = 780;
@@ -155,7 +155,7 @@ internal sealed class MainWindow : Window
                         Spacing = 2,
                         Children =
                         {
-                            new TextBlock { Text = "星环共境服务端管理器 v0.1.0", FontSize = 18, FontWeight = FontWeight.Bold },
+                            new TextBlock { Text = "星环共境服务端管理器 v0.1.3", FontSize = 18, FontWeight = FontWeight.Bold },
                             _statusBadge
                         }
                     }

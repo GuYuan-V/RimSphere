@@ -76,8 +76,8 @@ public sealed class ServerConfig
     };
 
     /// <summary>
-    /// Core mods enforced by the server. Empty list means "adopt first connecting SuperAdmin/Host mod list"
-    /// or "no core mod enforcement until locked".
+    /// Server-wide core list at login. With consistency enabled, co-op also
+    /// checks the live host even if this list is empty.
     /// </summary>
     public List<ModDescriptor> RequiredMods { get; set; } = new();
 

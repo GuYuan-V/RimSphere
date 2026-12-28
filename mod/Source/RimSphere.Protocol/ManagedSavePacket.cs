@@ -24,6 +24,18 @@ public sealed class ManagedSavePacket : IPacket
     public const int ChunkSize = 192 * 1024;
     public const int MaxBytes = 32 * 1024 * 1024;
     public const int MaxRaw = 256 * 1024 * 1024;
+    public const int ChallengeLength = 16;
+    public const int ProofLength = 32;
+
+    public static byte[] ComputeCacheProof(ReadOnlySpan<byte> nonce, ReadOnlySpan<byte> packed)
+    {
+        if (nonce.Length != ChallengeLength || packed.Length is < 1 or > MaxBytes)
+            throw new InvalidDataException("联机存档校验参数无效。");
+        using var hash = IncrementalHash.CreateHash(HashAlgorithmName.SHA256);
+        hash.AppendData(nonce);
+        hash.AppendData(packed);
+        return hash.GetHashAndReset();
+    }
 
     public void Write(BinaryPackWriter w)
     {

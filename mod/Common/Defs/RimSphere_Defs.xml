@@ -142,4 +142,39 @@
     <component>Fortified.CompAmmoSwitch</component>
     <fields><li>selectedIndex</li><li>switchingToIndex</li></fields>
   </RimSphere.Client.Compat.ComponentSyncDef>
+  <RimSphere.Client.Compat.ComponentSyncDef>
+    <defName>RimSphere_RimWorld_CompSendSignalOnCountdown</defName>
+    <component>RimWorld.CompSendSignalOnCountdown</component>
+    <fields><li>ticksLeft</li></fields>
+  </RimSphere.Client.Compat.ComponentSyncDef>
+  <RimSphere.Client.Compat.ComponentSyncDef>
+    <defName>RimSphere_RimWorld_CompSendSignalOnMotion</defName>
+    <component>RimWorld.CompSendSignalOnMotion</component>
+    <fields><li>sent</li><li>ticksUntilEnabled</li></fields>
+  </RimSphere.Client.Compat.ComponentSyncDef>
+  <RimSphere.Client.Compat.ComponentSyncDef>
+    <defName>RimSphere_RimWorld_CompCanBeDormant</defName>
+    <component>RimWorld.CompCanBeDormant</component>
+    <fields><li>wokeUpTick</li><li>wakeUpOnTick</li></fields>
+  </RimSphere.Client.Compat.ComponentSyncDef>
+  <RimSphere.Client.Compat.ComponentSyncDef>
+    <defName>RimSphere_RimWorld_CompSpawnerPawn</defName>
+    <component>RimWorld.CompSpawnerPawn</component>
+    <fields><li>nextPawnSpawnTick</li><li>pawnsLeftToSpawn</li></fields>
+  </RimSphere.Client.Compat.ComponentSyncDef>
+  <RimSphere.Client.Compat.ComponentSyncDef>
+    <defName>RimSphere_RimWorld_CompProjectileInterceptor</defName>
+    <component>RimWorld.CompProjectileInterceptor</component>
+    <fields><li>currentHitPoints</li><li>lastInterceptTicks</li><li>shutDown</li><li>activatedTick</li><li>startedChargingTick</li></fields>
+  </RimSphere.Client.Compat.ComponentSyncDef>
+  <RimSphere.Client.Compat.ComponentSyncDef>
+    <defName>RimSphere_RimWorld_CompHasGatherableBodyResource</defName>
+    <component>RimWorld.CompHasGatherableBodyResource</component>
+    <fields><li>fullness</li></fields>
+  </RimSphere.Client.Compat.ComponentSyncDef>
+  <RimSphere.Client.Compat.ComponentSyncDef>
+    <defName>RimSphere_RimWorld_CompEggLayer</defName>
+    <component>RimWorld.CompEggLayer</component>
+    <fields><li>eggProgress</li><li>fertilizationCount</li></fields>
+  </RimSphere.Client.Compat.ComponentSyncDef>
 </Defs>

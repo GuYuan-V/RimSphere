@@ -76,7 +76,7 @@ public sealed class ReplicaColonyStatus
         copy.Sleep ??= prior.Sleep;
         copy.Items ??= prior.Items;
         if (copy.Bills == null || copy.Bills.Tables.Count == 0) copy.Bills = prior.Bills ?? copy.Bills;
-        copy.Pawns ??= prior.Pawns;
+        copy.Pawns = ReplicaPawns.Merge(prior.Pawns, copy.Pawns);
         copy.Fields = ReplicaReadoutFilter.CarryForward(prior.Fields, copy.Fields);
         copy.Cargo ??= prior.Cargo;
         copy.Forecast ??= prior.Forecast;

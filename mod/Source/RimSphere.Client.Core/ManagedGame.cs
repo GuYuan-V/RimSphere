@@ -9,16 +9,21 @@ namespace RimSphere.Client;
 // One instance belongs to exactly one authenticated connection. Background tasks never touch Verse.
 internal sealed class ManagedGame
 {
+    private sealed record RestoreResult(bool ReadyToLoad, string Name, string Guid, byte[]? Proof);
     private enum Phase { Waiting, Import, Review, Offer, Receiving, Checking, Loading, Confirm, Idle, Queue, Capture, Packing, Sending }
     private Phase _phase;
     private long _version, _lastTick, _snapshotTick, _due, _poll, _deadline;
     private string _digest = "", _status = "正在查询服务器存档…";
     private string _expectedGuid = "";
+    private int _expectedTotal;
     private byte[]? _bytes;
+    private byte[]? _challengeNonce, _cacheProof;
+    private bool _loadedFromCache;
     private int _offset;
     private bool _automatic, _prompt, _manual;
     private Task<(byte[] Bytes, string Digest)>? _pack;
-    private Task<(string Name, string Guid)>? _unpack;
+    private Task<RestoreResult>? _unpack;
+    private Task? _cacheWrite;
     private volatile RimSphereGameComponent? _init;
     private RimSphereGameComponent? _bound;
     private static long Now => Environment.TickCount64;
@@ -27,6 +32,54 @@ internal sealed class ManagedGame
     private static bool InGame => Current.ProgramState == ProgramState.Playing && Current.Game != null;
     internal bool Ready => _bound != null && _bound == CurrentSave && _phase != Phase.Confirm;
     private static string Recovery => Path.Combine(GenFilePaths.SaveDataFolderPath, "RimSphere", "Recovery");
+    private static string CacheDir => Path.Combine(GenFilePaths.SaveDataFolderPath, "RimSphere", "Cache");
+    private static string CacheFileName() =>
+        ManagedSaveCache.SlotFileName(RimSphereRuntime.ConnectionAddress + "/" + RimSphereRuntime.LocalPlayerId);
+
+    private void QueueCacheWrite(byte[] packed)
+    {
+        string dir = CacheDir;
+        string name = CacheFileName();
+        _cacheWrite = Task.Run(() => ManagedSaveCache.WriteAtomic(dir, name, packed));
+    }
+
+    private void BeginDownload(long version)
+    {
+        _phase = Phase.Receiving;
+        _status = "正在下载联机档…";
+        _bytes = null;
+        _offset = 0;
+        _cacheProof = null;
+        _loadedFromCache = false;
+        Send(new() { Op = SaveOp.Download, Version = version });
+    }
+
+    private static RestoreResult TryPrepareFromCache(string cacheDir, string slot, long version, int total,
+        string digest, byte[] nonce, Task? pendingWrite)
+    {
+        if (pendingWrite != null)
+        {
+            try { pendingWrite.GetAwaiter().GetResult(); }
+            catch { }
+        }
+        if (!ManagedSaveCache.TryReadVerified(cacheDir, slot, total, digest, out var packed) || packed == null)
+            return new RestoreResult(false, "", "", null);
+        string name = "RimSphere-Online-" + version + "-" + Guid.NewGuid().ToString("N")[..10];
+        string file = GenFilePaths.FilePathForSavedGame(name);
+        try
+        {
+            byte[] proof = ComputeCacheProof(nonce, packed);
+            using var output = new FileStream(file, FileMode.CreateNew, FileAccess.Write, FileShare.None);
+            var meta = Inspect(packed, output);
+            return new RestoreResult(true, name, meta.Guid, proof);
+        }
+        catch
+        {
+            try { if (File.Exists(file)) File.Delete(file); }
+            catch { }
+            return new RestoreResult(false, "", "", null);
+        }
+    }
 
     internal void Finalized(RimSphereGameComponent comp) => _init = comp;
 
@@ -48,6 +101,8 @@ internal sealed class ManagedGame
         _pack = null;
         _unpack = null;
         _bytes = null;
+        _cacheProof = null;
+        _loadedFromCache = false;
         _due = Now + 60000;
         _prompt = false;
         _phase = _bound != null ? Phase.Idle : _version == 0 ? Phase.Import : Phase.Offer;
@@ -78,6 +133,12 @@ internal sealed class ManagedGame
     private void Request(bool automatic)
     {
         if (!Live || _phase is not (Phase.Import or Phase.Idle)) return;
+        if (World.LandClient.LocalConflict() is { } conflict)
+        {
+            _due = Now + 15000;
+            if (!automatic) Notify(conflict, true);
+            return;
+        }
         if (!CanCapture)
         {
             _due = Now + 15000;
@@ -107,11 +168,20 @@ internal sealed class ManagedGame
             if (!Live || _version != version || Current.Game != game) return;
             if (first) { Request(false); return; }
             if (_phase != Phase.Offer) return;
-            _phase = Phase.Receiving;
-            _status = "正在下载联机档…";
-            _bytes = null;
-            _offset = 0;
-            Send(new() { Op = SaveOp.Download, Version = version });
+            if (_challengeNonce is { Length: ChallengeLength } nonce && _expectedTotal > 0 && _digest.Length == 64)
+            {
+                _phase = Phase.Checking;
+                _status = "正在校验本地存档缓存…";
+                _deadline = Now + 60000;
+                string dir = CacheDir;
+                string slot = CacheFileName();
+                string digest = _digest;
+                int total = _expectedTotal;
+                Task? pending = _cacheWrite;
+                _unpack = Task.Run(() => TryPrepareFromCache(dir, slot, version, total, digest, nonce, pending));
+                return;
+            }
+            BeginDownload(version);
         }));
     }
 
@@ -182,6 +252,12 @@ internal sealed class ManagedGame
             {
                 var restored = _unpack.GetAwaiter().GetResult();
                 _unpack = null;
+                if (!restored.ReadyToLoad)
+                {
+                    RimSphereLog.Info("SAVE", $"本地缓存未命中联机档 #{_version}，开始从服务器下载。");
+                    BeginDownload(_version);
+                    return;
+                }
                 if (InGame)
                 {
                     if (!CanCapture) { Failed("当前无法备份本地游戏。"); return; }
@@ -192,7 +268,10 @@ internal sealed class ManagedGame
                 _init = null;
                 _phase = Phase.Loading;
                 _expectedGuid = restored.Guid;
-                _status = "正在载入服务器版本…";
+                _cacheProof = restored.Proof;
+                _loadedFromCache = restored.Proof != null;
+                _status = _loadedFromCache ? "本地缓存一致，正在直接载入…" : "正在载入服务器版本…";
+                if (_loadedFromCache) RimSphereLog.Info("SAVE", $"联机档 #{_version} 命中本地缓存，跳过下载。");
                 _deadline = Now + 180000;
                 RimSphereRuntime.PendingWorldCreationFlow = false;
                 GameDataSaveLoader.CheckVersionAndLoadGame(restored.Name);
@@ -207,9 +286,9 @@ internal sealed class ManagedGame
                 _init = null;
                 _bound = loaded;
                 _phase = Phase.Confirm;
-                Send(new() { Op = SaveOp.Loaded, Version = _version, Digest = _digest });
+                Send(new() { Op = SaveOp.Loaded, Version = _version, Digest = _digest, Data = _cacheProof ?? [] });
             }
-            if (_phase is Phase.Sending or Phase.Receiving or Phase.Confirm or Phase.Loading && Now >= _deadline)
+            if (_phase is Phase.Sending or Phase.Receiving or Phase.Checking or Phase.Confirm or Phase.Loading && Now >= _deadline)
             {
                 if (_phase == Phase.Confirm) RimSphereRuntime.Disconnect("无法确认联机档，请重连。");
                 else Failed("等待存档传输或载入超时。");
@@ -241,10 +320,13 @@ internal sealed class ManagedGame
                 case SaveOp.Pending:
                 case SaveOp.Review:
                     RimSphereRuntime.ClearHomeSaves();
+                    bool wasSending = _phase == Phase.Sending;
                     bool changed = _phase != Phase.Review || _version != p.Version;
                     _version = p.Version;
                     _phase = Phase.Review;
                     _poll = Now + 10000;
+                    if (wasSending && _bytes != null && p.Op == SaveOp.Pending)
+                        QueueCacheWrite(_bytes);
                     _bytes = null;
                     _status = p.Op == SaveOp.Pending ? "首次导入待服主审核。批准后需重新载入，等待期间的进度不会合并。" : "存档已暂停，请联系服主。";
                     if (changed) Notify(_status);
@@ -255,6 +337,10 @@ internal sealed class ManagedGame
                     if (_bound != null || (_version == p.Version && _phase is Phase.Receiving or Phase.Checking or Phase.Loading)) break;
                     _version = p.Version;
                     _digest = p.Digest;
+                    _expectedTotal = p.Total;
+                    _challengeNonce = p.Data.Length == ChallengeLength ? p.Data : null;
+                    _cacheProof = null;
+                    _loadedFromCache = false;
                     _phase = Phase.Offer;
                     _status = "请载入服务器确认的联机档。";
                     _prompt = true;
@@ -288,14 +374,17 @@ internal sealed class ManagedGame
                         byte[] packed = _bytes;
                         _bytes = null;
                         string digest = _digest;
+                        string dir = CacheDir;
+                        string slot = CacheFileName();
                         string name = "RimSphere-Online-" + _version + "-" + Guid.NewGuid().ToString("N")[..10];
                         string file = GenFilePaths.FilePathForSavedGame(name);
                         _unpack = Task.Run(() =>
                         {
                             if (Hash(packed) != digest) throw new InvalidDataException();
+                            ManagedSaveCache.WriteAtomic(dir, slot, packed);
                             using var output = new FileStream(file, FileMode.CreateNew, FileAccess.Write, FileShare.None);
                             var meta = Inspect(packed, output);
-                            return (name, meta.Guid);
+                            return new RestoreResult(true, name, meta.Guid, null);
                         });
                     }
                     break;
@@ -305,9 +394,16 @@ internal sealed class ManagedGame
                     _lastTick = Find.TickManager.TicksGame;
                     _bound!.BindCurrentServer();
                     RimSphereRuntime.RegisterOrSyncLocalHomeSettlement();
-                    Notify($"已载入联机档 #{_version}，每 5 分钟自动排队备份。");
+                    bool fromCache = _loadedFromCache;
+                    _loadedFromCache = false;
+                    _cacheProof = null;
+                    _challengeNonce = null;
+                    Notify(fromCache
+                        ? $"本地存档与服务器一致，已免下载载入联机档 #{_version}，每 5 分钟自动排队备份。"
+                        : $"已载入联机档 #{_version}，每 5 分钟自动排队备份。");
                     break;
                 case SaveOp.Saved when _phase == Phase.Sending:
+                    if (_bytes != null) QueueCacheWrite(_bytes);
                     _bytes = null;
                     _version = p.Version;
                     _phase = Phase.Idle;

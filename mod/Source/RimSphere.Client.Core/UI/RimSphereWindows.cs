@@ -522,12 +522,13 @@ public sealed class Dialog_ModMismatch : Window
     private readonly string _detail;
     private readonly List<ModDescriptor> _serverMods;
     private readonly List<string> _blockedModIds;
+    private readonly string _targetLabel;
     private readonly ModCompatibilityReport _report;
     private Vector2 _scroll;
 
-    public override Vector2 InitialSize => new(660f, 520f);
+    public override Vector2 InitialSize => new(680f, 540f);
 
-    public Dialog_ModMismatch(string detail, List<ModDescriptor> serverMods, List<string>? blockedModIds = null)
+    public Dialog_ModMismatch(string detail, List<ModDescriptor> serverMods, List<string>? blockedModIds = null, string targetLabel = "服务器")
     {
         doCloseX = true;
         forcePause = true;
@@ -535,6 +536,7 @@ public sealed class Dialog_ModMismatch : Window
         _detail = detail;
         _serverMods = serverMods;
         _blockedModIds = blockedModIds ?? new();
+        _targetLabel = string.IsNullOrWhiteSpace(targetLabel) ? "服务器" : targetLabel;
         var policy = MultiModScanner.BuildEffectivePolicy();
         foreach (string id in _blockedModIds)
             if (!string.IsNullOrWhiteSpace(id)) policy.BlockedModIds.Add(id.Trim().ToLowerInvariant());
@@ -547,12 +549,14 @@ public sealed class Dialog_ModMismatch : Window
         Widgets.Label(new Rect(inRect.x, inRect.y, inRect.width, 32f), "RimSphere_ModCheck_Title".Translate());
         Text.Font = GameFont.Small;
 
-        Widgets.Label(new Rect(inRect.x, inRect.y + 34f, inRect.width, 40f),
-            $"{_detail}\n" + (_report.DifferentMods.Count > 0 ? "请先将下列模组更新为与房主相同的版本，调整顺序无法替换文件。" :
-                "只影响显示的模组和纯翻译包可以保留。"));
+        Widgets.Label(new Rect(inRect.x, inRect.y + 34f, inRect.width, 44f),
+            $"{_detail}\n" + (_report.DifferentMods.Count > 0 ? $"请先将下列模组更新为与{_targetLabel}相同的版本，调整顺序无法替换文件。" :
+                "只影响显示的模组和纯翻译包可以保留。点击下方按钮将自动备份当前模组列表并重启游戏。"));
 
-        Rect listRect = new Rect(inRect.x, inRect.y + 82f, inRect.width, inRect.height - 140f);
-        float contentHeight = Math.Max(listRect.height, (_report.BlockedMods.Count + _report.MissingCoreMods.Count + _report.ExtraCoreMods.Count + _report.DifferentMods.Count + 9) * 24f);
+        Rect listRect = new Rect(inRect.x, inRect.y + 84f, inRect.width, inRect.height - 142f);
+        int lineCount = _report.BlockedMods.Count + _report.MissingCoreMods.Count + _report.ExtraCoreMods.Count +
+                        _report.DifferentMods.Count + _report.DuplicateModIds.Count + _report.OrderDiffs.Count + 12;
+        float contentHeight = Math.Max(listRect.height, lineCount * 24f);
         Rect viewRect = new Rect(0f, 0f, listRect.width - 18f, contentHeight);
 
         Widgets.BeginScrollView(listRect, ref _scroll, viewRect);
@@ -603,21 +607,51 @@ public sealed class Dialog_ModMismatch : Window
         foreach (var (host, local) in _report.DifferentMods)
         {
             string cause = !string.IsNullOrEmpty(host.Version) && !string.IsNullOrEmpty(local.Version) && host.Version != local.Version
-                ? $"房主 {host.Version}，本机 {local.Version}" : "玩法文件不同，请核对创意工坊更新或本地修改";
+                ? $"{_targetLabel} {host.Version}，本机 {local.Version}" : "玩法文件不同，请核对创意工坊更新或本地修改";
             Widgets.Label(new Rect(0f, y, viewRect.width, 24f), $"{host.Name}  ·  {cause}");
             y += 24f;
         }
-        if (_report.CoreOrderMismatch)
+        if (_report.DuplicateModIds.Count > 0)
+        {
+            GUI.color = new Color(1f, 0.7f, 0.45f);
+            Widgets.Label(new Rect(0f, y, viewRect.width, 24f), $"重复启用的核心模组（{_report.DuplicateModIds.Count}，对齐时将去重）：");
+            y += 24f;
+            GUI.color = Color.white;
+            foreach (string dupId in _report.DuplicateModIds)
+            {
+                Widgets.Label(new Rect(14f, y, viewRect.width - 14f, 22f), $"- {dupId}");
+                y += 22f;
+            }
+            y += 8f;
+        }
+        if (_report.OrderDiffs.Count > 0)
         {
             GUI.color = new Color(0.6f, 0.9f, 1f);
-            Widgets.Label(new Rect(0f, y, viewRect.width, 24f), "• 核心模组加载顺序与服务器不一致。");
+            Widgets.Label(new Rect(0f, y, viewRect.width, 24f), $"与{_targetLabel}加载顺序不同的核心模组（{_report.OrderDiffs.Count} 处，一键对齐将自动重排）：");
+            y += 24f;
+            GUI.color = Color.white;
+            foreach (var (mod, expPos, locPos) in _report.OrderDiffs)
+            {
+                string posText = locPos > 0 ? $"{_targetLabel}第 {expPos} 位，本机第 {locPos} 位" : $"{_targetLabel}第 {expPos} 位";
+                Widgets.Label(new Rect(14f, y, viewRect.width - 14f, 22f), $"• {mod.Name} ({mod.PackageId})  ·  {posText}");
+                y += 22f;
+            }
+            y += 8f;
+        }
+        else if (_report.CoreOrderMismatch && _report.DuplicateModIds.Count == 0)
+        {
+            GUI.color = new Color(0.6f, 0.9f, 1f);
+            Widgets.Label(new Rect(0f, y, viewRect.width, 24f), $"• 核心模组加载顺序与{_targetLabel}不一致。");
             GUI.color = Color.white;
         }
 
         Widgets.EndScrollView();
 
         Rect footer = new Rect(inRect.x, inRect.yMax - 42f, inRect.width, 36f);
-        if (Widgets.ButtonText(footer.LeftPart(0.68f).ContractedBy(2f, 0f), "RimSphere_ModCheck_ApplyRestart".Translate()))
+        string alignBtnText = _targetLabel == "房主"
+            ? "备份并一键对齐房主模组并重启"
+            : "RimSphere_ModCheck_ApplyRestart".Translate().ToString();
+        if (Widgets.ButtonText(footer.LeftPart(0.68f).ContractedBy(2f, 0f), alignBtnText))
         {
             if (_report.DifferentMods.Count > 0)
                 Messages.Message("请先更新版本或内容不同的模组。", MessageTypeDefOf.RejectInput, false);
@@ -1459,11 +1493,25 @@ public sealed class RimSphereMainTabWindow : MainTabWindow
         int optCount = mods.Count(m => m.Category == ModCategory.ClientOptional);
 
         bool isAdminHere = RimSphereRuntime.IsConnected && RimSphereRuntime.LocalRole >= PlayerRole.Admin;
-        Widgets.Label(new Rect(inner.x, inner.y, inner.width - (isAdminHere ? 140f : 0f), 48f),
+        var hostMismatch = RimSphereRuntime.LastHostModMismatch;
+        float rightBtnsW = (isAdminHere ? 140f : 0f) + (hostMismatch != null ? 150f : 0f);
+        Widgets.Label(new Rect(inner.x, inner.y, inner.width - rightBtnsW, 48f),
             $"已启用 {mods.Count} 个模组，其中 {coreCount} 个需要和房主一致，另外 {optCount} 个可以各自选择。\n" +
             "加入失败时，先和房主核对下方标为「核心内容」的模组及其加载顺序。");
-        if (isAdminHere && Widgets.ButtonText(new Rect(inner.xMax - 130f, inner.y + 6f, 130f, 32f), "服务器模组设置"))
-            ServerSettingsDialog.Open();
+        float bx = inner.xMax;
+        if (isAdminHere)
+        {
+            bx -= 130f;
+            if (Widgets.ButtonText(new Rect(bx, inner.y + 6f, 130f, 32f), "服务器模组设置"))
+                ServerSettingsDialog.Open();
+            bx -= 10f;
+        }
+        if (hostMismatch is { } mm)
+        {
+            bx -= 140f;
+            if (Widgets.ButtonText(new Rect(bx, inner.y + 6f, 140f, 32f), "一键对齐房主模组"))
+                Find.WindowStack?.Add(new Dialog_ModMismatch(mm.Reason, mm.HostMods, mm.BlockedMods, targetLabel: "房主"));
+        }
 
         Rect listRect = new Rect(inner.x, inner.y + 54f, inner.width, inner.height - 54f);
         Rect view = new Rect(0f, 0f, listRect.width - 16f, Math.Max(listRect.height, mods.Count * 22f));

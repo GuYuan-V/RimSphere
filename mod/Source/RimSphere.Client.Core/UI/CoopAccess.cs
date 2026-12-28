@@ -13,6 +13,23 @@ namespace RimSphere.Client.UI;
 internal static class CoopAccess
 {
     private static readonly Dictionary<string, PermissionUpdatePacket> Members = new(StringComparer.OrdinalIgnoreCase);
+    private static readonly CoopContinuity Visits = new();
+    private static string _recoveringOwner = "";
+    private static System.WeakReference<Game>? _ownerGame;
+
+    private static bool SendPermissions(PermissionUpdatePacket update)
+    {
+        if (!RimSphereRuntime.Transport.Send(update)) return false;
+        // Do not restore an older, broader grant if the link breaks before acknowledgement.
+        Visits.Suspend(update.TargetPlayerId);
+        return true;
+    }
+
+    internal static void CheckOwner(string playerId)
+    {
+        if (_recoveringOwner.Length > 0 && _recoveringOwner != playerId) Visits.Clear();
+        _recoveringOwner = "";
+    }
     private static Rights? _clipboard;
     private static string _guestKey = "";
     private static int _session;
@@ -37,6 +54,25 @@ internal static class CoopAccess
         if (Find.WindowStack?.Windows.OfType<Editor>().Any(e =>
                 e.IsPendingRequestFor(request.TargetSettlementKey, request.RequesterPlayerId)) == true)
             return false;
+        long now = Environment.TickCount64;
+        if (_ownerGame == null || !_ownerGame.TryGetTarget(out var owner) || owner != Current.Game)
+            Visits.Clear();
+        if (Current.Game != null) _ownerGame = new(Current.Game);
+        Visits.Prune(now);
+        if (Current.Game?.GetComponent<RimSphereGameComponent>() is { CoopOpen: true } comp &&
+            comp.SettlementKey == request.TargetSettlementKey && !Members.ContainsKey(request.RequesterPlayerId) &&
+            Visits.Take(request, now) is { } previous && previous != Rights.None)
+        {
+            RimSphereRuntime.Transport.Send(new CoopJoinDecisionPacket
+            {
+                RequesterPlayerId = request.RequesterPlayerId, TargetSettlementKey = request.TargetSettlementKey,
+                Approved = true, GrantedPermissions = previous,
+                HostWorld = World.SharedWorldSync.Capture(Current.Game.World.info)
+            });
+            RimSphereLog.Info("COOP", "已请求恢复短暂掉线的原共管成员，等待服务器复核。");
+            return false;
+        }
+        Visits.Requested(request, now);
         Find.WindowStack?.Add(new Editor(request.TargetSettlementKey, request.RequesterPlayerId,
             request.RequesterName, Rights.DefaultCoopMember, true));
         return true;
@@ -125,7 +161,7 @@ internal static class CoopAccess
             !grant.Permissions.CanRequestGravshipLaunch())
             return false;
         var next = grant.Permissions & ~Rights.RequestGravshipLaunch;
-        return RimSphereRuntime.Transport.Send(new PermissionUpdatePacket
+        return SendPermissions(new PermissionUpdatePacket
         {
             SettlementKey = settlementKey,
             TargetPlayerId = playerId,
@@ -133,9 +169,20 @@ internal static class CoopAccess
         });
     }
 
-    internal static void Clear()
+    internal static void Clear(bool reconnecting = false)
     {
         _session++;
+        if (reconnecting)
+        {
+            if (RimSphereRuntime.LocalPlayerId.Length > 0) _recoveringOwner = RimSphereRuntime.LocalPlayerId;
+            foreach (string id in Members.Keys) Visits.Interrupted(id, Environment.TickCount64);
+        }
+        else
+        {
+            Visits.Clear();
+            _recoveringOwner = "";
+            _ownerGame = null;
+        }
         Members.Clear();
         World.GravshipCoopGuard.Clear();
         Left();
@@ -173,15 +220,21 @@ internal static class CoopAccess
         else if (update.SettlementKey == Current.Game?.GetComponent<RimSphereGameComponent>()?.SettlementKey)
         {
             Members[update.TargetPlayerId] = update;
+            Visits.Confirm(update);
             Find.WindowStack?.WindowOfType<Editor>()?.Confirm(update);
         }
     }
 
     internal static void UpdatePlayers(List<PlayerInfoDto> players)
     {
+        Visits.Prune(Environment.TickCount64);
         foreach (var id in Members.Keys.ToArray())
             if (!players.Any(p => p.Online && p.PlayerId == id && p.ActiveColonyKey == Members[id].SettlementKey))
+            {
+                if (players.Any(p => p.Online && p.PlayerId == id)) Visits.Forget(id);
+                else Visits.Interrupted(id, Environment.TickCount64);
                 Members.Remove(id);
+            }
         if (_guestKey.Length > 0 && players.Any(p => p.PlayerId == RimSphereRuntime.LocalPlayerId &&
             p.ActiveColonyKey != _guestKey)) Left();
     }
@@ -377,7 +430,7 @@ internal static class CoopAccess
             opts.Add(new("粘贴权限给该玩家", () =>
             {
                 var next = (copied.ToGranular() & ~Rights.DeveloperTools).SyncLegacyBits();
-                if (RimSphereRuntime.Transport.Send(new PermissionUpdatePacket
+                if (SendPermissions(new PermissionUpdatePacket
                     { SettlementKey = key, TargetPlayerId = playerId, Permissions = next }))
                     Messages.Message($"已向「{displayName}」应用粘贴的权限。", MessageTypeDefOf.NeutralEvent, false);
             }));
@@ -387,7 +440,7 @@ internal static class CoopAccess
             var p = preset;
             opts.Add(new($"套用方案：★ {p.Name}", () =>
             {
-                if (RimSphereRuntime.Transport.Send(new PermissionUpdatePacket
+                if (SendPermissions(new PermissionUpdatePacket
                     { SettlementKey = key, TargetPlayerId = playerId, Permissions = p.Flags }))
                     Messages.Message($"已为「{displayName}」套用方案「{p.Name}」。", MessageTypeDefOf.NeutralEvent, false);
             }));
@@ -397,7 +450,7 @@ internal static class CoopAccess
             var p = preset;
             opts.Add(new($"套用方案：{p.Name}", () =>
             {
-                if (RimSphereRuntime.Transport.Send(new PermissionUpdatePacket
+                if (SendPermissions(new PermissionUpdatePacket
                     { SettlementKey = key, TargetPlayerId = playerId, Permissions = p.Flags }))
                     Messages.Message($"已为「{displayName}」套用方案「{p.Name}」。", MessageTypeDefOf.NeutralEvent, false);
             }));
@@ -476,14 +529,14 @@ internal static class CoopAccess
                 (Rights.ControlOwnGuests, "操控自己的支援小人"));
             y = DrawSection(view.width, y, "建造、科研与防御",
                 Rights.BuildAndPlan | Rights.ManageResearch | Rights.ManageTurretsAndComponents,
-                (Rights.BuildAndPlan, "建造蓝图与基础指令（拆除/砍伐/采矿/狩猎等）"),
+                (Rights.BuildAndPlan, "建造与指令（拆除/砍伐/采矿/狩猎/驯服等）"),
                 (Rights.ManageResearch, "选择、切换与暂停研究项目"),
-                (Rights.ManageTurretsAndComponents, "炮塔控制与建筑/Mod 组件设置"));
+                (Rights.ManageTurretsAndComponents, "炮塔与建筑/Mod 组件（含保持敞开）"));
             y = DrawSection(view.width, y, "后勤与日常",
                 Rights.ManageWorkSchedule | Rights.ManageZonesAndStorage | Rights.ManageBillsAndForbid,
                 (Rights.ManageWorkSchedule, "工作优先级与作息时间表"),
-                (Rights.ManageZonesAndStorage, "种植区/储存区/活动区/货架联组/床位/水培"),
-                (Rights.ManageBillsAndForbid, "工作台生产清单与物品禁止/允许"));
+                (Rights.ManageZonesAndStorage, "区域/货架/床位/水培/温控/电源"),
+                (Rights.ManageBillsAndForbid, "清单/禁止与允许/交易（另需操控小人）"));
             y = DrawSection(view.width, y, "任务与载具",
                 Rights.AcceptQuests | Rights.CancelQuests | Rights.RequestGravshipLaunch | Rights.UseShuttle | Rights.ShuttleHostileAttack,
                 (Rights.AcceptQuests, "自行接受任务与选择奖励"),
@@ -543,7 +596,7 @@ internal static class CoopAccess
                         // The server establishes membership first. A separate targeted
                         // grant is never inferred from a preset or a legacy approval.
                         if (_chosen.HasFlag(Rights.DeveloperTools) &&
-                            !RimSphereRuntime.Transport.Send(new PermissionUpdatePacket
+                            !SendPermissions(new PermissionUpdatePacket
                             {
                                 SettlementKey = key, TargetPlayerId = id, Permissions = _chosen
                             }))
@@ -563,10 +616,11 @@ internal static class CoopAccess
                 if (Widgets.ButtonText(new Rect(92f, rect.yMax - 36f, 104f, 36f), "移出共管"))
                 {
                     GUI.color = Color.white;
-                    RimSphereRuntime.Transport.Send(new PermissionUpdatePacket
+                    SendPermissions(new PermissionUpdatePacket
                     {
                         SettlementKey = key, TargetPlayerId = id, RevokeMembership = true
                     });
+                    Visits.Forget(id);
                     Members.Remove(id);
                     Messages.Message($"已将「{player}」移出共管。", MessageTypeDefOf.NeutralEvent, false);
                     Close();
@@ -577,10 +631,11 @@ internal static class CoopAccess
                 {
                     GUI.color = Color.white;
                     BlockPlayer(id, player);
-                    RimSphereRuntime.Transport.Send(new PermissionUpdatePacket
+                    SendPermissions(new PermissionUpdatePacket
                     {
                         SettlementKey = key, TargetPlayerId = id, RevokeMembership = true
                     });
+                    Visits.Forget(id);
                     Members.Remove(id);
                     Messages.Message($"已将「{player}」移出共管并加入黑名单。", MessageTypeDefOf.NeutralEvent, false);
                     Close();
@@ -591,7 +646,7 @@ internal static class CoopAccess
                     waiting ? "等待确认…" : "应用权限") && !waiting)
                 {
                     var normalized = (_chosen.ToGranular() | Rights.View).SyncLegacyBits();
-                    if (RimSphereRuntime.Transport.Send(new PermissionUpdatePacket
+                    if (SendPermissions(new PermissionUpdatePacket
                         { SettlementKey = key, TargetPlayerId = id, Permissions = normalized }))
                         _waitingUntil = Time.realtimeSinceStartup + 4f;
                 }

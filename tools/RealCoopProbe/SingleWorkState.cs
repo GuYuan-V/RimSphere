@@ -127,6 +127,70 @@ internal static partial class Trial
         }
         Supply(true);
         Supply(false);
+        const int doorId = 360005, heaterId = 360006, coolerId = 360007;
+        var door = (Building_Door)Spawn("Door", doorId, 24);
+        void Door(byte flags) => Receive(new() { Kind = MapDeltaEventKind.ThingUpdated, ThingId = doorId, Flags = flags });
+        Door(136);
+        SingleAssert("MIRROR_DOOR_HELD_CLOSED", door.HoldOpen && !door.Open);
+        Door(138);
+        SingleAssert("MIRROR_DOOR_HELD_OPEN", door.HoldOpen && door.Open);
+        Door(10);
+        SingleAssert("MIRROR_DOOR_RELEASED", !door.HoldOpen && door.Open);
+        door.GetGizmos().OfType<Command_Toggle>().Single(g => g.icon == TexCommand.HoldOpen).toggleAction();
+        SingleAssert("MIRROR_DOOR_REQUIRES_ACK", !door.HoldOpen);
+        const int hareId = 360008;
+        Receive(new() { Kind = MapDeltaEventKind.PawnSpawned, ThingId = hareId, DefName = "Hare", CellX = 26, CellZ = 22 });
+        var hare = map.mapPawns.AllPawnsSpawned.Single(p => Viewer.TryGetRemoteId(p, out int n) && n == hareId);
+        var column = new PawnColumnWorker_Hunt();
+        var mark = AccessTools.Method(typeof(PawnColumnWorker_Designator), "SetValue");
+        bool Hunting() => map.designationManager.DesignationOn(hare, DesignationDefOf.Hunt) != null;
+        mark.Invoke(column, [hare, true, null]);
+        new Designator_Hunt().DesignateThing(hare);
+        SingleAssert("MIRROR_HUNT_REQUIRES_ACK", !Hunting());
+        Receive(new() { Kind = MapDeltaEventKind.DesignationAdded, ThingId = hareId, DefName = "Hunt" });
+        mark.Invoke(column, [hare, false, null]);
+        new Designator_Cancel().DesignateThing(hare);
+        SingleAssert("MIRROR_CANCEL_HUNT_REQUIRES_ACK", Hunting());
+        Receive(new() { Kind = MapDeltaEventKind.DesignationRemoved, ThingId = hareId, DefName = "Hunt" });
+        SingleAssert("MIRROR_HUNT_REMOVED", !Hunting());
+        Receive(new() { Kind = MapDeltaEventKind.ThingDespawned, ThingId = hareId });
+        foreach (var (def, id, x) in new[] { ("Heater", heaterId, 26), ("Cooler", coolerId, 28) })
+        {
+            var device = Spawn(def, id, (ushort)x);
+            var power = device.GetComp<CompPowerTrader>();
+            var temp = device.GetComp<CompTempControl>();
+            var flick = device.GetComp<CompFlickable>();
+            string prefix = "MIRROR_" + def.ToUpperInvariant();
+            bool Overlay(string name) => AccessTools.Field(typeof(CompPowerTrader), name).GetValue(power) != null;
+            void Set(byte flags, float target)
+            {
+                var data = new ReplicaFields();
+                data.Buildings.Add(new(id, -1, flags, target, ""));
+                AccessTools.Method(WorkType("ReplicaFieldSync"), "Apply").Invoke(null, [map, data]);
+            }
+            float degrees = def == "Heater" ? 26 : -5;
+            Set(1 | 2 | 4 | 8 | 16 | 64 | 128, degrees);
+            SingleAssert(prefix + "_RUN", power.PowerOn && !power.Off && temp.operatingAtHighPower &&
+                temp.TargetTemperature == degrees && !Overlay("overlayNeedsPower"));
+            foreach (var control in temp.CompGetGizmosExtra().OfType<Command_Action>())
+            {
+                control.action();
+                SingleAssert(prefix + "_BUTTON_" + control.hotKey?.defName, temp.TargetTemperature == degrees);
+            }
+            flick.CompGetGizmosExtra().OfType<Command_Toggle>().Single().toggleAction();
+            SingleAssert(prefix + "_SWITCH_REQUIRES_ACK", !flick.WantsFlick());
+            Set(1 | 2 | 4 | 8 | 16, 21);
+            SingleAssert(prefix + "_PENDING", flick.WantsFlick() && flick.SwitchIsOn && power.PowerOn &&
+                !temp.operatingAtHighPower && temp.TargetTemperature == 21);
+            Set(1 | 4 | 16, 21);
+            SingleAssert(prefix + "_OFF", !flick.SwitchIsOn && !flick.WantsFlick() &&
+                Overlay("overlayPowerOff") && !Overlay("overlayNeedsPower"));
+            Set(1 | 4 | 8 | 16 | 64, degrees);
+            SingleAssert(prefix + "_OUTAGE", flick.SwitchIsOn && !power.PowerOn && !Overlay("overlayPowerOff") &&
+                Overlay("overlayNeedsPower") && temp.TargetTemperature == degrees);
+            Set(1 | 2 | 4 | 8 | 16 | 64, degrees);
+            SingleAssert(prefix + "_RESTORED", !power.Off && !Overlay("overlayNeedsPower"));
+        }
         Receive(new() { Kind = MapDeltaEventKind.PowerCircuit, ThingId = cableId, IntValue = 10277, Label = "4794" });
         Receive(new() { Kind = MapDeltaEventKind.PowerDevice, ThingId = cableId, Label = cableId.ToString() });
         Receive(new() { Kind = MapDeltaEventKind.PowerDevice, ThingId = batteryId, IntValue = 120, Label = cableId.ToString() });
@@ -144,7 +208,7 @@ internal static partial class Trial
         SingleAssert("MIRROR_ALERT_CYCLE", Find.Selector.IsSelected(battery));
         Find.Selector.ClearSelection();
         Viewer.SyncedHostAlerts.Clear();
-        foreach (var id in new[] { lampId, cableId, batteryId })
+        foreach (var id in new[] { lampId, cableId, batteryId, doorId, heaterId, coolerId })
             Receive(new() { Kind = MapDeltaEventKind.ThingDespawned, ThingId = id });
     }
 }

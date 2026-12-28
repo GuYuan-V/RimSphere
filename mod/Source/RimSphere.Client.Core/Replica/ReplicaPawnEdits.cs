@@ -55,6 +55,17 @@ internal static partial class ReplicaPawnSync
                     else settings.selfTend = b.SelfTend;
                 }
             }
+            if (b.NameReady)
+            {
+                string currentName = EncodePawnName(p);
+                if (currentName.Length > 0 && currentName != b.NameKey)
+                {
+                    int kind = p.Name is NameTriple ? 2 : 1;
+                    if (Send(p, new() { Action = ActionKind.Rename, Value = kind, DefName = currentName }))
+                        b.NameKey = currentName;
+                    else ApplyEncodedPawnName(p, b.NameKey);
+                }
+            }
             foreach (var (id, bill) in b.Bills)
             {
                 if (!b.Suspended.TryGetValue(id, out bool old) || bill.suspended == old) continue;
@@ -187,6 +198,10 @@ internal static partial class ReplicaPawnSync
                 return ExecuteHeld(p, edit);
             case ActionKind.AddOperation:
                 return Schedule(p, edit);
+            case ActionKind.Rename:
+                if (edit.Value is not (1 or 2) || string.IsNullOrEmpty(edit.DefName) || edit.DefName.Length > 200)
+                    return "名称格式无效。";
+                return ApplyEncodedPawnName(p, edit.DefName) ? null : "名称格式无效。";
         }
         var stack = p.health?.surgeryBills;
         var bill = stack?.Bills.OfType<Bill_Medical>()
@@ -250,5 +265,57 @@ internal static partial class ReplicaPawnSync
         if (recipe.PotentiallyMissingIngredients(null, p.Map).Any()) return "房主缺少该手术所需材料。";
         HealthCardUtility.CreateSurgeryBill(p, recipe, part, sendMessages: false);
         return null;
+    }
+
+    private static string SanitizeNamePart(string? text)
+    {
+        if (string.IsNullOrEmpty(text)) return "";
+        string clean = text.Replace("\r", "").Replace("\n", "").Trim();
+        return clean.Length <= 32 ? clean : clean[..32];
+    }
+
+    internal static string EncodePawnName(Pawn p)
+    {
+        if (p.Name is NameTriple nt)
+            return $"2\n{SanitizeNamePart(nt.First)}\n{SanitizeNamePart(nt.Nick)}\n{SanitizeNamePart(nt.Last)}\n{SanitizeNamePart(p.story?.title)}";
+        if (p.Name is NameSingle ns)
+            return $"1\n{SanitizeNamePart(ns.Name)}\n{(ns.Numerical ? "1" : "0")}";
+        return "";
+    }
+
+    internal static bool ApplyEncodedPawnName(Pawn p, string encoded)
+    {
+        if (string.IsNullOrEmpty(encoded) || encoded.Length > 200) return false;
+        string[] parts = encoded.Split('\n');
+        Name? next = null;
+        string? title = null;
+        if (parts[0] == "1" && parts.Length >= 2)
+        {
+            string s = SanitizeNamePart(parts[1]);
+            bool numerical = parts.Length > 2 && parts[2] == "1";
+            if (s.Length == 0) return false;
+            next = new NameSingle(s, numerical);
+        }
+        else if (parts[0] == "2" && parts.Length >= 4)
+        {
+            string first = SanitizeNamePart(parts[1]);
+            string nick = SanitizeNamePart(parts[2]);
+            string last = SanitizeNamePart(parts[3]);
+            if (first.Length == 0 && nick.Length == 0 && last.Length == 0) return false;
+            next = new NameTriple(first, nick, last);
+            if (parts.Length > 4) title = SanitizeNamePart(parts[4]);
+        }
+        if (next == null || !next.IsValid) return false;
+        p.Name = next;
+        if (p.story != null && title != null)
+            p.story.title = title.Length > 0 ? title : null;
+        if (p.DevelopmentalStage.Baby()) p.babyNamingDeadline = -1;
+        try
+        {
+            PortraitsCache.SetDirty(p);
+            if (Find.UIRoot is UIRoot_Play play) play.mapUI?.colonistBar?.MarkColonistsDirty();
+        }
+        catch { }
+        return true;
     }
 }

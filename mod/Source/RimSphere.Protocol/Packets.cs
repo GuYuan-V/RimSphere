@@ -103,6 +103,7 @@ public sealed class WelcomePacket : IPacket
     public bool SupportsWorldPointer { get; set; }
     public bool SupportsTravel { get; set; }
     public bool ManagedSaves { get; set; }
+    public bool SupportsLand { get; set; }
     public bool ServerBlockDevMode { get; set; }
     public bool WorldNeedsSetup { get; set; }
 
@@ -121,7 +122,7 @@ public sealed class WelcomePacket : IPacket
                               WorldParams.DefaultMapSize > 0;
         bool includeInfo = ServerCapacity > 0 || ServerDescription.Length > 0 || RequiresPassword ||
                            SupportsWorldPointer || SupportsTravel || ServerBlockDevMode ||
-                           WorldNeedsSetup || hasWorldExtras || ManagedSaves;
+                           WorldNeedsSetup || hasWorldExtras || ManagedSaves || SupportsLand;
         if (MotionTicket.Length > 0 || includeInfo) w.WriteBytes(MotionTicket);
         if (includeInfo)
         {
@@ -134,7 +135,7 @@ public sealed class WelcomePacket : IPacket
                                 (SupportsTravel ? 2 : 0) |
                                 (ServerBlockDevMode ? 4 : 0) |
                                 (WorldNeedsSetup ? 8 : 0) |
-                                (hasWorldExtras ? 16 : 0) | (ManagedSaves ? 32 : 0));
+                                (hasWorldExtras ? 16 : 0) | (ManagedSaves ? 32 : 0) | (SupportsLand ? 64 : 0));
             if (flags != 0)
             {
                 w.WriteByte(flags);
@@ -179,6 +180,7 @@ public sealed class WelcomePacket : IPacket
                     p.SupportsWorldPointer = (flags & 1) != 0;
                     p.SupportsTravel = (flags & 2) != 0;
                     p.ManagedSaves = (flags & 32) != 0;
+                    p.SupportsLand = (flags & 64) != 0;
                     p.ServerBlockDevMode = (flags & 4) != 0;
                     p.WorldNeedsSetup = (flags & 8) != 0;
                     if ((flags & 16) != 0 && r.Remaining > 0)
@@ -883,6 +885,7 @@ public static class PacketRegistry
             PacketType.PlayerList => PlayerListPacket.Read(ref r),
             PacketType.SettlementRegister => SettlementRegisterPacket.Read(ref r),
             PacketType.SettlementList => SettlementListPacket.Read(ref r),
+            PacketType.Land => LandPacket.Read(ref r),
             PacketType.ColonyStatsHeartbeat => ColonyStatsHeartbeatPacket.Read(ref r),
             PacketType.ChatSend => ChatSendPacket.Read(ref r),
             PacketType.ChatBroadcast => ChatBroadcastPacket.Read(ref r),

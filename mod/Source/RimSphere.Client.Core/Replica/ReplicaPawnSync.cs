@@ -21,8 +21,12 @@ internal static partial class ReplicaPawnSync
         public MedicalCareCategory Care;
         public bool SelfTend;
         public bool SettingsReady;
+        public string NameKey = "";
+        public bool NameReady;
         public bool InventoryInitialized;
         public bool HealthInitialized;
+        public Dictionary<PawnCapacityDef, float>? Capacities;
+        public float Pain = -1, Bleed = -1;
     }
 
     private static readonly Dictionary<Pawn, Binding> Bindings = new(ReferenceEqualityComparer.Instance);
@@ -58,7 +62,7 @@ internal static partial class ReplicaPawnSync
         return row;
     }
 
-    private static void CaptureContents(Pawn p, ReplicaPawnDetails row, bool corpse)
+    private static void CaptureContents(Pawn p, ReplicaPawnDetails row, bool corpse, bool visitor = false)
     {
         foreach (var (t, slot) in Held(p))
         {
@@ -67,9 +71,10 @@ internal static partial class ReplicaPawnSync
             row.Held.Add(new(t.thingIDNumber, slot, t.def.defName, t.Stuff?.defName ?? "",
                 t.stackCount, t.HitPoints, quality,
                 slot == ReplicaHeldSlot.Apparel && t is Apparel a && p.apparel.IsLocked(a)));
-            if (row.Held.Count == (corpse ? 128 : 2048)) break;
+            if (row.Held.Count == (corpse ? 128 : visitor ? 256 : 2048)) break;
         }
-        CaptureConditionsOnly(p, row, corpse ? 256 : 2048, corpse);
+        CaptureConditionsOnly(p, row, corpse ? 256 : visitor ? 128 : 2048, corpse);
+        if (!corpse) CaptureProfile(p, row, visitor);
     }
 
     private static void CaptureConditionsOnly(Pawn p, ReplicaPawnDetails row, int maxCount, bool corpse = false)
@@ -162,7 +167,7 @@ internal static partial class ReplicaPawnSync
             foreach (Pawn p in nonPlayers)
             {
                 if (state.Rows.Count >= 512) break;
-                bool hasRelevant = p.health.hediffSet.hediffs.Count > 0 || p.Downed || p.IsPrisonerOfColony;
+                bool hasRelevant = NeedsDetails(p);
                 if (!hasRelevant) continue;
                 try
                 {
@@ -183,12 +188,12 @@ internal static partial class ReplicaPawnSync
         {
             int id = p.thingIDNumber;
             aliveIds.Add(id);
-            bool hasRelevant = p.health.hediffSet.hediffs.Count > 0 || p.Downed || p.IsPrisonerOfColony;
+            bool hasRelevant = NeedsDetails(p);
             if (!hasRelevant && !tracker.IsTracked(id)) continue;
             try
             {
                 ReplicaPawnDetails row = BuildNonPlayerHealthRow(p, hasRelevant);
-                ulong sig = ReplicaSnapshotPolicy.ComputeHealthSignature(row.Downed, row.Care, row.Conditions);
+                ulong sig = ReplicaSnapshotPolicy.ComputePawnSignature(row);
                 if (tracker.ShouldEmit(id, hasRelevant, sig, refresh) && state.Rows.Count < 512)
                     state.Rows.Add(row);
             }
@@ -200,6 +205,10 @@ internal static partial class ReplicaPawnSync
         tracker.PruneMissing(aliveIds);
     }
 
+    private static bool NeedsDetails(Pawn p) =>
+        p.Faction != null || p.RaceProps.Humanlike || p.health.hediffSet.hediffs.Count > 0 || p.Downed || p.IsPrisonerOfColony ||
+        p.equipment?.Primary != null || p.apparel?.WornApparel.Count > 0 || p.inventory?.innerContainer.Count > 0;
+
     private static ReplicaPawnDetails BuildNonPlayerHealthRow(Pawn p, bool hasRelevant)
     {
         bool prisoner = p.IsPrisonerOfColony;
@@ -210,8 +219,11 @@ internal static partial class ReplicaPawnSync
             SelfTend = false,
             Downed = p.Downed
         };
-        if (hasRelevant && p.health.hediffSet.hediffs.Count > 0)
-            CaptureConditionsOnly(p, row, 64);
+        if (hasRelevant)
+        {
+            CaptureContents(p, row, corpse: false, visitor: true);
+            row.CombatWeapon = CombatExtendedState.Capture(p.equipment?.Primary);
+        }
         if (prisoner && p.health.surgeryBills != null)
         {
             foreach (Bill b in p.health.surgeryBills.Bills)
@@ -276,13 +288,36 @@ internal static partial class ReplicaPawnSync
         {
             binding.SettingsReady = false;
         }
-        if (isPlayer || row.Held.Count > 0)
+        var profile = new BinaryPackReader(row.Profile);
+        bool hasProfile = false;
+        try { hasProfile = row.Profile.Length > 0 && ApplyIdentity(p, ref profile); }
+        catch (Exception ex) { Log.WarningOnce($"[RimSphere] 访客资料读取失败：{ex}", 509885); }
+        if (isPlayer || row.Held.Count > 0 || binding.InventoryInitialized || hasProfile)
         {
             try { ApplyEquipment(binding, row); }
             catch (Exception ex) { Log.WarningOnce($"[RimSphere] 镜像装备同步失败：{ex}", 509880); }
         }
         try { ApplyHealth(binding, row); }
         catch (Exception ex) { Log.WarningOnce($"[RimSphere] 镜像伤情同步失败：{ex}", 509881); }
+        if (hasProfile)
+        {
+            try { ApplyProfile(binding, ref profile); }
+            catch (Exception ex) { Log.WarningOnce($"[RimSphere] 人物附加状态读取失败：{ex}", 509883); }
+            if (p.Faction == Faction.OfPlayer && p.playerSettings != null)
+            {
+                p.playerSettings.medCare = binding.Care = (MedicalCareCategory)row.Care;
+                p.playerSettings.selfTend = binding.SelfTend = row.SelfTend;
+                binding.SettingsReady = ReplicaClientManager.ShouldIsolatePureCoopReplica && !ReplicaClientManager.IsSilentInspecting;
+            }
+            binding.NameKey = EncodePawnName(p);
+            binding.NameReady = p.Faction == Faction.OfPlayer &&
+                ReplicaClientManager.ShouldIsolatePureCoopReplica && !ReplicaClientManager.IsSilentInspecting;
+        }
+        else
+        {
+            binding.Pain = binding.Bleed = -1;
+            binding.Capacities = null;
+        }
         if (isPlayer || row.Operations.Count > 0 || (p.IsPrisonerOfColony && p.health?.surgeryBills != null))
         {
             try { ApplyBills(binding, row); }

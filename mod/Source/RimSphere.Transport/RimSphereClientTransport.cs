@@ -98,7 +98,13 @@ public sealed class RimSphereClientTransport : IDisposable
         _ = Task.Run(() => RunSessionAsync(next, input, hello, token, requirePublicAddress, fallbackAccountLookup));
     }
 
-    public bool Send(IPacket packet) => _session.Connection?.TryEnqueue(packet) == true;
+    public bool HoldReplicaCommands { get; set; }
+    public bool Send(IPacket packet)
+    {
+        if (HoldReplicaCommands && packet is not (CoopJoinRequestPacket or ReplicaUnsubscribePacket))
+            return false;
+        return _session.Connection?.TryEnqueue(packet) == true;
+    }
 
     public void DrainEvents(Action<ClientTransportEvent> handler, int maxPerTick = 64, bool recoverStale = false)
     {

@@ -91,6 +91,9 @@ public static class RimSphereRuntime
     public static WorldParamsDto? ServerWorldParams { get; private set; }
     public static bool ServerWorldNeedsSetup { get; private set; }
     public static List<ModDescriptor> ServerRequiredMods { get; private set; } = new();
+    internal static (string Reason, List<ModDescriptor> HostMods, List<string> BlockedMods)? LastHostModMismatch { get; private set; }
+    internal static void RememberHostModMismatch(string reason, List<ModDescriptor> hostMods, List<string> blockedMods) =>
+        LastHostModMismatch = (reason, hostMods, blockedMods);
     public static int AllowedClientOptionalMods { get; private set; }
     public static string LastStatusMessage { get; private set; } = string.Empty;
     public static bool PendingWorldCreationFlow { get; set; }
@@ -186,6 +189,8 @@ public static class RimSphereRuntime
 
     private static void StartConnection(string address, string playerName, string password, PlayMode mode, bool retry, bool requirePublicAddress = false)
     {
+        if (!retry && (Replica.CoopRecovery.Waiting || _reconnectAttempts > 0))
+            Disconnect("已手动选择连接");
         bool listedDomain = PublicDirectoryClient.TryResolveCachedPort(address, out string cachedResolved);
         if (listedDomain)
             address = cachedResolved;
@@ -310,8 +315,13 @@ public static class RimSphereRuntime
         LastStatusMessage = "RimSphere_Status_Disconnected".Translate();
     }
 
-    private static void ClearSession(bool sceneUnloaded)
+    private static void ClearSession(bool sceneUnloaded, bool reconnecting = false)
     {
+        bool hold = reconnecting && !sceneUnloaded && Replica.CoopRecovery.Hold(hostLeft: false);
+        UI.CoopAccess.Clear(reconnecting);
+        World.LandClient.Reset();
+        Replica.ReplicaTradeHost.Clear();
+        Replica.ReplicaTradeClient.Clear();
         ClearHomeSaves();
         OnlineSave = null;
         if (!LocalServerRunning) SteamRoomDirectory.Stop();
@@ -329,6 +339,7 @@ public static class RimSphereRuntime
         ServerWorldParams = null;
         ServerWorldNeedsSetup = false;
         ServerRequiredMods = new();
+        LastHostModMismatch = null;
         AllowedClientOptionalMods = 0;
         Players = new();
         Settlements = new();
@@ -336,12 +347,11 @@ public static class RimSphereRuntime
         ExchangeOffers = new();
         ChatHistory.Clear();
         UI.ChatAlerts.Clear();
-        UI.CoopAccess.Clear();
         Replica.CoopSelections.Clear();
         World.WorldPointers.Clear();
         World.TravelSync.Disconnect();
         Replica.ReplicaHostSampler.ClearAll();
-        Replica.ReplicaClientManager.CloseReplica(notifyServer: false, sceneUnloaded: sceneUnloaded);
+        if (!hold) Replica.ReplicaClientManager.CloseReplica(notifyServer: false, sceneUnloaded: sceneUnloaded);
     }
 
     /// <summary>Called once per frame on RimWorld's main thread via Harmony Root.Update postfix.</summary>
@@ -355,10 +365,12 @@ public static class RimSphereRuntime
         Replica.ReplicaClientManager.MeasureViewerFrame();
         Transport.DrainEvents(HandleTransportEvent, maxPerTick: 48,
             recoverStale: Replica.ReplicaClientManager.HasActiveReplica);
+        Replica.CoopRecovery.Tick();
         Replica.ReplicaClientManager.FlushMotion();
         Transport.DrainPreviews(Replica.ReplicaClientManager.ApplyPreview);
         if (IsConnected && !LongEventHandler.AnyEventNowOrWaiting)
         {
+            World.LandClient.Update();
             if (HomeSaves != null && Current.ProgramState == ProgramState.Playing)
             {
                 PendingWorldCreationFlow = false;
@@ -370,9 +382,11 @@ public static class RimSphereRuntime
         Replica.ReplicaClientManager.TickFrameBudgetAndInterpolation();
         Replica.ReplicaFrameMonitor.AfterPlayback();
         Replica.ReplicaItemSync.FlushForbid();
-        if (IsConnected && !WaitingForSave && !LongEventHandler.AnyEventNowOrWaiting)
+        if (IsConnected && !Replica.CoopRecovery.Waiting && !WaitingForSave && !LongEventHandler.AnyEventNowOrWaiting)
         {
             Replica.CoopSelections.Tick();
+            Replica.ReplicaTradeHost.Tick();
+            Replica.ReplicaTradeClient.Tick();
             World.WorldPointers.Tick();
             World.TravelSync.Tick();
             if (Replica.ReplicaClientManager.HasActiveReplica)
@@ -419,7 +433,7 @@ public static class RimSphereRuntime
                 Messages.Message(LastStatusMessage, MessageTypeDefOf.NeutralEvent, false);
         }
 
-        if (IsConnected && !WaitingForSave && Current.ProgramState == ProgramState.Playing && Current.Game != null)
+        if (IsConnected && !Replica.CoopRecovery.Waiting && !WaitingForSave && Current.ProgramState == ProgramState.Playing && Current.Game != null)
         {
             Replica.ReplicaHostSampler.TickSample();
 
@@ -448,7 +462,10 @@ public static class RimSphereRuntime
                 // Manual teardown already cleared the session. Keep a rejection reason visible, too.
                 if (_manualDisconnect) break;
                 bool wasWelcomed = Welcomed;
-                ClearSession(sceneUnloaded: Current.ProgramState == ProgramState.Entry && Current.Game == null);
+                int delaySec = RimSphereMod.Settings.AutoReconnectOnLoad
+                    ? ReconnectPolicy.DelaySeconds(wasWelcomed, _reconnectAttempts) : 0;
+                ClearSession(sceneUnloaded: Current.ProgramState == ProgramState.Entry && Current.Game == null,
+                    reconnecting: delaySec > 0);
 
                 if (!_manualDisconnect && LocalServerRunning && _localAutoConnectRetriesRemaining > 0)
                 {
@@ -463,13 +480,13 @@ public static class RimSphereRuntime
                 RimSphereLog.Warn("CLIENT", LastStatusMessage);
                 // Only auto-reconnect if a session had actually completed handshake before dropping;
                 // never loop forever on initial connection failures (e.g. proxy/wrong port/CF orange cloud).
-                if (wasWelcomed && !_manualDisconnect && RimSphereMod.Settings.AutoReconnectOnLoad && _reconnectAttempts < 5)
+                if (delaySec > 0)
                 {
-                    float delaySec = _reconnectAttempts switch { 0 => 5f, 1 => 15f, _ => 30f };
                     _reconnectAttempts++;
                     _nextAutoReconnectRealtime = UnityEngine.Time.realtimeSinceStartup + delaySec;
                     LastStatusMessage += $"（将在 {delaySec:0} 秒后自动重连 #{_reconnectAttempts}）";
                 }
+                else _reconnectAttempts = 0;
                 if (!wasWelcomed)
                     Messages.Message(LastStatusMessage, MessageTypeDefOf.RejectInput, false);
                 else if (Current.ProgramState == ProgramState.Playing)
@@ -486,6 +503,9 @@ public static class RimSphereRuntime
     {
         switch (packet)
         {
+            case LandPacket land:
+                World.LandClient.Receive(land);
+                break;
             case ManagedSavePacket managed:
                 OnlineSave?.Receive(managed);
                 break;
@@ -506,6 +526,7 @@ public static class RimSphereRuntime
                 _serverLocked = welcome.RequiresPassword || _lastPassword.Length > 0;
                 ServerBlockDevMode = welcome.ServerBlockDevMode;
                 LocalPlayerId = welcome.AssignedPlayerId;
+                UI.CoopAccess.CheckOwner(LocalPlayerId);
                 UI.ChatAlerts.Clear();
                 Replica.CoopSelections.Clear();
                 LocalRole = welcome.Role;
@@ -539,6 +560,7 @@ public static class RimSphereRuntime
                 }
 
                 LastStatusMessage = $"已连接到「{ServerName}」";
+                World.LandClient.Connect(welcome.SupportsLand);
                 string roleName = FormatRoleName(LocalRole);
                 RimSphereLog.Info("CLIENT", $"握手成功：{ServerName}（角色={LocalRole}，放行纯客户端Mod={AllowedClientOptionalMods}，待创世={ServerWorldNeedsSetup}）");
                 string devNote = ServerBlockDevMode && LocalRole >= PlayerRole.Admin
@@ -546,7 +568,7 @@ public static class RimSphereRuntime
                     : ServerBlockDevMode ? "，已禁止使用开发者模式" : "";
                 AddSystemChat($"已连接服务器「{ServerName}」（身份：{roleName}{devNote}，已放行纯 UI/汉化 Mod：{AllowedClientOptionalMods} 个）");
 
-                if (WaitingForSave) break;
+                if (WaitingForSave || Replica.CoopRecovery.Waiting) break;
                 if (Current.ProgramState == ProgramState.Playing)
                 {
                     RegisterOrSyncLocalHomeSettlement();
@@ -559,6 +581,10 @@ public static class RimSphereRuntime
                 break;
 
             case RejectPacket reject:
+                if (Replica.CoopRecovery.Waiting) Replica.ReplicaClientManager.CloseReplica(notifyServer: false);
+                UI.CoopAccess.Clear();
+                _nextAutoReconnectRealtime = 0;
+                _reconnectAttempts = 0;
                 _manualDisconnect = true;
                 PendingWorldCreationFlow = false;
                 IsConnecting = false;
@@ -585,6 +611,7 @@ public static class RimSphereRuntime
                     UI.CoopAccess.UpdateTools();
                 }
                 UI.CoopAccess.UpdatePlayers(Players);
+                Replica.CoopRecovery.RosterChanged();
                 Replica.CoopSelections.UpdatePlayers(Players);
                 Replica.ReplicaClientManager.OnPlayerListUpdated(Players);
                 break;
@@ -603,6 +630,21 @@ public static class RimSphereRuntime
                 break;
 
             case ServerNoticePacket notice:
+                if (notice.Code is "KICKED" or "MOD_BLOCKED" or "DUPLICATE_LOGIN")
+                {
+                    Disconnect(notice.Message);
+                    Messages.Message(notice.Message, MessageTypeDefOf.RejectInput, false);
+                    break;
+                }
+                if (notice.Code == "HOST_LEFT_COLONY" && Replica.CoopRecovery.Hold(hostLeft: true))
+                    break;
+                if (notice.Code == "LAND_CONFLICT")
+                {
+                    Disconnect(notice.Message);
+                    Messages.Message("殖民地登记失败，已断开联机，保留本地存档。" + notice.Message,
+                        MessageTypeDefOf.RejectInput, false);
+                    break;
+                }
                 if (string.Equals(notice.Code, "DEVMODE_POLICY", StringComparison.OrdinalIgnoreCase))
                 {
                     ServerBlockDevMode = notice.Message == "1";
@@ -737,6 +779,7 @@ public static class RimSphereRuntime
                 break;
 
             case RemoteReplyPacket remoteReply:
+                if (Replica.ReplicaTradeClient.Receive(remoteReply)) break;
                 Control.RemoteControlClient.OnRemoteReply(remoteReply);
                 break;
 
@@ -753,8 +796,10 @@ public static class RimSphereRuntime
                 break;
 
             case CoopJoinDecisionPacket coopDec:
+                if (!Replica.CoopRecovery.Accept(coopDec)) break;
                 if (coopDec.Approved)
                 {
+                    LastHostModMismatch = null;
                     UI.CoopAccess.Joined(coopDec);
                     RimSphereLog.Info("CLIENT", $"房主已同意加入「{coopDec.TargetSettlementKey}」共管，准备进入实时画面");
                     AddSystemChat($"房主已同意你加入「{coopDec.TargetSettlementKey}」共管，正在同步实时镜像地图...");
@@ -764,7 +809,16 @@ public static class RimSphereRuntime
                 else
                 {
                     RimSphereLog.Warn("CLIENT", $"共管申请被拒绝：{coopDec.Reason}");
-                    Messages.Message($"共管申请被拒绝：{coopDec.Reason}", MessageTypeDefOf.RejectInput, false);
+                    if (coopDec.HostRequiredMods.Count > 0 || coopDec.BlockedModIds.Count > 0)
+                    {
+                        RememberHostModMismatch(coopDec.Reason, coopDec.HostRequiredMods, coopDec.BlockedModIds);
+                        Find.WindowStack?.Add(new UI.Dialog_ModMismatch(
+                            coopDec.Reason, coopDec.HostRequiredMods, coopDec.BlockedModIds, targetLabel: "房主"));
+                    }
+                    else
+                    {
+                        Messages.Message($"共管申请被拒绝：{coopDec.Reason}", MessageTypeDefOf.RejectInput, false);
+                    }
                 }
                 break;
         }
@@ -778,7 +832,7 @@ public static class RimSphereRuntime
 
     public static void RequestCoopJoin(string targetSettlementKey)
     {
-        if (!IsConnected || string.IsNullOrWhiteSpace(targetSettlementKey)) return;
+        if (!IsConnected || Replica.CoopRecovery.Waiting || string.IsNullOrWhiteSpace(targetSettlementKey)) return;
         float now = UnityEngine.Time.realtimeSinceStartup;
         if (now - _lastCoopJoinRequestAt < 2f &&
             string.Equals(_lastCoopJoinRequestKey, targetSettlementKey, StringComparison.OrdinalIgnoreCase))
@@ -791,8 +845,9 @@ public static class RimSphereRuntime
         Transport.Send(new CoopJoinRequestPacket
         {
             SupportsCompactRoutes = true,
+            SupportsModAlignList = true,
             TargetSettlementKey = targetSettlementKey,
-            Message = "Requesting co-op join"
+            Message = Replica.CoopRecovery.StartVisit(targetSettlementKey)
         });
         Messages.Message("已向目标殖民地房主发送共管加入申请，请等待对方确认...", MessageTypeDefOf.NeutralEvent, false);
     }
@@ -911,12 +966,13 @@ public static class RimSphereRuntime
     internal static void RegisterOrSyncLocalHomeSettlement(bool mapChanged)
     {
         if (WaitingForSave) return;
-        if (Replica.ReplicaClientManager.ShouldIsolatePureCoopReplica) return;
+        if (ActiveMode == PlayMode.PureCoop || Replica.ReplicaClientManager.ShouldIsolatePureCoopReplica) return;
         var world = Current.Game?.World;
         if (!IsConnected || world == null) return;
         Map? map = UI.ColonyName.FindLocalHomeMap();
         MapParent? home = map?.Parent ?? UI.ColonyName.FindLocalHomeParent();
         if (home == null || !home.Tile.Valid) return;
+        if (!World.LandClient.IsHome(home, map)) return;
 
         var comp = Current.Game?.GetComponent<RimSphereGameComponent>();
         if (comp != null && ActiveMode == PlayMode.Independent)
@@ -937,7 +993,7 @@ public static class RimSphereRuntime
             ServerWorldNeedsSetup = false;
             RimSphereLog.Info("CLIENT", $"已上传首位玩家世界参数：种子={worldSetup.SeedString}，叙事者={worldSetup.StorytellerDefName}，地图={worldSetup.DefaultMapSize}");
         }
-        Transport.Send(new SettlementRegisterPacket
+        World.LandClient.Register(new SettlementRegisterPacket
         {
             SettlementKey = key,
             SettlementName = _registeredName,
@@ -953,10 +1009,11 @@ public static class RimSphereRuntime
 
     private static void SendColonyHeartbeatIfReady()
     {
-        if (Replica.ReplicaClientManager.ShouldIsolatePureCoopReplica) return;
+        if (ActiveMode == PlayMode.PureCoop || Replica.ReplicaClientManager.ShouldIsolatePureCoopReplica) return;
         Map? map = UI.ColonyName.FindLocalHomeMap();
         MapParent? home = map?.Parent ?? UI.ColonyName.FindLocalHomeParent();
         if (home == null || !home.Tile.Valid) return;
+        if (!World.LandClient.IsHome(home, map)) return;
 
         Map? effectiveMap = map ?? home.Map;
         int tileId = home.Tile.tileId;

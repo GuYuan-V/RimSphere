@@ -184,6 +184,7 @@ internal static class ReplicaCancelSelection
     internal static bool Prefix(Thing __0)
     {
         if (__0?.Map is not { } map || !ReplicaClientManager.IsReplicaMap(map)) return true;
+        if (__0 is Pawn animal && WildlifeOrders.Cancel(animal)) return false;
         if (!RimSphereRuntime.IsConnected || map != Find.CurrentMap || !ReplicaClientManager.CurrentReplica(map))
             return false;
         if (!ReplicaClientManager.TryGetRemoteId(__0, out int id))

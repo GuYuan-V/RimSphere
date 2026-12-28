@@ -365,6 +365,15 @@ public sealed class MapSnapshotData
         w.WriteVarInt32(HostLayerId);
         w.WriteBool(HostRenderWorld);
         GridRleCodec.WriteUInt16Rle(w, FoundationGrid);
+        if (ColonyStatus?.Pawns is { } details)
+        {
+            var profiles = details.Rows.Where(p => p.Profile.Length is > 0 and <= ReplicaPawns.MaxProfileBytes).ToList();
+            if (profiles.Count > 0)
+            {
+                w.WriteByte(0xD3);
+                w.WriteList(profiles, static (b, row) => { b.WriteVarInt32(row.PawnId); b.WriteBytes(row.Profile); });
+            }
+        }
         return w.ToArray();
     }
 
@@ -434,6 +443,18 @@ public sealed class MapSnapshotData
             snap.HostLayerId = r.ReadVarInt32();
             snap.HostRenderWorld = r.ReadBool();
             snap.FoundationGrid = GridRleCodec.ReadUInt16Rle(ref r);
+            if (r.Remaining > 0 && r.ReadByte() == 0xD3)
+            {
+                int count = r.ReadListCount();
+                if (count > 512) throw new InvalidDataException("Too many pawn profiles.");
+                for (int i = 0; i < count; i++)
+                {
+                    int id = r.ReadVarInt32();
+                    byte[] profile = r.ReadBytes();
+                    if (profile.Length > ReplicaPawns.MaxProfileBytes) throw new InvalidDataException("Oversized pawn profile.");
+                    if (snap.ColonyStatus?.Pawns?.Rows.Find(p => p.PawnId == id) is { } row) row.Profile = profile;
+                }
+            }
         }
 
         return snap;
@@ -488,7 +509,10 @@ public enum MapDeltaEventKind : byte
     MiningPage = 14,
     PowerDevice = 15,
     PowerCircuit = 16,
-    NeedLevel = 17
+    NeedLevel = 17,
+    PawnProfile = 18,
+    PawnScribeHydrate = 19,
+    ColonyFactionName = 20
 }
 
 public sealed class MapDeltaEvent

@@ -26,7 +26,7 @@ internal static class ComponentFields
 {
     private sealed record Switch(FieldInfo Button, FieldInfo State);
     private sealed record Rule(long Schema, FieldInfo[] Fields, Switch[] Switches);
-    private sealed class Cursor { public int People, Buildings, Items; }
+    private sealed class Cursor { public int People, Buildings, NonColonistBuildings, Items; }
     private static readonly ConditionalWeakTable<Map, Cursor> Cursors = new();
     private static readonly Dictionary<Type, Rule[]> Rules = new();
 
@@ -126,8 +126,9 @@ internal static class ComponentFields
     {
         var c = initial ? new Cursor() : Cursors.GetOrCreateValue(map);
         int cap = initial ? ReplicaFields.MaxComponents : 768;
-        Visit(map.mapPawns.SpawnedPawnsInFaction(Faction.OfPlayer), ref c.People, 128, cap / 4);
-        Visit(map.listerBuildings.allBuildingsColonist, ref c.Buildings, 768, cap * 3 / 4);
+        Visit(map.mapPawns.AllPawnsSpawned, ref c.People, 128, cap / 4);
+        Visit(map.listerBuildings.allBuildingsColonist, ref c.Buildings, 768, cap * 5 / 8);
+        Visit(map.listerBuildings.allBuildingsNonColonist, ref c.NonColonistBuildings, 512, cap * 7 / 8);
         Visit(map.listerThings.ThingsInGroup(ThingRequestGroup.HaulableEver), ref c.Items, 512, cap);
 
         void Visit<T>(IReadOnlyList<T> all, ref int start, int batch, int limit) where T : Thing

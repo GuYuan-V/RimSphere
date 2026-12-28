@@ -43,6 +43,9 @@ public sealed class ClientSession
     internal bool SupportsMotion;
     internal bool SupportsWalkRoutes;
     internal bool SupportsRoomInfo;
+    internal bool WantsLand;
+    internal (HomeTile Site, int Request, long Until)? PendingLand;
+    internal readonly TokenBucketRateLimiter LandRate = new(6, 3);
     internal bool TravelReady;
     internal readonly TokenBucketRateLimiter TravelRate = new(8, 6);
     internal bool WorldPointerReady;
@@ -736,6 +739,8 @@ public sealed partial class RimSphereServerHost : IAsyncDisposable
             foreach (var session in _sessionsByPlayerId.Values)
             {
                 session.Connection.TryEnqueueEncoded(emptySettlements);
+                session.PendingLand = null;
+                if (session.WantsLand) session.Connection.TryEnqueue(new LandPacket { Op = LandOp.Directory });
                 session.Connection.TryEnqueueEncoded(emptyDip);
                 session.Connection.TryEnqueueEncoded(emptyEx);
                 session.Connection.TryEnqueueEncoded(notice);
@@ -869,7 +874,9 @@ public sealed partial class RimSphereServerHost : IAsyncDisposable
         TriggerDirectoryRefresh();
 
         int kicked = EnforceBlockedModsOnConnectedClients();
+        int ended = RecheckCoopMods();
         string extra = kicked > 0 ? $"，已断开 {kicked} 名使用了禁用模组的玩家" : "";
+        if (ended > 0) extra += $"，已结束 {ended} 个模组不一致的共管连接";
         return (true, saved ? $"服务器设置已保存并实时生效{reqModMsg}{extra}。" : $"服务器设置已实时生效（当前未绑定配置文件）{reqModMsg}{extra}。");
     }
 
@@ -918,14 +925,18 @@ public sealed partial class RimSphereServerHost : IAsyncDisposable
             session.Connection.TryEnqueueEncoded(frame);
     }
 
-    public void BroadcastSettlementList()
+    public void BroadcastSettlementList(bool landChanged = false)
     {
         lock (_streamChanges)
         {
             if (_cts.IsCancellationRequested) return;
             var frame = FrameCodec.Encode(CurrentSettlementList());
+            EncodedFrame? land = null;
             foreach (var session in _sessionsByPlayerId.Values)
+            {
                 session.Connection.TryEnqueueEncoded(frame);
+                if (landChanged && session.WantsLand) session.Connection.TryEnqueueEncoded(land ??= LandDirectory());
+            }
         }
     }
 
@@ -1250,6 +1261,7 @@ public sealed partial class RimSphereServerHost : IAsyncDisposable
             RequiresPassword = hello.SupportsRoomInfo && !string.IsNullOrEmpty(Config.Password),
             SupportsWorldPointer = hello.SupportsRoomInfo,
             SupportsTravel = hello.SupportsRoomInfo,
+            SupportsLand = true,
             ManagedSaves = session.Saves.Required,
             ServerBlockDevMode = Config.BlockDevMode,
             WorldNeedsSetup = worldNeedsSetup,
@@ -1307,6 +1319,11 @@ public sealed partial class RimSphereServerHost : IAsyncDisposable
 
     private void DispatchAuthenticatedPacket(ClientSession session, IPacket packet)
     {
+        if (packet is LandPacket land)
+        {
+            HandleLand(session, land);
+            return;
+        }
         if (packet is ManagedSavePacket save)
         {
             if (session.Saves.Required) HandleManagedSave(session,save);
@@ -1552,14 +1569,34 @@ public sealed partial class RimSphereServerHost : IAsyncDisposable
                 _sessionsByPlayerId.TryGetValue(viewer, out var session) ? session.Connection : null;
     }
 
-    private void RegisterColony(ClientSession session, SettlementRegisterPacket reg)
+    private void RegisterColony(ClientSession session, SettlementRegisterPacket reg, IReadOnlyList<LandClaim>? homes = null)
     {
         lock (_streamChanges)
         {
             if (!_sessionsByPlayerId.TryGetValue(session.PlayerId, out var current) || current != session) return;
+            bool initialize = reg.WorldSetup != null && !IsWorldInitialized;
+            SettlementInfoDto row;
+            try
+            {
+                if (ReservedByOther(session, new(reg.LayerId, reg.TileId)) ||
+                    homes?.Any(h => ReservedByOther(session, h.Site)) == true)
+                    throw new LandConflictException("有其他玩家正在此地建家，请另选地块。");
+                row = Database.UpsertSettlement(session.PlayerId, session.DisplayName, reg, Config.NewColonyProtectionHours, homes);
+            }
+            catch (LandConflictException ex)
+            {
+                session.Connection.TryEnqueue(new ServerNoticePacket
+                {
+                    Code = "LAND_CONFLICT", Message = ex.Message, IsWarning = true
+                });
+                return;
+            }
+            if (session.PendingLand is { } pending &&
+                (pending.Site == new HomeTile(reg.LayerId, reg.TileId) || homes?.Any(h => h.Site == pending.Site) == true))
+                session.PendingLand = null;
             bool worldJustLocked = false;
             WorldParamsDto? lockedWorld = null;
-            if (!IsWorldInitialized && reg.WorldSetup != null)
+            if (initialize && reg.WorldSetup != null)
             {
                 lockedWorld = SanitizeWorldSetup(reg.WorldSetup);
                 Config.WorldParams = lockedWorld;
@@ -1570,19 +1607,6 @@ public sealed partial class RimSphereServerHost : IAsyncDisposable
                     $"Initialized server world: seed='{lockedWorld.SeedString}', coverage={lockedWorld.PlanetCoverage:P0}, storyteller='{lockedWorld.StorytellerDefName}', difficulty='{lockedWorld.DifficultyDefName}', mapSize={lockedWorld.DefaultMapSize}.");
                 _log($"[RimSphere.Server] 世界参数已由首位玩家「{session.DisplayName}」初始化并锁定：{FormatWorldSummary()}");
             }
-            var row = Database.UpsertSettlement(session.PlayerId, session.DisplayName, reg, Config.NewColonyProtectionHours);
-            // An existing key may belong to a different player. Upsert returns
-            // the original row in that case rather than transferring ownership.
-            if (row.OwnerPlayerId != session.PlayerId ||
-                (_settlementOwners.TryGetValue(row.SettlementKey, out var owner) && owner != session.PlayerId))
-            {
-                session.Connection.TryEnqueue(new ServerNoticePacket
-                {
-                    Code = "COLONY_OWNER", Message = "无法登记其他玩家的殖民地。", IsWarning = true
-                });
-                return;
-            }
-
             bool changed = session.Hosting?.Key != row.SettlementKey;
             bool notifiedAny = false;
             if (changed)
@@ -1631,7 +1655,7 @@ public sealed partial class RimSphereServerHost : IAsyncDisposable
                         _sessionsByPlayerId.ContainsKey(battle.AttackerPlayerId))
                         StartViewing(row.SettlementKey, battle.AttackerPlayerId);
             }
-            BroadcastSettlementList();
+            BroadcastSettlementList(landChanged: true);
             if (worldJustLocked && lockedWorld != null)
             {
                 var lockedFrame = FrameCodec.Encode(new ServerNoticePacket
@@ -1680,6 +1704,7 @@ public sealed partial class RimSphereServerHost : IAsyncDisposable
 
     private void DropSessionViews(ClientSession session)
     {
+        session.PendingLand = null;
         if (session.WorldPointerVisible) BroadcastWorldPointer(session, new WorldPointerPacket());
         session.PendingCoopKey = string.Empty;
         session.SilentInspectKeys.Clear();
@@ -1931,6 +1956,60 @@ public sealed partial class RimSphereServerHost : IAsyncDisposable
         _coopRejectCooldownUntil[CoopCooldownKey(playerId, settlementKey)] = now + sec * 1000L;
     }
 
+    // Dedicated servers can have an empty required list. A live colony still
+    // has a concrete set of gameplay defs that a managing client must share.
+    private string? CoopModMismatch(ClientSession host, ClientSession guest)
+    {
+        if (!Config.EnforceModPolicy) return null;
+        if (host.ActiveMods.Count == 0 && guest.ActiveMods.Count != 0)
+            return "未收到房主的运行模组清单，请房主重新连接。";
+        var report = ModPolicyEvaluator.Evaluate(host.ActiveMods, guest.ActiveMods, Config.ModPolicy,
+            guest.Role >= PlayerRole.Admin, guest.PlayerId);
+        if (report.IsCompatible) return null;
+        static string ShortId(ModDescriptor mod)
+        {
+            string id = mod.NormalizedId;
+            return new string(id.Where(c => char.IsLetterOrDigit(c) || c is '-' or '.' or '_').Take(72).ToArray());
+        }
+        var parts = new List<string>();
+        void Add(string text, IEnumerable<ModDescriptor> mods)
+        {
+            var ids = mods.Take(3).Select(ShortId).ToArray();
+            if (ids.Length != 0) parts.Add(text + string.Join("、", ids));
+        }
+        Add("缺少 ", report.MissingCoreMods);
+        Add("多出 ", report.ExtraCoreMods);
+        Add("版本或内容不同 ", report.DifferentMods.Select(pair => pair.Host));
+        Add("已禁用 ", report.BlockedMods);
+        if (report.DuplicateModIds.Count > 0)
+            parts.Add("重复启用 " + string.Join("、", report.DuplicateModIds.Take(3)));
+        if (report.OrderDiffs.Count > 0)
+            parts.Add($"加载顺序不同（共 {report.OrderDiffs.Count} 处，如 {string.Join("、", report.OrderDiffs.Take(3).Select(d => ShortId(d.Mod)))}）");
+        else if (report.CoreOrderMismatch && report.DuplicateModIds.Count == 0)
+            parts.Add("加载顺序不同或重复启用");
+        return $"与房主的玩法模组不一致（{string.Join("，", parts)}）。请调整并重启游戏后再加入。";
+    }
+
+    private int RecheckCoopMods()
+    {
+        if (!Config.EnforceModPolicy) return 0;
+        int ended = 0;
+        lock (_streamChanges)
+        {
+            foreach (var guest in _sessionsByPlayerId.Values)
+            {
+                string key = guest.ApprovedCoopKey;
+                if (!guest.IsManaging(key) || !TryGetLiveHost(key, out var host) ||
+                    CoopModMismatch(host, guest) is not { } reason) continue;
+                StopViewing(key, guest.PlayerId);
+                guest.Connection.TryEnqueue(new ServerNoticePacket { Code = "COOP_KICKED", Message = reason, IsWarning = true });
+                ended++;
+            }
+        }
+        if (ended > 0) BroadcastPlayerList();
+        return ended;
+    }
+
     private void HandleCoopJoinRequest(ClientSession requester, CoopJoinRequestPacket req)
     {
         lock (_streamChanges)
@@ -1949,6 +2028,28 @@ public sealed partial class RimSphereServerHost : IAsyncDisposable
                 return;
             }
             string targetKey = owner.Hosting.Key;
+            if (CoopModMismatch(owner, requester) is { } mismatch)
+            {
+                var decision = new CoopJoinDecisionPacket
+                {
+                    TargetSettlementKey = targetKey,
+                    RequesterPlayerId = requester.PlayerId,
+                    Approved = false,
+                    Reason = mismatch
+                };
+                if (req.SupportsModAlignList && owner.ActiveMods.Count > 0)
+                {
+                    decision.HostRequiredMods = owner.ActiveMods
+                        .Where(m => !ModPolicyEvaluator.IsClientOptional(m, Config.ModPolicy))
+                        .OrderBy(m => m.LoadOrderIndex)
+                        .Take(2048)
+                        .ToList();
+                    decision.BlockedModIds = Config.ModPolicy.GetEffectiveBlockedModsForPlayer(
+                        requester.PlayerId, requester.Role >= PlayerRole.Admin);
+                }
+                requester.Connection.TryEnqueue(decision);
+                return;
+            }
             if (requester.IsManaging(targetKey))
             {
                 requester.Connection.TryEnqueue(new CoopJoinDecisionPacket
@@ -2010,6 +2111,11 @@ public sealed partial class RimSphereServerHost : IAsyncDisposable
                 !StringComparer.OrdinalIgnoreCase.Equals(requester.PendingCoopKey, dec.TargetSettlementKey)) return;
             requester.PendingCoopKey = string.Empty;
             bool hostRejected = !dec.Approved;
+            if (dec.Approved && CoopModMismatch(host, requester) is { } mismatch)
+            {
+                dec.Approved = false;
+                dec.Reason = mismatch;
+            }
             if (dec.Approved && current.Hosting?.Open != true)
             {
                 dec.Approved = false;
@@ -2436,6 +2542,8 @@ public sealed partial class RimSphereServerHost : IAsyncDisposable
     {
         RemoteCommandKind.DeveloperSpawn or RemoteCommandKind.DeveloperNeed or RemoteCommandKind.DeveloperBuild or
             RemoteCommandKind.GodHandMove => perms.HasFlag(ColonyPermissionFlags.DeveloperTools) && cmd.ValidDeveloperAction(),
+        RemoteCommandKind.RefreshColonyPanels when TradePanel.IsRequest(cmd) && cmd.Label != "view" =>
+            perms.HasFlag(ColonyPermissionFlags.View) && TradePanel.CanEdit(perms),
         RemoteCommandKind.RefreshColonyPanels or RemoteCommandKind.QueryComponents => perms.HasFlag(ColonyPermissionFlags.View),
         RemoteCommandKind.EditZone when cmd.ZoneEdit is { RequiresPawnControl: true } area
             => perms.CanControlHostPawns() && cmd.PawnIds.Count == 1 &&
