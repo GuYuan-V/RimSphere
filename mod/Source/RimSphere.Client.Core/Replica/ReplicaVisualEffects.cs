@@ -192,9 +192,13 @@ internal static class ReplicaVisualEffects
     {
         public static void Prefix(Map ___map)
         {
-            if (!ReplicaClientManager.ShouldIsolatePureCoopReplica || ___map != Find.CurrentMap ||
-                !ReplicaClientManager.IsReplicaMap(___map) || ___map.Parent != ReplicaClientManager.ActiveParent ||
-                ___map.Disposed) return;
+            if (!ReplicaClientManager.IsReplicaMap(___map))
+            {
+                if (scene != null && ___map == Find.CurrentMap) Clear();
+                return;
+            }
+            if (___map != Find.CurrentMap || ___map.Parent != ReplicaClientManager.ActiveParent || ___map.Disposed)
+                return;
 
             if (scene != null && scene.Map != ___map) Clear();
             var view = scene ??= new Scene(___map);
@@ -263,7 +267,7 @@ internal static class ReplicaVisualEffects
     private static class Flame
     {
         private static bool InView(Thing? thing) =>
-            scene != null && thing != null && ReplicaClientManager.ShouldIsolatePureCoopReplica &&
+            scene != null && thing != null && ReplicaClientManager.IsReplicaMap(scene.Map) &&
             thing.MapHeld == scene.Map && scene.Map == Find.CurrentMap;
 
         // DisplayTick deliberately waits for the host. Only this graphic needs
@@ -306,7 +310,7 @@ internal static class ReplicaVisualEffects
         public static void Prefix(Map ___parent, DrawBatch ___drawBatch)
         {
             if (scene == null || ___parent != scene.Map || ___parent != Find.CurrentMap ||
-                !ReplicaClientManager.ShouldIsolatePureCoopReplica || scene.Flames.Count == 0) return;
+                !ReplicaClientManager.IsReplicaMap(scene.Map) || scene.Flames.Count == 0) return;
             try
             {
                 foreach (var (position, size, id) in scene.Flames)

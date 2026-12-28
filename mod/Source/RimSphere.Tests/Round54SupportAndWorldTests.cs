@@ -742,6 +742,164 @@ public sealed class Round54SupportAndWorldTests
         Assert.Equal(new byte[] { 11, 22, 33, 44 }, delivered.PayloadBlob);
     }
 
+    [Fact]
+    public async Task Diplomacy_SetHostileAndSetPeace_TogglesImmediatelyAndRespectsAllowPvpWar()
+    {
+        var cfg = new ServerConfig
+        {
+            ServerName = "PvP Toggle Test",
+            BindAddress = "127.0.0.1",
+            Port = 0,
+            DatabasePath = ":memory:",
+            EnforceModPolicy = false,
+            AllowPvpWar = false,
+            NewColonyProtectionHours = 0,
+            WarPrepMinutes = 0
+        };
+
+        await using var server = new RimSphereServerHost(cfg, _ => { });
+        server.Start();
+
+        using var a = new RimSphereClientTransport();
+        using var b = new RimSphereClientTransport();
+        WelcomePacket? wa = null, wb = null;
+        ServerNoticePacket? aErr = null;
+        DiplomacyStatePacket? lastDip = null;
+        TransferResultPacket? warRes = null;
+
+        void Drain()
+        {
+            a.DrainEvents(ev =>
+            {
+                if (ev.PacketData is WelcomePacket w) wa = w;
+                else if (ev.PacketData is ServerNoticePacket n && n.Code == "DIPLOMACY_ERR") aErr = n;
+                else if (ev.PacketData is DiplomacyStatePacket d) lastDip = d;
+                else if (ev.PacketData is TransferResultPacket r) warRes = r;
+            });
+            b.DrainEvents(ev =>
+            {
+                if (ev.PacketData is WelcomePacket w) wb = w;
+            });
+        }
+
+        a.Connect("127.0.0.1", server.BoundPort, new HelloPacket { GameVersion = "1.7.5041", DisplayName = "Alpha" });
+        b.Connect("127.0.0.1", server.BoundPort, new HelloPacket { GameVersion = "1.7.5041", DisplayName = "Beta" });
+        await WaitUntilAsync(() => { Drain(); return wa != null && wb != null; }, 4000);
+
+        b.Send(new SettlementRegisterPacket { SettlementKey = "stl_beta", SettlementName = "BetaBase", TileId = 200 });
+        await WaitUntilAsync(() => server.Database.GetAllSettlements().Any(s => s.SettlementKey == "stl_beta"), 3000);
+
+        // AllowPvpWar == false MUST reject SetHostile and WarAttackRequestPacket.
+        a.Send(new DiplomacyActionPacket { TargetPlayerId = wb!.AssignedPlayerId, Action = DiplomacyActionKind.SetHostile });
+        await WaitUntilAsync(() => { Drain(); return aErr != null; }, 3000);
+        Assert.NotNull(aErr);
+        Assert.NotEqual(DiplomacyRelation.Hostile, server.Database.GetRelationBetween(wa!.AssignedPlayerId, wb.AssignedPlayerId));
+
+        a.Send(new WarAttackRequestPacket
+        {
+            ClientNonce = "atk_blocked_1",
+            TargetPlayerId = wb.AssignedPlayerId,
+            TargetSettlementKey = "stl_beta",
+            PawnUids = new List<string> { $"{wa.AssignedPlayerId}_p_1" },
+            Summary = "Squad",
+            PayloadBlob = new byte[] { 1 }
+        });
+        await WaitUntilAsync(() => { Drain(); return warRes != null; }, 3000);
+        Assert.Equal(TransferState.Rejected, warRes!.State);
+
+        // Enable AllowPvpWar -> SetHostile switches immediately, SetPeace switches back immediately.
+        server.Config.AllowPvpWar = true;
+        a.Send(new DiplomacyActionPacket { TargetPlayerId = wb.AssignedPlayerId, Action = DiplomacyActionKind.SetHostile });
+        await WaitUntilAsync(() =>
+        {
+            Drain();
+            return lastDip != null && lastDip.Pairs.Any(p => p.Relation == DiplomacyRelation.Hostile);
+        }, 3000);
+        Assert.Equal(DiplomacyRelation.Hostile, server.Database.GetRelationBetween(wa.AssignedPlayerId, wb.AssignedPlayerId));
+
+        a.Send(new DiplomacyActionPacket { TargetPlayerId = wb.AssignedPlayerId, Action = DiplomacyActionKind.SetPeace });
+        await WaitUntilAsync(() =>
+        {
+            Drain();
+            return lastDip != null && lastDip.Pairs.All(p => p.Relation != DiplomacyRelation.Hostile);
+        }, 3000);
+        Assert.Equal(DiplomacyRelation.Neutral, server.Database.GetRelationBetween(wa.AssignedPlayerId, wb.AssignedPlayerId));
+    }
+
+    [Fact]
+    public async Task RaidHelpAlert_TogglesSettlementHelpRequestedFlag()
+    {
+        var cfg = new ServerConfig
+        {
+            ServerName = "Aid Flag Test",
+            BindAddress = "127.0.0.1",
+            Port = 0,
+            DatabasePath = ":memory:",
+            EnforceModPolicy = false
+        };
+
+        await using var server = new RimSphereServerHost(cfg, _ => { });
+        server.Start();
+
+        using var host = new RimSphereClientTransport();
+        using var ally = new RimSphereClientTransport();
+        WelcomePacket? wHost = null, wAlly = null;
+        SettlementListPacket? lastList = null;
+        int alertPopups = 0;
+
+        void Drain()
+        {
+            host.DrainEvents(ev => { if (ev.PacketData is WelcomePacket w) wHost = w; });
+            ally.DrainEvents(ev =>
+            {
+                if (ev.PacketData is WelcomePacket w) wAlly = w;
+                else if (ev.PacketData is SettlementListPacket sl) lastList = sl;
+                else if (ev.PacketData is RaidHelpAlertPacket) alertPopups++;
+            });
+        }
+
+        host.Connect("127.0.0.1", server.BoundPort, new HelloPacket { GameVersion = "1.7.5041", DisplayName = "Host" });
+        ally.Connect("127.0.0.1", server.BoundPort, new HelloPacket { GameVersion = "1.7.5041", DisplayName = "Ally" });
+        await WaitUntilAsync(() => { Drain(); return wHost != null && wAlly != null; }, 4000);
+
+        host.Send(new SettlementRegisterPacket { SettlementKey = "stl_aid", SettlementName = "AidBase", TileId = 300 });
+        await WaitUntilAsync(() => { Drain(); return lastList?.Settlements.Any(s => s.SettlementKey == "stl_aid") == true; }, 3000);
+        Assert.False(lastList!.Settlements.Single(s => s.SettlementKey == "stl_aid").UnderRaid);
+
+        // Turn help ON -> UnderRaid becomes true AND ally receives popup alert.
+        host.Send(new RaidHelpAlertPacket
+        {
+            AlertId = "aid_1",
+            SettlementKey = "stl_aid",
+            SettlementName = "AidBase",
+            EnemyFactionLabel = "求援",
+            AllowDropPodAid = true
+        });
+        await WaitUntilAsync(() =>
+        {
+            Drain();
+            return alertPopups == 1 && lastList?.Settlements.Any(s => s.SettlementKey == "stl_aid" && s.UnderRaid) == true;
+        }, 3000);
+        Assert.Equal(1, alertPopups);
+        Assert.True(lastList!.Settlements.Single(s => s.SettlementKey == "stl_aid").UnderRaid);
+
+        // Turn help OFF -> UnderRaid becomes false and NO extra popup is fired.
+        host.Send(new RaidHelpAlertPacket
+        {
+            AlertId = "aid_2",
+            SettlementKey = "stl_aid",
+            SettlementName = "AidBase",
+            AllowDropPodAid = false
+        });
+        await WaitUntilAsync(() =>
+        {
+            Drain();
+            return lastList?.Settlements.Any(s => s.SettlementKey == "stl_aid" && !s.UnderRaid) == true;
+        }, 3000);
+        Assert.Equal(1, alertPopups);
+        Assert.False(lastList!.Settlements.Single(s => s.SettlementKey == "stl_aid").UnderRaid);
+    }
+
     private static async Task WaitUntilAsync(Func<bool> predicate, int timeoutMs)
     {
         long deadline = Environment.TickCount64 + timeoutMs;

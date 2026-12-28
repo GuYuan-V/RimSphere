@@ -36,6 +36,7 @@ public static class ServerConfigExport
         public int NewColonyProtectionHours { get; set; } = 24;
         public int WarPrepMinutes { get; set; } = 15;
         public int PostWarTruceHours { get; set; } = 12;
+        public bool AllowPvpWar { get; set; } = true;
         public int CombatLogGraceSeconds { get; set; } = 180;
         public int CombatLogReputationPenalty { get; set; } = 25;
         public int PostBattleProtectionHours { get; set; } = 24;
@@ -158,6 +159,7 @@ public static class ServerConfigExport
             NewColonyProtectionHours = Math.Clamp(src.NewColonyProtectionHours, 0, 720),
             WarPrepMinutes = Math.Clamp(src.WarPrepMinutes, 0, 1440),
             PostWarTruceHours = src.PostWarTruceHours,
+            AllowPvpWar = src.AllowPvpWar,
             CombatLogGraceSeconds = src.CombatLogGraceSeconds,
             CombatLogReputationPenalty = src.CombatLogReputationPenalty,
             PostBattleProtectionHours = src.PostBattleProtectionHours,

@@ -18,6 +18,7 @@ public sealed partial class RimSphereSettings : ModSettings
     public bool ShowOnlineHud = true;
     public bool OnlineHudCollapsed = false;
     public bool ShowReplicaBanner = true;
+    public bool PinReplicaBanner = false;
     public bool EnableViewportCache = true;
     public bool EnableMotionPreview = true;
     public bool EnableRoutePlayback = true;
@@ -51,6 +52,7 @@ public sealed partial class RimSphereSettings : ModSettings
         Scribe_Values.Look(ref ShowOnlineHud, "showOnlineHud", true);
         Scribe_Values.Look(ref OnlineHudCollapsed, "onlineHudCollapsed", false);
         Scribe_Values.Look(ref ShowReplicaBanner, "showReplicaBanner", true);
+        Scribe_Values.Look(ref PinReplicaBanner, "pinReplicaBanner", false);
         Scribe_Values.Look(ref EnableViewportCache, "enableViewportCache", true);
         Scribe_Values.Look(ref EnableMotionPreview, "enableMotionPreview", true);
         Scribe_Values.Look(ref EnableRoutePlayback, "enableRoutePlayback", true);
@@ -269,7 +271,7 @@ public sealed class RimSphereMod : Mod
         list.CheckboxLabeled(en ? "Sync decorative wild plants" : "同步野生装饰草木", ref Settings.SyncDecorativeWildPlants);
         list.GapLine();
         list.CheckboxLabeled(en ? "Show players and bandwidth" : "显示在线玩家和上传下载速度", ref Settings.ShowOnlineHud);
-        list.CheckboxLabeled(en ? "Show the co-op banner" : "显示共管地图顶部横条", ref Settings.ShowReplicaBanner);
+        list.CheckboxLabeled(en ? "Pin the top co-op banner (off = auto-hide to top edge)" : "顶部镜像横条固定显示（关闭则自动向上收起，悬停顶部中间展开）", ref Settings.PinReplicaBanner);
         list.CheckboxLabeled(en ? "Show other players’ selections" : "显示队友的选中框和名字", ref Settings.ShowPlayerSelections);
         list.CheckboxLabeled(en ? "Share world map pointers with other players" : "与同服玩家互相显示世界地图指针", ref Settings.ShareWorldPointers);
         list.CheckboxLabeled(en ? "Show chat notifications" : "收到聊天消息时弹出提示", ref Settings.ShowChatPopups);

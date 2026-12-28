@@ -1021,7 +1021,8 @@ public sealed class RimSphereMainTabWindow : MainTabWindow
                 if (Widgets.ButtonText(coopBtnRect, coopOpen ? "共管：已开放" : "共管：已关闭"))
                     RimSphereRuntime.ToggleLocalCoopOpen();
                 TooltipHandler.TipRegion(coopBtnRect, "开放后好友可申请加入并共同操作本基地。");
-                if (Widgets.ButtonText(actionRow.RightHalf().ContractedBy(2f, 0f), "遇袭一键呼救"))
+                if (Widgets.ButtonText(actionRow.RightHalf().ContractedBy(2f, 0f),
+                        Combat.RaidAidManager.IsLocalHelpActive ? "取消求援（求援中）" : "发起求援"))
                     RimSphereRuntime.BroadcastRaidHelp();
                 list.Gap(6f);
                 int blockedCount = CoopAccess.BlockedCount;
@@ -1060,9 +1061,9 @@ public sealed class RimSphereMainTabWindow : MainTabWindow
                 Rect repRow = list.GetRect(28f);
                 if (Widgets.ButtonText(repRow.LeftHalf().ContractedBy(2f, 0f), "退出镜像"))
                     Replica.ReplicaClientManager.CloseReplica(notifyServer: true);
-                if (Widgets.ButtonText(repRow.RightHalf().ContractedBy(2f, 0f), RimSphereMod.Settings.ShowReplicaBanner ? "横条:开" : "横条:关"))
+                if (Widgets.ButtonText(repRow.RightHalf().ContractedBy(2f, 0f), RimSphereMod.Settings.PinReplicaBanner ? "横条:固定" : "横条:自动"))
                 {
-                    RimSphereMod.Settings.ShowReplicaBanner = !RimSphereMod.Settings.ShowReplicaBanner;
+                    RimSphereMod.Settings.PinReplicaBanner = !RimSphereMod.Settings.PinReplicaBanner;
                     RimSphereMod.Settings.Write();
                 }
             }
@@ -1372,9 +1373,16 @@ public sealed class RimSphereMainTabWindow : MainTabWindow
         bool isPureCoop = RimSphereRuntime.ActiveMode == PlayMode.PureCoop ||
             Replica.ReplicaClientManager.ShouldIsolatePureCoopReplica;
 
-        Widgets.Label(new Rect(0f, y, view.width - 245f, 24f), "【跨殖民地外交、载具支援、在线实时攻防与俘虏赎回】");
-        if (!isPureCoop && Widgets.ButtonText(new Rect(view.width - 238f, y, 96f, 24f), "发起求援"))
-            Combat.RaidAidManager.TrySendManualHelpAlert();
+        Widgets.Label(new Rect(0f, y, view.width - 265f, 24f), "【跨殖民地和平/敌对、载具支援/进攻与俘虏赎回】");
+        if (!isPureCoop)
+        {
+            bool helpOn = Combat.RaidAidManager.IsLocalHelpActive;
+            Color prevHelpColor = GUI.color;
+            if (helpOn) GUI.color = new Color(1f, 0.85f, 0.55f);
+            if (Widgets.ButtonText(new Rect(view.width - 258f, y, 118f, 24f), helpOn ? "取消求援（求援中）" : "发起求援"))
+                Combat.RaidAidManager.SetLocalHelpActive(!helpOn);
+            GUI.color = prevHelpColor;
+        }
         if (!isPureCoop && Widgets.ButtonText(new Rect(view.width - 135f, y, 130f, 24f), $"俘虏赎回 ({Combat.WarClientManager.OpenRansoms.Count})"))
             Find.WindowStack.Add(new Dialog_PrisonerRansoms());
         y += 28f;
@@ -1394,10 +1402,15 @@ public sealed class RimSphereMainTabWindow : MainTabWindow
                 string.Equals(Replica.ReplicaClientManager.ActiveSettlementKey, s.SettlementKey, StringComparison.OrdinalIgnoreCase);
             var pair = RimSphereRuntime.GetDiplomacyPairWith(s.OwnerPlayerId);
             DiplomacyRelation rel = pair?.Relation ?? DiplomacyRelation.Neutral;
-            string relTag = rel switch { DiplomacyRelation.Ally => "[盟友]", DiplomacyRelation.Hostile => "[交战]", _ => "[中立]" };
+            bool hostile = rel == DiplomacyRelation.Hostile;
+            string relTag = hostile ? "[敌对]" : "[和平]";
+            string helpTag = s.UnderRaid ? " [求援中]" : "";
 
             Rect row = new Rect(0f, y, view.width, 28f);
-            Widgets.Label(row.LeftPart(0.38f), $"{relTag} {s.SettlementName} ({s.OwnerName}) · {s.ColonistCount}人");
+            Color prevRowColor = GUI.color;
+            if (hostile) GUI.color = new Color(1f, 0.65f, 0.60f);
+            Widgets.Label(row.LeftPart(0.38f), $"{relTag}{helpTag} {s.SettlementName} ({s.OwnerName}) · {s.ColonistCount}人");
+            GUI.color = prevRowColor;
 
             float bx = row.x + row.width * 0.40f;
             if (isPureCoop)
@@ -1424,38 +1437,44 @@ public sealed class RimSphereMainTabWindow : MainTabWindow
                     bx += 94f;
                 }
                 GUI.color = new Color(0.65f, 0.92f, 0.82f);
-                Widgets.Label(new Rect(bx, y, Math.Max(80f, row.xMax - bx), 26f), "[共管中 · 不可外交/宣战]");
+                Widgets.Label(new Rect(bx, y, Math.Max(80f, row.xMax - bx), 26f), "[共管中 · 不可切换敌对]");
                 GUI.color = Color.white;
                 y += 32f;
                 continue;
             }
 
-            if (Widgets.ButtonText(new Rect(bx, y, 92f, 26f), "定位支援"))
+            if (Widgets.ButtonText(new Rect(bx, y, 92f, 26f), "定位基地"))
                 Dialog_RaidReinforce.TryLocateSettlementOnWorld(s.SettlementKey, s.SettlementName);
             bx += 98f;
 
-            if (rel == DiplomacyRelation.Neutral)
+            if (!hostile)
             {
-                bool incomingAlly = pair?.PendingAction == DiplomacyActionKind.ProposeAlliance && !string.Equals(pair.PendingProposerId, RimSphereRuntime.LocalPlayerId, StringComparison.OrdinalIgnoreCase);
-                if (Widgets.ButtonText(new Rect(bx, y, 88f, 26f), incomingAlly ? "接受结盟" : "提议结盟"))
-                    RimSphereRuntime.SendDiplomacyAction(s.OwnerPlayerId, incomingAlly ? DiplomacyActionKind.AcceptAlliance : DiplomacyActionKind.ProposeAlliance);
-                bx += 94f;
-                if (Widgets.ButtonText(new Rect(bx, y, 70f, 26f), "宣战"))
-                    RimSphereRuntime.SendDiplomacyAction(s.OwnerPlayerId, DiplomacyActionKind.DeclareWar);
+                Color oldC = GUI.color;
+                GUI.color = new Color(1f, 0.72f, 0.65f);
+                if (Widgets.ButtonText(new Rect(bx, y, 96f, 26f), "开启敌对"))
+                    RimSphereRuntime.SendDiplomacyAction(s.OwnerPlayerId, DiplomacyActionKind.SetHostile);
+                GUI.color = oldC;
+                bx += 104f;
+                GUI.color = s.UnderRaid ? new Color(0.70f, 1f, 0.82f) : new Color(0.72f, 0.78f, 0.84f);
+                Text.Anchor = TextAnchor.MiddleLeft;
+                Widgets.Label(new Rect(bx, y, Math.Max(80f, row.xMax - bx), 26f),
+                    s.UnderRaid ? "求援中（世界发射可支援）" : "和平（仅可运物资）");
+                Text.Anchor = TextAnchor.UpperLeft;
+                GUI.color = Color.white;
             }
-            else if (rel == DiplomacyRelation.Ally)
+            else
             {
-                if (Widgets.ButtonText(new Rect(bx, y, 88f, 26f), "解除同盟"))
-                    RimSphereRuntime.SendDiplomacyAction(s.OwnerPlayerId, DiplomacyActionKind.BreakAlliance);
-            }
-            else if (rel == DiplomacyRelation.Hostile)
-            {
-                if (Widgets.ButtonText(new Rect(bx, y, 86f, 26f), "发起进攻"))
-                    Find.WindowStack.Add(new Dialog_WarAttack(s));
-                bx += 92f;
-                bool incomingPeace = pair?.PendingAction == DiplomacyActionKind.ProposePeace && !string.Equals(pair.PendingProposerId, RimSphereRuntime.LocalPlayerId, StringComparison.OrdinalIgnoreCase);
-                if (Widgets.ButtonText(new Rect(bx, y, 88f, 26f), incomingPeace ? "接受议和" : "提议议和"))
-                    RimSphereRuntime.SendDiplomacyAction(s.OwnerPlayerId, incomingPeace ? DiplomacyActionKind.AcceptPeace : DiplomacyActionKind.ProposePeace);
+                Color oldC = GUI.color;
+                GUI.color = new Color(0.72f, 1f, 0.82f);
+                if (Widgets.ButtonText(new Rect(bx, y, 96f, 26f), "切回和平"))
+                    RimSphereRuntime.SendDiplomacyAction(s.OwnerPlayerId, DiplomacyActionKind.SetPeace);
+                GUI.color = oldC;
+                bx += 104f;
+                GUI.color = new Color(1f, 0.72f, 0.65f);
+                Text.Anchor = TextAnchor.MiddleLeft;
+                Widgets.Label(new Rect(bx, y, Math.Max(80f, row.xMax - bx), 26f), "世界发射可进攻");
+                Text.Anchor = TextAnchor.UpperLeft;
+                GUI.color = Color.white;
             }
 
             y += 32f;

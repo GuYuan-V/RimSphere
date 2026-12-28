@@ -151,7 +151,11 @@ public partial class MainWindow : Window
                 BindAddress = "127.0.0.1", Port = _ownerPort, DatabasePath = ":memory:",
                 MaxPlayers = 2, ServerName = CurrentServerName, ServerDescription = CurrentServerDescription,
                 EnableLanDiscovery = false, EnforceModPolicy = true, EnableMotionPreview = true,
-                BlockDevMode = false
+                BlockDevMode = false,
+                AllowPvpWar = true,
+                NewColonyProtectionHours = 0,
+                WarPrepMinutes = 0,
+                PostBattleProtectionHours = 0
             }, msg => { if (msg.Contains("快传不可用")) _motionUnavailable = true; }, sessionOnlySettlements: true);
             _server.Start();
             if (_motionUnavailable) throw new InvalidOperationException("房主的快传端口已被占用。");
@@ -290,14 +294,31 @@ public partial class MainWindow : Window
         catch (NetworkInformationException) { return false; }
     }
 
+    private void UpdatePolicyNote()
+    {
+        if (_server == null) return;
+        bool allowDev = !_server.Config.BlockDevMode;
+        bool allowPvp = _server.Config.AllowPvpWar;
+        DevPolicyNote.Text = $"当前：{(allowDev ? "允许开发者" : "仅管理开发者")} · {(allowPvp ? "允许敌对" : "和平模式")}";
+    }
+
     private void DevModeToggled(object sender, RoutedEventArgs e)
     {
         if (_server == null) return;
         bool allow = AllowDevMode.IsChecked == true;
         _server.Config.BlockDevMode = !allow;
         _server.BroadcastDeveloperPolicy();
-        DevPolicyNote.Text = allow ? "当前：所有玩家均可开启开发者模式" : "当前：仅管理员可开启开发者模式";
+        UpdatePolicyNote();
         ShowHint(allow ? "已允许所有测试端开启开发者模式（已实时同步）。" : "已限制仅管理员可开启开发者模式（已实时同步）。");
+    }
+
+    private void PvpToggled(object sender, RoutedEventArgs e)
+    {
+        if (_server == null) return;
+        bool allow = AllowPvpCheck.IsChecked == true;
+        _server.Config.AllowPvpWar = allow;
+        UpdatePolicyNote();
+        ShowHint(allow ? "已允许玩家开启敌对并互相进攻（PVP）。" : "已切换为和平模式（禁止开启敌对进攻）。");
     }
 
     private (PlayerInfoDto? Owner, PlayerInfoDto? Friend) ResolveDeskPlayers(PlayerInfoDto[] players)
@@ -341,7 +362,10 @@ public partial class MainWindow : Window
             bool allowDev = !_server.Config.BlockDevMode;
             if (AllowDevMode.IsChecked != allowDev)
                 AllowDevMode.IsChecked = allowDev;
-            DevPolicyNote.Text = allowDev ? "当前：所有玩家均可开启开发者模式" : "当前：仅管理员可开启开发者模式";
+            bool allowPvp = _server.Config.AllowPvpWar;
+            if (AllowPvpCheck.IsChecked != allowPvp)
+                AllowPvpCheck.IsChecked = allowPvp;
+            UpdatePolicyNote();
         }
 
         var (owner, friend) = ResolveDeskPlayers(players);

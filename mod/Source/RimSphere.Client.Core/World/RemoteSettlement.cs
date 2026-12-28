@@ -32,8 +32,11 @@ public sealed class RemoteSettlement : WorldObject
         var sb = new StringBuilder();
         sb.AppendLine("RimSphere_Inspect_Owner".Translate(OwnerName));
         sb.AppendLine("RimSphere_Inspect_Stats".Translate(ColonistCount, Wealth, DaysPassed));
+        var pair = RimSphereRuntime.GetDiplomacyPairWith(OwnerPlayerId);
+        bool hostile = pair?.Relation == DiplomacyRelation.Hostile;
+        sb.AppendLine(hostile ? "关系：敌对（可发起空投/穿梭机进攻）" : "关系：和平");
         if (CoopOpen) sb.AppendLine("RimSphere_Inspect_CoopOpen".Translate());
-        if (UnderRaid) sb.AppendLine("【遭遇袭击！等待盟友增援】");
+        if (UnderRaid) sb.AppendLine("【正在求援！可派兵支援】");
         return sb.ToString().TrimEnd();
     }
 

@@ -69,7 +69,7 @@ internal static class ReplicaLocalEffects
 
     internal static void Update(double frame)
     {
-        if (!ReplicaClientManager.ShouldIsolatePureCoopReplica) return;
+        if (!ReplicaClientManager.HasActiveReplica) return;
         var map = ReplicaClientManager.ActiveMap;
         if (map == null || !ReplicaClientManager.CurrentReplica(map)) return;
         long now = Environment.TickCount64;

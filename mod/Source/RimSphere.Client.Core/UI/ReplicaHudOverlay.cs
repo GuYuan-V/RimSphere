@@ -18,6 +18,8 @@ namespace RimSphere.Client.UI;
 public static class Patch_ReplicaHudBanner
 {
     private static int _lastProgressFrame = -1;
+    private static float _bannerSlide;
+    private static float _bannerCollapseAt;
 
     public static void Postfix()
     {
@@ -79,11 +81,12 @@ public static class Patch_ReplicaHudBanner
         _lastProgressFrame = Time.frameCount;
 
         bool worldMode = (Find.World?.renderer?.wantedMode ?? RimWorld.Planet.WorldRenderMode.None) != RimWorld.Planet.WorldRenderMode.None;
-        bool hasMapBanner = !worldMode && ReplicaClientManager.IsReplicaMap(Find.CurrentMap) && RimSphereMod.Settings.ShowReplicaBanner;
+        bool hasMapBanner = !worldMode && ReplicaClientManager.IsReplicaMap(Find.CurrentMap) &&
+                            (RimSphereMod.Settings.PinReplicaBanner || _bannerSlide > 0.15f);
         float w = 440f;
         float h = 38f;
         float x = (Verse.UI.screenWidth - w) * 0.5f;
-        float y = hasMapBanner ? 48f : 12f;
+        float y = hasMapBanner ? 46f : 18f;
         Rect box = new Rect(x, y, w, h);
 
         Widgets.DrawBoxSolidWithOutline(box, new Color(0.06f, 0.12f, 0.20f, 0.92f), new Color(0.42f, 0.78f, 1f, 0.95f), 1);
@@ -117,9 +120,6 @@ public static class Patch_ReplicaHudBanner
 
     private static void DrawReplicaBanner()
     {
-        if (!RimSphereMod.Settings.ShowReplicaBanner)
-            return;
-
         bool isBattle = WarClientManager.ActiveBattle != null &&
                         string.Equals(WarClientManager.ActiveBattle.TargetSettlementKey, ReplicaClientManager.ActiveSettlementKey, StringComparison.OrdinalIgnoreCase);
         bool isSilent = !isBattle && ReplicaClientManager.IsSilentInspecting;
@@ -127,7 +127,7 @@ public static class Patch_ReplicaHudBanner
         bool hasAwayHere = !isBattle && !isSilent &&
                            Transfer.PawnTransferService.HasAwayPawnsAt(ReplicaClientManager.ActiveSettlementKey);
 
-        float rightControlsWidth = 54f + 96f; // 隐藏 + 退出镜像
+        float rightControlsWidth = 54f + 96f; // 固定/自动 + 退出镜像
         if (isBattle) rightControlsWidth += 100f;
         if (canSwitchHome) rightControlsWidth += 106f;
         if (hasAwayHere) rightControlsWidth += 96f + 86f;
@@ -135,27 +135,68 @@ public static class Patch_ReplicaHudBanner
         float width = Math.Max(680f, 360f + rightControlsWidth);
         width = Math.Min(width, Math.Max(420f, Verse.UI.screenWidth - 24f));
         float x = (Verse.UI.screenWidth - width) * 0.5f;
-        Rect bar = new Rect(x, 8f, width, 34f);
+
+        bool pinned = RimSphereMod.Settings.PinReplicaBanner;
+        float now = Time.realtimeSinceStartup;
+        Vector2 mp = Event.current?.mousePosition ?? new Vector2(-1f, -1f);
+        bool inTopTrigger = mp.x >= x - 40f && mp.x <= x + width + 40f && mp.y >= 0f && mp.y <= (_bannerSlide > 0.2f ? 54f : 20f);
+        if (pinned || inTopTrigger)
+            _bannerCollapseAt = now + 0.45f;
+
+        bool wantOpen = pinned || now < _bannerCollapseAt;
+        float step = Math.Clamp(Time.unscaledDeltaTime * 9f, 0.05f, 1f);
+        _bannerSlide = Mathf.MoveTowards(_bannerSlide, wantOpen ? 1f : 0f, step);
 
         Color bg = isBattle
-            ? new Color(0.32f, 0.08f, 0.08f, 0.90f)
+            ? new Color(0.32f, 0.08f, 0.08f, 0.92f)
             : isSilent
                 ? new Color(0.18f, 0.10f, 0.28f, 0.92f)
-                : new Color(0.08f, 0.16f, 0.24f, 0.90f);
+                : new Color(0.08f, 0.16f, 0.24f, 0.92f);
         Color outline = isBattle
             ? new Color(1f, 0.4f, 0.35f)
             : isSilent
                 ? new Color(0.75f, 0.55f, 1f)
                 : new Color(0.45f, 0.8f, 1f);
-        Widgets.DrawBoxSolidWithOutline(bar, bg, outline, 1);
-
-        var stats = RimSphereRuntime.Transport.Telemetry;
-        string colonyLabel = ReplicaClientManager.ActiveParent?.SettlementLabel ?? ReplicaClientManager.ActiveSettlementKey;
         string modeTag = isBattle
             ? "实时战争迷雾攻防"
             : isSilent
                 ? "管理员隐身巡查（对方无感知）"
                 : "实时镜像共管";
+
+        // Collapsed slim pull-tab tucked at the very top edge (above the colonist bar, zero overlap).
+        if (_bannerSlide <= 0.02f)
+        {
+            const float tabW = 168f;
+            const float tabH = 14f;
+            Rect tab = new Rect((Verse.UI.screenWidth - tabW) * 0.5f, 0f, tabW, tabH);
+            Widgets.DrawBoxSolidWithOutline(tab, bg, outline, 1);
+            GameFont prevF = Text.Font;
+            TextAnchor prevA = Text.Anchor;
+            Color prevC = GUI.color;
+            try
+            {
+                Text.Font = GameFont.Tiny;
+                Text.Anchor = TextAnchor.MiddleCenter;
+                GUI.color = new Color(0.86f, 0.95f, 1f);
+                string tabLabel = isBattle ? "▾ 战争攻防 · 悬停展开" : isSilent ? "▾ 隐身巡查 · 悬停展开" : "▾ 实时镜像 · 悬停展开";
+                Widgets.Label(tab, tabLabel);
+            }
+            finally
+            {
+                Text.Font = prevF;
+                Text.Anchor = prevA;
+                GUI.color = prevC;
+            }
+            return;
+        }
+
+        const float barH = 34f;
+        float barY = Mathf.Lerp(-barH - 2f, 6f, _bannerSlide);
+        Rect bar = new Rect(x, barY, width, barH);
+        Widgets.DrawBoxSolidWithOutline(bar, bg, outline, 1);
+
+        var stats = RimSphereRuntime.Transport.Telemetry;
+        string colonyLabel = ReplicaClientManager.ActiveParent?.SettlementLabel ?? ReplicaClientManager.ActiveSettlementKey;
         string text = $"【{modeTag}】{colonyLabel} ｜ {RimSphereRuntime.Transport.PingMs}ms ｜ ↑{BandwidthTracker.FormatRate(stats.SentBytesPerSec)} ↓{BandwidthTracker.FormatRate(stats.RecvBytesPerSec)}";
 
         float labelWidth = Math.Max(80f, bar.width - rightControlsWidth - 22f);
@@ -178,11 +219,12 @@ public static class Patch_ReplicaHudBanner
 
         float bx = bar.xMax - 6f;
         bx -= 48f;
-        if (Widgets.ButtonText(new Rect(bx, bar.y + 4f, 48f, 26f), "隐藏"))
+        if (Widgets.ButtonText(new Rect(bx, bar.y + 4f, 48f, 26f), pinned ? "自动" : "固定"))
         {
-            RimSphereMod.Settings.ShowReplicaBanner = false;
+            RimSphereMod.Settings.PinReplicaBanner = !pinned;
             RimSphereMod.Settings.Write();
-            Messages.Message("已隐藏顶部共管横条（可在星环面板总览页或模组设置重新开启）。", MessageTypeDefOf.NeutralEvent, false);
+            if (!RimSphereMod.Settings.PinReplicaBanner)
+                _bannerCollapseAt = now + 0.35f;
         }
 
         bx -= 96f;

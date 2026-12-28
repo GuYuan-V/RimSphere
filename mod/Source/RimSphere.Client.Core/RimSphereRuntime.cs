@@ -350,6 +350,7 @@ public static class RimSphereRuntime
         Replica.CoopSelections.Clear();
         World.WorldPointers.Clear();
         World.TravelSync.Disconnect();
+        Combat.RaidAidManager.ResetLocalHelp();
         Replica.ReplicaHostSampler.ClearAll();
         if (!hold) Replica.ReplicaClientManager.CloseReplica(notifyServer: false, sceneUnloaded: sceneUnloaded);
     }
@@ -892,25 +893,7 @@ public static class RimSphereRuntime
 
     public static void BroadcastRaidHelp()
     {
-        if (!IsConnected) return;
-        Map? map = UI.ColonyName.FindLocalHomeMap();
-        MapParent? home = map?.Parent ?? UI.ColonyName.FindLocalHomeParent();
-        if (home == null || !home.Tile.Valid) return;
-        var comp = Current.Game?.GetComponent<RimSphereGameComponent>();
-        if (comp != null && ActiveMode == PlayMode.Independent)
-            comp.BindCurrentServer();
-        string key = comp?.EnsureSettlementKey(home.Tile.tileId) ?? $"stl_{LocalPlayerId}_{home.Tile.tileId}";
-
-        Transport.Send(new RaidHelpAlertPacket
-        {
-            AlertId = Guid.NewGuid().ToString("N")[..10],
-            SettlementKey = key,
-            SettlementName = UI.ColonyName.Read(home, map),
-            EnemyFactionLabel = "敌方袭击部队",
-            ThreatPoints = (map ?? home.Map)?.wealthWatcher?.WealthTotal * 0.05f ?? 1000f,
-            AllowDropPodAid = true
-        });
-        Messages.Message("已向全服在线玩家/盟友广播紧急袭击呼救！", MessageTypeDefOf.ThreatBig, false);
+        Combat.RaidAidManager.SetLocalHelpActive(!Combat.RaidAidManager.IsLocalHelpActive, "请求盟友通过空投舱或穿梭机增援");
     }
 
     public static bool SendChat(string text, ChatChannel channel = ChatChannel.Global, string targetPlayerId = "")
@@ -1034,7 +1017,7 @@ public static class RimSphereRuntime
         int colonists = effectiveMap?.mapPawns?.FreeColonistsCount ?? 0;
         int wealth = effectiveMap != null ? (int)effectiveMap.wealthWatcher.WealthTotal : 0;
         int days = GenDate.DaysPassed;
-        bool underRaid = effectiveMap?.attackTargetsCache?.TargetsHostileToColony?.Any(t => !t.ThreatDisabled(null)) == true;
+        bool underRaid = Combat.RaidAidManager.IsLocalHelpActiveFor(key);
 
         Transport.Send(new ColonyStatsHeartbeatPacket
         {

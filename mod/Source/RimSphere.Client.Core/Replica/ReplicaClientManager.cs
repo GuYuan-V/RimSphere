@@ -235,6 +235,10 @@ public static partial class ReplicaClientManager
     internal static bool UsingPreview => _previewReceivedMs > 0 &&
         Environment.TickCount64 - _previewReceivedMs < 2000 && RimSphereRuntime.Transport.MotionAvailable;
     private static ReplicaVisualClock Animation = new();
+    private static double _fleckTickAccum;
+    public static int SyncedHostTicksGame { get; private set; }
+    public static int SyncedHostGameStartAbsTick { get; private set; }
+    public static bool HasSyncedHostClock { get; private set; }
     internal static double VisualTicks => Animation.VisualTicks;
     internal static double VisualDeltaTicks => Animation.VisualDeltaTicks;
     internal static ReplicaInbox Inbox { get; private set; } = new();
@@ -325,6 +329,7 @@ public static partial class ReplicaClientManager
         Map? home = GetLocalHomeMap();
         if (home == null || Current.Game == null) return false;
         CloseBlockingTabsForMapSwitch();
+        ReplicaVisualEffects.Clear();
         Current.Game.CurrentMap = home;
         Find.Selector?.ClearSelection();
         if (Find.UIRoot is UIRoot_Play play && play.mapUI != null)
@@ -618,6 +623,10 @@ public static partial class ReplicaClientManager
         _routed = _draws = _still = _extending = _waiting = 0;
         _coordinateDraws = _coordinateStill = _coordinateEmpty = _recoveries = RouteCount = CoordinateCount = 0;
         Animation = new();
+        _fleckTickAccum = 0d;
+        SyncedHostTicksGame = 0;
+        SyncedHostGameStartAbsTick = 0;
+        HasSyncedHostClock = false;
         Inbox = new();
         _framesSinceReport = 0;
         _peakHostGapMs = _peakViewerFrameMs = _lastViewerFrameMs = _peakRunningGapMs = 0;
@@ -1175,10 +1184,17 @@ public static partial class ReplicaClientManager
             _pausedFrames = 0;
         }
         ReplicaWorkProgress.Apply(batch.WorkProgress);
-        if ((batch.HasEnvSync || batch.HostTimeSpeed.HasValue) && ShouldIsolatePureCoopReplica)
+        if (batch.HasEnvSync || batch.HostTimeSpeed.HasValue)
         {
             LastHostFrameRealtime = Time.realtimeSinceStartup;
-            if (batch.HasEnvSync) Current.Game.tickManager.gameStartAbsTick = batch.HostGameStartAbsTick;
+            HasSyncedHostClock = true;
+            SyncedHostTicksGame = batch.HostTicksGame;
+            if (batch.HasEnvSync)
+            {
+                SyncedHostGameStartAbsTick = batch.HostGameStartAbsTick;
+                if (ShouldIsolatePureCoopReplica)
+                    Current.Game.tickManager.gameStartAbsTick = batch.HostGameStartAbsTick;
+            }
             if (batch.HostTimeSpeed is <= (byte)TimeSpeed.Ultrafast)
                 HostSpeed = (TimeSpeed)batch.HostTimeSpeed.Value;
             Animation.Receive(batch.HostTicksGame, (byte)(HostSpeed ?? TimeSpeed.Paused), batch.HostFrameMs);
@@ -1208,7 +1224,7 @@ public static partial class ReplicaClientManager
                 }
                 if (ReplicaCueBudget.IsCue(ev.Kind))
                 {
-                    if (ShouldIsolatePureCoopReplica && RimSphereRuntime.ActiveMode == PlayMode.PureCoop)
+                    if (HasActiveReplica)
                         ReplicaLocalEffects.Receive(ev, batch.HostTicksGame, frameMs, arrivalMs);
                     continue;
                 }
@@ -1278,7 +1294,7 @@ public static partial class ReplicaClientManager
         if (!cell.InBounds(map)) return;
         var pawn = puppet.LocalPawn;
         puppet.SelectionPath.Observe(pd);
-        bool moving = ShouldIsolatePureCoopReplica && HostSpeed != TimeSpeed.Paused && (pd.Flags & 14) == 8;
+        bool moving = HostSpeed != TimeSpeed.Paused && (pd.Flags & 14) == 8;
         PushPosition(map, puppet, frameMs, pd.X, pd.Z, moving ? pd.WalkRoute : 0, moving);
         if (!moving) puppet.Walk.ConfirmStop(frameMs);
         puppet.HealthPercent = pd.HealthPercent;
@@ -1296,12 +1312,15 @@ public static partial class ReplicaClientManager
 
     private static void ApplyHostClock(int ticks, byte? speed, int? startTick)
     {
-        if (!ShouldIsolatePureCoopReplica) return;
-        TickManager clock = Current.Game.tickManager;
         LastHostFrameRealtime = Time.realtimeSinceStartup;
-        if (startTick.HasValue) clock.gameStartAbsTick = startTick.Value;
+        HasSyncedHostClock = true;
+        SyncedHostTicksGame = ticks;
+        if (startTick.HasValue) SyncedHostGameStartAbsTick = startTick.Value;
         HostSpeed = speed is <= (byte)TimeSpeed.Ultrafast ? (TimeSpeed)speed.Value : null;
         Animation.Start(ticks, (byte)(HostSpeed ?? TimeSpeed.Paused));
+        if (!ShouldIsolatePureCoopReplica) return;
+        TickManager clock = Current.Game.tickManager;
+        if (startTick.HasValue) clock.gameStartAbsTick = startTick.Value;
         clock.DebugSetTicksGame(ticks);
     }
 
@@ -1538,10 +1557,24 @@ public static partial class ReplicaClientManager
 
         // Keep multiple movement samples even when the transport drains a burst in one frame.
         float dt = Math.Clamp(Time.unscaledDeltaTime, 0.001f, 0.1f);
-        if (ShouldIsolatePureCoopReplica && HasActiveReplica && Animation.Initialized)
+        if (HasActiveReplica && Animation.Initialized)
         {
             Animation.Advance(dt * 1000d);
-            Current.Game.tickManager.DebugSetTicksGame(Animation.DisplayTick);
+            if (ShouldIsolatePureCoopReplica)
+                Current.Game.tickManager.DebugSetTicksGame(Animation.DisplayTick);
+        }
+        if (HasActiveReplica && ActiveMap is { Disposed: false } repMap && repMap.flecks != null &&
+            HostSpeed != TimeSpeed.Paused)
+        {
+            _fleckTickAccum += Math.Clamp(VisualDeltaTicks > 0 ? VisualDeltaTicks : dt * 60d, 0d, 12d);
+            int fleckSteps = 0;
+            while (_fleckTickAccum >= 1d && fleckSteps < 8)
+            {
+                _fleckTickAccum -= 1d;
+                fleckSteps++;
+                try { repMap.flecks.FleckManagerTick(); }
+                catch { _fleckTickAccum = 0d; break; }
+            }
         }
         double timeMs = Playback.Advance(dt * 1000);
         CombatTimeline.Advance(timeMs, dt * 1000);
@@ -2236,7 +2269,7 @@ public static partial class ReplicaClientManager
                     break;
 
                 case MapDeltaEventKind.PawnScribeHydrate:
-                    if (!ShouldIsolatePureCoopReplica || ev.ThingId <= 0 || ev.Label.Length is 0 or > 16384) break;
+                    if (ev.ThingId <= 0 || ev.Label.Length is 0 or > 16384) break;
                     int totalParts = ev.IntValue & 0xFFFF;
                     int partIdx = (ev.IntValue >> 16) & 0xFFFF;
                     if (totalParts is < 1 or > 16 || partIdx < 0 || partIdx >= totalParts) break;

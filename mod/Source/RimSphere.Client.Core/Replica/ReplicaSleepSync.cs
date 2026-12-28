@@ -262,7 +262,7 @@ internal static class ReplicaSleepSync
                 Find.CameraDriver.CurrentZoom > CameraZoomRange.Middle) return;
             icon ??= ContentFinder<Texture2D>.Get("Things/Mote/SleepZ", false);
             if (icon == null) return;
-            double ticks = ReplicaClientManager.ShouldIsolatePureCoopReplica
+            double ticks = ReplicaClientManager.IsReplicaMap(___pawn.Map)
                 ? ReplicaClientManager.VisualTicks : Find.TickManager.TicksGame;
             float age = (float)((ticks + rest.Info.PawnId % 100) % 100 / 60d);
             Vector2 origin = GenMapUI.LabelDrawPosFor(___pawn, 0.35f);

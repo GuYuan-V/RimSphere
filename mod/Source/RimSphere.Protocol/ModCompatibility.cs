@@ -80,6 +80,7 @@ public sealed class ServerLiveConfigDto
     public int CoopJoinRejectCooldownSeconds { get; set; } = 30;
     public int NewColonyProtectionHours { get; set; } = 24;
     public int WarPrepMinutes { get; set; } = 15;
+    public bool AllowPvpWar { get; set; } = true;
     public int RequiredModsCount { get; set; }
     public bool UpdateRequiredMods { get; set; }
     public List<ModDescriptor>? RequiredMods { get; set; }

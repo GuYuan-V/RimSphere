@@ -1156,6 +1156,28 @@ public sealed partial class ServerDatabase : IDisposable
                     pair.PendingAction = 0;
                     break;
 
+                case DiplomacyActionKind.SetHostile:
+                    if (pair.Relation == DiplomacyRelation.Hostile)
+                        return new DiplomacyOutcome(true, "已处于敌对状态。", pair);
+                    pair.Relation = DiplomacyRelation.Hostile;
+                    pair.WarReadyAtUnix = 0;
+                    pair.TruceUntilUnix = 0;
+                    pair.PendingProposerId = string.Empty;
+                    pair.PendingAction = 0;
+                    WriteAuditLocked("INFO", "PVP_HOSTILE_ON", actorId, $"Enabled hostile PvP relation with {targetId}.");
+                    break;
+
+                case DiplomacyActionKind.SetPeace:
+                    if (pair.Relation == DiplomacyRelation.Neutral)
+                        return new DiplomacyOutcome(true, "已处于和平状态。", pair);
+                    pair.Relation = DiplomacyRelation.Neutral;
+                    pair.WarReadyAtUnix = 0;
+                    pair.TruceUntilUnix = 0;
+                    pair.PendingProposerId = string.Empty;
+                    pair.PendingAction = 0;
+                    WriteAuditLocked("INFO", "PVP_PEACE_ON", actorId, $"Switched relation with {targetId} back to peace.");
+                    break;
+
                 default:
                     return new DiplomacyOutcome(false, "Unknown diplomacy action.", pair);
             }

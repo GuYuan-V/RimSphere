@@ -105,6 +105,58 @@ public static class WarClientManager
         }
     }
 
+    public static bool LaunchLoadedWarAttack(string targetPlayerId, string targetSettlementKey, string targetColonyName, List<Pawn> squad)
+    {
+        if (!RimSphereRuntime.IsConnected || squad.Count == 0) return false;
+        try
+        {
+            var pawnUids = squad.Select(p => $"{RimSphereRuntime.LocalPlayerId}_p_{p.thingIDNumber}").ToList();
+            byte[] packed = ScribeTransferPacker.PackPawns(squad, out int mv, out string summary);
+            string nonce = Guid.NewGuid().ToString("N");
+            string backupB64 = Convert.ToBase64String(packed);
+
+            var comp = Current.Game.GetComponent<RimSphereGameComponent>();
+            for (int i = 0; i < squad.Count; i++)
+            {
+                Pawn p = squad[i];
+                comp.AwayPawns.Add(new AwayPawnRecord
+                {
+                    PawnUid = pawnUids[i],
+                    DisplayName = p.LabelShortCap ?? "Raider",
+                    TargetPlayerId = targetPlayerId,
+                    TargetSettlementKey = targetSettlementKey,
+                    TargetColonyName = targetColonyName,
+                    BackupPayloadBase64 = backupB64
+                });
+                if (p.Spawned) p.DeSpawn(DestroyMode.Vanish);
+                if (Find.WorldPawns != null && Find.WorldPawns.Contains(p))
+                    Find.WorldPawns.RemovePawn(p);
+            }
+
+            PawnTransferService.TrackPendingOutbound(nonce, TransferKind.WarAttackPawns, pawnUids, packed);
+            RimSphereRuntime.Transport.Send(new WarAttackRequestPacket
+            {
+                ClientNonce = nonce,
+                TargetPlayerId = targetPlayerId,
+                TargetSettlementKey = targetSettlementKey,
+                PawnUids = pawnUids,
+                DeclaredMarketValue = mv,
+                Summary = summary,
+                PayloadBlob = packed
+            });
+
+            Find.ColonistBar?.MarkColonistsDirty();
+            Messages.Message($"已向「{targetColonyName}」发射进攻部队（{summary}）！", MessageTypeDefOf.ThreatBig, false);
+            return true;
+        }
+        catch (Exception ex)
+        {
+            Log.Error($"[RimSphere.War] LaunchLoadedWarAttack failed: {ex}");
+            Messages.Message($"发射进攻失败：{ex.Message}", MessageTypeDefOf.RejectInput, false);
+            return false;
+        }
+    }
+
     public static void OnInvadersDelivered(TransferDeliverPacket pkt)
     {
         Map? home = Find.Maps?.FirstOrDefault(m => m.IsPlayerHome && !ReplicaClientManager.IsReplicaMap(m));

@@ -52,6 +52,7 @@ public sealed class ServerConfig
     public int NewColonyProtectionHours { get; set; } = 24;
     public int WarPrepMinutes { get; set; } = 15;
     public int PostWarTruceHours { get; set; } = 12;
+    public bool AllowPvpWar { get; set; } = true;
     public int CombatLogGraceSeconds { get; set; } = 180;
     public int CombatLogReputationPenalty { get; set; } = 25;
     public int PostBattleProtectionHours { get; set; } = 24;
@@ -152,6 +153,7 @@ public sealed class ServerConfig
         CoopJoinRejectCooldownSeconds = CoopJoinRejectCooldownSeconds,
         NewColonyProtectionHours = NewColonyProtectionHours,
         WarPrepMinutes = WarPrepMinutes,
+        AllowPvpWar = AllowPvpWar,
         RequiredModsCount = RequiredMods?.Count ?? 0,
         WorldInitialized = worldInitialized ?? WorldInitialized,
         WorldSummary = worldSummary ?? (WorldInitialized

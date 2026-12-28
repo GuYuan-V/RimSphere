@@ -84,8 +84,11 @@
               <CheckBox x:Name="AllowDevMode" IsChecked="True" VerticalAlignment="Center" VerticalContentAlignment="Center"
                 Content="允许开发者模式" Click="DevModeToggled"
                 ToolTip="实时同步测试服的开发者模式策略（勾选=允许所有玩家开启，取消=仅管理员可开启）"/>
+              <CheckBox x:Name="AllowPvpCheck" IsChecked="True" Margin="14,0,0,0" VerticalAlignment="Center" VerticalContentAlignment="Center"
+                Content="允许敌对进攻(PVP)" Click="PvpToggled"
+                ToolTip="勾选后测试端可一键开启敌对并使用空投/穿梭机互相进攻"/>
               <TextBlock x:Name="DevPolicyNote" Margin="12,0,0,0" VerticalAlignment="Center" Foreground="{StaticResource Dim}" FontSize="12"
-                Text="当前：所有玩家均可开启开发者模式"/>
+                Text="当前：允许开发者 · 允许敌对"/>
             </StackPanel>
           </Grid>
           <Border x:Name="NoticeBar" Margin="0,5,0,0" Background="#FFF4DF" Padding="10,6" CornerRadius="6">

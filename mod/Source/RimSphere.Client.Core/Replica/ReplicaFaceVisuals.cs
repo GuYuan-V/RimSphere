@@ -31,7 +31,7 @@ internal static class ReplicaFaceVisuals
 
     private static bool Prefix(PawnRenderNode __instance)
     {
-        if (!ReplicaClientManager.ShouldIsolatePureCoopReplica ||
+        if (!ReplicaClientManager.HasActiveReplica ||
             __instance.tree?.pawn is not { } pawn || !ReplicaClientManager.TryGetPuppetState(pawn, out var puppet))
             return true;
         if (unavailable) return true;

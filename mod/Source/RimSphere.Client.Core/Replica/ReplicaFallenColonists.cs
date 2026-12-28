@@ -52,7 +52,7 @@ internal static class ReplicaFallenColonists
     // briefly, but only a confirmed corpse on the host may make a dead portrait appear.
     internal static bool Remember(Map map, Pawn pawn, int id)
     {
-        if (!ReplicaClientManager.ShouldIsolatePureCoopReplica || !ReplicaClientManager.CurrentReplica(map) ||
+        if (!ReplicaClientManager.CurrentReplica(map) ||
             pawn.Map != map || pawn.Destroyed) return false;
         pawn.DeSpawn();
         if (pawn.Spawned) return false;
@@ -81,7 +81,7 @@ internal static class ReplicaFallenColonists
 
     internal static void Sync(Map map, IReadOnlyDictionary<int, ReplicaCargo.Row> rows, IntVec3? requestedCell = null)
     {
-        if (!ReplicaClientManager.ShouldIsolatePureCoopReplica || !ReplicaClientManager.CurrentReplica(map)) return;
+        if (!ReplicaClientManager.CurrentReplica(map)) return;
         long now = Environment.TickCount64;
         foreach (var id in RecentlyRemoved.Where(x => now - x.Value.Time > 30000).Select(x => x.Key).ToArray())
             RecentlyRemoved.Remove(id);

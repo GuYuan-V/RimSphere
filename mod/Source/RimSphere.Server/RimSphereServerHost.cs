@@ -921,6 +921,7 @@ public sealed partial class RimSphereServerHost : IAsyncDisposable
         Config.CoopJoinRejectCooldownSeconds = Math.Clamp(dto.CoopJoinRejectCooldownSeconds, 0, 3600);
         Config.NewColonyProtectionHours = Math.Clamp(dto.NewColonyProtectionHours, 0, 720);
         Config.WarPrepMinutes = Math.Clamp(dto.WarPrepMinutes, 0, 1440);
+        Config.AllowPvpWar = dto.AllowPvpWar;
 
         string reqModMsg = "";
         if (dto.UpdateRequiredMods)
@@ -1590,6 +1591,16 @@ public sealed partial class RimSphereServerHost : IAsyncDisposable
                 if (!TryGetLiveHost(raid.SettlementKey, out var raidHost) || raidHost != session) break;
                 raid.HostPlayerId = session.PlayerId;
                 raid.HostPlayerName = session.DisplayName;
+                lock (_streamChanges)
+                {
+                    if (session.Hosting != null &&
+                        string.Equals(session.Hosting.Key, raid.SettlementKey, StringComparison.OrdinalIgnoreCase))
+                    {
+                        session.Hosting = session.Hosting with { UnderRaid = raid.AllowDropPodAid };
+                    }
+                }
+                BroadcastSettlementList();
+                if (!raid.AllowDropPodAid) break;
                 EncodedFrame raidFrame = FrameCodec.Encode(raid);
                 foreach (var peer in _sessionsByPlayerId.Values)
                 {
@@ -2459,6 +2470,7 @@ public sealed partial class RimSphereServerHost : IAsyncDisposable
             return;
         }
         if (dip.Action != DiplomacyActionKind.DeclareWar &&
+            dip.Action != DiplomacyActionKind.SetHostile &&
             !string.IsNullOrEmpty(session.ApprovedCoopKey) &&
             _settlementOwners.TryGetValue(session.ApprovedCoopKey, out var coopOwner) &&
             StringComparer.OrdinalIgnoreCase.Equals(coopOwner, dip.TargetPlayerId))
@@ -2470,6 +2482,40 @@ public sealed partial class RimSphereServerHost : IAsyncDisposable
                 IsWarning = true
             });
             return;
+        }
+
+        if (dip.Action == DiplomacyActionKind.SetHostile && !Config.AllowPvpWar)
+        {
+            session.Connection.TryEnqueue(new ServerNoticePacket
+            {
+                Code = "DIPLOMACY_ERR",
+                Message = "当前服务器处于和平模式，已关闭玩家间敌对进攻。",
+                IsWarning = true
+            });
+            return;
+        }
+
+        if (dip.Action == DiplomacyActionKind.SetPeace)
+        {
+            bool inBattle;
+            lock (_streamChanges)
+            {
+                inBattle = _activeBattles.Values.Any(b =>
+                    (string.Equals(b.AttackerPlayerId, session.PlayerId, StringComparison.OrdinalIgnoreCase) &&
+                     string.Equals(b.DefenderPlayerId, dip.TargetPlayerId, StringComparison.OrdinalIgnoreCase)) ||
+                    (string.Equals(b.AttackerPlayerId, dip.TargetPlayerId, StringComparison.OrdinalIgnoreCase) &&
+                     string.Equals(b.DefenderPlayerId, session.PlayerId, StringComparison.OrdinalIgnoreCase)));
+            }
+            if (inBattle)
+            {
+                session.Connection.TryEnqueue(new ServerNoticePacket
+                {
+                    Code = "DIPLOMACY_ERR",
+                    Message = "当前正在交战中，请先撤离部队结束战斗后再切回和平。",
+                    IsWarning = true
+                });
+                return;
+            }
         }
 
         var outcome = Database.ApplyDiplomacyAction(
@@ -2732,6 +2778,12 @@ public sealed partial class RimSphereServerHost : IAsyncDisposable
 
     private void HandleWarAttackRequest(ClientSession attacker, WarAttackRequestPacket req)
     {
+        if (!Config.AllowPvpWar)
+        {
+            SendWarRejected(attacker, req.ClientNonce, "当前服务器处于和平模式，禁止玩家间进攻。");
+            return;
+        }
+
         // 1. Validate settlement exists & defender is ONLINE (hard offline anti-grief guard).
         if (!_settlementOwners.TryGetValue(req.TargetSettlementKey, out string? defenderId) ||
             string.Equals(defenderId, attacker.PlayerId, StringComparison.OrdinalIgnoreCase))
@@ -2765,7 +2817,7 @@ public sealed partial class RimSphereServerHost : IAsyncDisposable
         // 3. Validate defender settlement is not under new-colony or post-battle protection.
         if (Database.IsSettlementProtected(req.TargetSettlementKey, out _))
         {
-            SendWarRejected(attacker, req.ClientNonce, "Target colony is under active protection.");
+            SendWarRejected(attacker, req.ClientNonce, "目标殖民地处于新手/战后保护期内（管理员可在服务器设置中将保护时间设为 0）。");
             return;
         }
 

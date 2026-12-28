@@ -188,27 +188,44 @@ public static class Patch_ReplicaGameEnd
 [HarmonyPatch(typeof(TimeControls), nameof(TimeControls.DoTimeControlsGUI))]
 public static class Patch_ReplicaTimeControls
 {
+    private static string SpeedText(TimeSpeed? speed) => speed switch
+    {
+        TimeSpeed.Paused => "已暂停",
+        TimeSpeed.Normal => "正常",
+        TimeSpeed.Fast => "快速",
+        TimeSpeed.Superfast => "超快",
+        TimeSpeed.Ultrafast => "极速",
+        _ => "跟随"
+    };
+
     [HarmonyPriority(Priority.First)]
     public static bool Prefix(Rect __0)
     {
-        if (!ReplicaClientManager.ShouldIsolatePureCoopReplica) return true;
+        bool pureCoop = ReplicaClientManager.ShouldIsolatePureCoopReplica;
+        bool viewingReplica = ReplicaClientManager.IsReplicaMap(Find.CurrentMap);
+        if (!pureCoop && !viewingReplica) return true;
+
         bool waiting = !ReplicaClientManager.HasActiveReplica ||
             Time.realtimeSinceStartup - ReplicaClientManager.LastHostFrameRealtime > 3f;
-        string label = waiting ? "等待房主同步" : ReplicaClientManager.HostSpeed switch
+        string ownerTag = pureCoop ? "房主" : "对方";
+        string label = waiting ? $"等待{ownerTag}同步" : ReplicaClientManager.HostSpeed switch
         {
-            TimeSpeed.Paused => "房主已暂停",
-            TimeSpeed.Normal => "房主 · 正常",
-            TimeSpeed.Fast => "房主 · 快速",
-            TimeSpeed.Superfast => "房主 · 超快",
-            TimeSpeed.Ultrafast => "房主 · 极速",
-            _ => "跟随房主"
+            TimeSpeed.Paused => $"{ownerTag}已暂停",
+            TimeSpeed.Normal => $"{ownerTag} · 正常",
+            TimeSpeed.Fast => $"{ownerTag} · 快速",
+            TimeSpeed.Superfast => $"{ownerTag} · 超快",
+            TimeSpeed.Ultrafast => $"{ownerTag} · 极速",
+            _ => $"跟随{ownerTag}"
         };
+        string tip = pureCoop
+            ? "共管时由房主控制暂停和速度。"
+            : $"对方基地的暂停与倍速由对方房主控制。\n你的本基地当前在后台保持「{SpeedText(Find.TickManager?.CurTimeSpeed)}」运行，切回自己基地可随时调节本基地速度。";
         TextAnchor anchor = Text.Anchor;
         try
         {
             Text.Anchor = TextAnchor.MiddleCenter;
             Widgets.Label(__0, label);
-            TooltipHandler.TipRegion(__0, "共管时由房主控制暂停和速度。");
+            TooltipHandler.TipRegion(__0, tip);
             GenUI.AbsorbClicksInRect(__0);
         }
         finally
@@ -419,6 +436,8 @@ public static class Patch_ReplicaMapSwitchedRefresh
 {
     public static void Postfix()
     {
+        if (!ReplicaClientManager.IsReplicaMap(Find.CurrentMap))
+            ReplicaVisualEffects.Clear();
         if (!ReplicaClientManager.HasActiveReplica) return;
         Find.ColonistBar?.MarkColonistsDirty();
         MainTabWindowUtility.NotifyAllPawnTables_PawnsChanged();

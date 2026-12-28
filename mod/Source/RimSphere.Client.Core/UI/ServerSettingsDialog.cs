@@ -43,6 +43,7 @@ internal sealed class ServerSettingsDialog : Window
     private string _worldSummary = "未初始化（等待首位玩家创世）";
     private float _resetConfirmUntil;
     private bool _blockDevMode;
+    private bool _allowPvpWar = true;
     private bool _enforceModPolicy = true;
     private bool _requireLoadOrder = true;
     private bool _autoAllowOptional = true;
@@ -161,6 +162,7 @@ internal sealed class ServerSettingsDialog : Window
             _enableDirHost = dto.EnablePublicDirectoryHost;
             _dirPort = (dto.PublicDirectoryPort is >= 1 and <= 65535 ? dto.PublicDirectoryPort : ProtocolConstants.DefaultDirectoryPort).ToString();
             _blockDevMode = dto.BlockDevMode;
+            _allowPvpWar = dto.AllowPvpWar;
             _enforceModPolicy = dto.EnforceModPolicy;
             _requireLoadOrder = dto.RequireCoreLoadOrderMatch;
             _autoAllowOptional = dto.AutoAllowClientOptionalMods;
@@ -285,6 +287,7 @@ internal sealed class ServerSettingsDialog : Window
         _dirPort = list.TextEntryLabeled("目录服务端口", _dirPort);
         list.GapLine();
         list.CheckboxLabeled("禁止普通玩家使用开发者模式", ref _blockDevMode);
+        list.CheckboxLabeled("允许玩家开启敌对并互相进攻（PVP）", ref _allowPvpWar);
         list.CheckboxLabeled("核对核心模组一致", ref _enforceModPolicy);
         list.CheckboxLabeled("要求加载顺序一致", ref _requireLoadOrder);
         list.CheckboxLabeled("放行纯 UI / 汉化模组", ref _autoAllowOptional);
@@ -553,6 +556,7 @@ internal sealed class ServerSettingsDialog : Window
             EnablePublicDirectoryHost = _enableDirHost,
             PublicDirectoryPort = int.TryParse(_dirPort, out int dp) && dp is >= 1 and <= 65535 ? dp : ProtocolConstants.DefaultDirectoryPort,
             BlockDevMode = _blockDevMode,
+            AllowPvpWar = _allowPvpWar,
             EnforceModPolicy = _enforceModPolicy,
             CoopJoinRejectCooldownSeconds = Math.Clamp(cooldown, 0, 3600),
             NewColonyProtectionHours = Math.Clamp(prot, 0, 720),
@@ -586,6 +590,7 @@ internal sealed class ServerSettingsDialog : Window
         _enableDirHost = cfg.EnablePublicDirectoryHost;
         _dirPort = (cfg.PublicDirectoryPort is >= 1 and <= 65535 ? cfg.PublicDirectoryPort : ProtocolConstants.DefaultDirectoryPort).ToString();
         _blockDevMode = cfg.BlockDevMode;
+        _allowPvpWar = cfg.AllowPvpWar;
         _enforceModPolicy = cfg.EnforceModPolicy;
         _requireLoadOrder = cfg.ModPolicy.RequireCoreLoadOrderMatch;
         _autoAllowOptional = cfg.ModPolicy.AutoAllowClientOptionalMods;
@@ -636,6 +641,7 @@ internal sealed class ServerSettingsDialog : Window
             EnablePublicDirectoryHost = _enableDirHost,
             PublicDirectoryPort = dirPort,
             BlockDevMode = _blockDevMode,
+            AllowPvpWar = _allowPvpWar,
             EnforceModPolicy = _enforceModPolicy,
             RequireCoreLoadOrderMatch = _requireLoadOrder,
             AutoAllowClientOptionalMods = _autoAllowOptional,

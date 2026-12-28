@@ -25,7 +25,7 @@ internal static class ReplicaAmbientFlecks
     private static readonly ConditionalWeakTable<FleckManager, Frame> Frames = new();
     private static readonly ConditionalWeakTable<Pawn, Track> Tracks = new();
 
-    private static bool Active(Map? map) => ReplicaClientManager.ShouldIsolatePureCoopReplica &&
+    private static bool Active(Map? map) =>
         map != null && !map.Disposed && map == Find.CurrentMap && ReplicaClientManager.IsReplicaMap(map) &&
         map.Parent == ReplicaClientManager.ActiveParent;
 
@@ -128,7 +128,7 @@ internal static class ReplicaAmbientFlecks
     {
         public static void Postfix(Pawn __instance, DrawPhase __0, Vector3 __1)
         {
-            if (__0 != DrawPhase.Draw || !ReplicaClientManager.ShouldIsolatePureCoopReplica ||
+            if (__0 != DrawPhase.Draw ||
                 !ReplicaClientManager.TryGetPuppetState(__instance, out var state)) return;
             ReplicaClientManager.ObserveDrawing(state, __1);
             if (ReplicaClientManager.VisualDeltaTicks <= 0) return;

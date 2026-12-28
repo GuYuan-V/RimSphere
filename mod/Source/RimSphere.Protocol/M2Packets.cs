@@ -9,7 +9,9 @@ public enum DiplomacyActionKind : byte
     DeclareWar = 5,
     ProposePeace = 6,
     AcceptPeace = 7,
-    DeclinePeace = 8
+    DeclinePeace = 8,
+    SetHostile = 9,
+    SetPeace = 10
 }
 
 public sealed class DiplomacyPairDto
