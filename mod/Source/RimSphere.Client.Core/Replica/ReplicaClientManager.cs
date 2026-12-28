@@ -1258,13 +1258,11 @@ public static partial class ReplicaClientManager
         }
 
         // Reconcile only after new objects in this update have their remote IDs.
-        ReplicaReadouts.Apply(map, batch.ColonyStatus, applySummary: batch.HasEnvSync);
+        if (batch.ColonyStatus is { } status && !status.IsFogOnly())
+            ReplicaReadouts.Apply(map, status, applySummary: batch.HasEnvSync);
         ReplicaReadouts.ApplyCombat(map, batch);
         if (batch.ColonyStatus?.FogMask is { Length: > 0 } mask)
-        {
-            if (_buildingThings) ProgressiveBuildQueue.Enqueue(() => ReplicaFogSync.Apply(map, mask));
-            else ReplicaFogSync.Apply(map, mask);
-        }
+            ReplicaFogSync.Apply(map, mask);
         foreach (var pd in batch.PawnDeltas)
         {
             if (PendingPawns.TryGetValue(pd.ThingId, out var arrival))

@@ -209,7 +209,7 @@ public sealed class TransportersArrivalAction_RimSphereSupport : TransportersArr
         finally
         {
             if (shuttle != null)
-                ReturnEmptyShuttleHome(shuttle, ColonyLabel);
+                ReturnEmptyShuttleHome(shuttle, ColonyLabel, IsAttack);
         }
     }
 
@@ -222,7 +222,61 @@ public sealed class TransportersArrivalAction_RimSphereSupport : TransportersArr
         DropPodUtility.DropThingsNear(spot, home, things, openDelay: 45, leaveSlag: false, canRoofPunch: false, forbid: false);
     }
 
-    private static void ReturnEmptyShuttleHome(Thing shuttle, string colonyLabel)
+    private static IntVec3 FindSafeShuttleLandingCell(Map home, ThingDef shuttleDef, Rot4 rot)
+    {
+        int maxDim = Math.Max(shuttleDef.size.x, shuttleDef.size.z);
+        int pad = Math.Max(6, maxDim + 2);
+        CellRect safeBounds = CellRect.WholeMap(home).ContractedBy(pad);
+        if (safeBounds.IsEmpty)
+            return home.Center;
+
+        bool FitsBounds(IntVec3 c) =>
+            safeBounds.Contains(c) &&
+            GenAdj.OccupiedRect(c, rot, shuttleDef.size).FullyContainedWithin(CellRect.WholeMap(home)) &&
+            GenAdj.OccupiedRect(c, Rot4.North, new IntVec2(maxDim, maxDim)).FullyContainedWithin(CellRect.WholeMap(home));
+
+        bool AreaClear(IntVec3 c, bool requireUnroofed, bool requireNoEdifice)
+        {
+            if (!FitsBounds(c)) return false;
+            var rect = GenAdj.OccupiedRect(c, rot, shuttleDef.size);
+            foreach (IntVec3 cell in rect)
+            {
+                if (!cell.InBounds(home) || cell.Fogged(home) || !cell.Standable(home))
+                    return false;
+                if (requireUnroofed && cell.Roofed(home))
+                    return false;
+                if (requireNoEdifice && cell.GetEdifice(home) != null)
+                    return false;
+            }
+            return true;
+        }
+
+        IntVec3 ClampToSafe(IntVec3 c) =>
+            new IntVec3(
+                Math.Clamp(c.x, safeBounds.minX, safeBounds.maxX),
+                0,
+                Math.Clamp(c.z, safeBounds.minZ, safeBounds.maxZ));
+
+        IntVec3 tradeSpot = ClampToSafe(DropCellFinder.TradeDropSpot(home));
+        IntVec3 center = ClampToSafe(home.Center);
+
+        if (CellFinder.TryFindRandomCellNear(tradeSpot, home, 45, c => AreaClear(c, requireUnroofed: true, requireNoEdifice: true), out var found))
+            return found;
+        if (CellFinder.TryFindRandomCellNear(center, home, 65, c => AreaClear(c, requireUnroofed: true, requireNoEdifice: true), out found))
+            return found;
+        if (CellFinder.TryFindRandomCellNear(tradeSpot, home, 45, c => AreaClear(c, requireUnroofed: false, requireNoEdifice: true), out found))
+            return found;
+        if (CellFinder.TryFindRandomCellNear(center, home, 65, c => AreaClear(c, requireUnroofed: false, requireNoEdifice: true), out found))
+            return found;
+        if (CellFinder.TryFindRandomCellNear(tradeSpot, home, 45, c => AreaClear(c, requireUnroofed: false, requireNoEdifice: false), out found))
+            return found;
+        if (CellFinder.TryFindRandomCellNear(center, home, 65, c => AreaClear(c, requireUnroofed: false, requireNoEdifice: false), out found))
+            return found;
+
+        return center;
+    }
+
+    private static void ReturnEmptyShuttleHome(Thing shuttle, string colonyLabel, bool isAttack)
     {
         Map? home = ReplicaClientManager.GetLocalHomeMap();
         if (home == null || shuttle.Destroyed)
@@ -230,17 +284,17 @@ public sealed class TransportersArrivalAction_RimSphereSupport : TransportersArr
 
         try
         {
-            IntVec3 cell = DropCellFinder.TradeDropSpot(home);
-            if (!DropCellFinder.TryFindDropSpotNear(cell, home, out IntVec3 landing, allowFogged: false, canRoofPunch: false, allowIndoors: false))
-                landing = cell;
+            Rot4 rot = shuttle.def.defaultPlacingRot;
+            IntVec3 landing = FindSafeShuttleLandingCell(home, shuttle.def, rot);
 
             var emptyPod = new ActiveTransporterInfo();
             emptyPod.SetShuttle(shuttle);
             emptyPod.openDelay = 60;
             emptyPod.leaveSlag = false;
-            TransportersArrivalActionUtility.DropShuttle(emptyPod, home, landing, shuttle.def.defaultPlacingRot, Faction.OfPlayer);
-            string targetText = string.IsNullOrEmpty(colonyLabel) ? "盟友殖民地" : $"「{colonyLabel}」";
-            Messages.Message($"穿梭机已将支援部队送抵{targetText}，空机已自动返航降落本基地。", MessageTypeDefOf.PositiveEvent, false);
+            TransportersArrivalActionUtility.DropShuttle(emptyPod, home, landing, rot, Faction.OfPlayer);
+            string targetText = string.IsNullOrEmpty(colonyLabel) ? "目标殖民地" : $"「{colonyLabel}」";
+            string missionTag = isAttack ? "进攻部队" : "支援部队";
+            Messages.Message($"穿梭机已将{missionTag}送抵{targetText}，空机已自动返航降落本基地。", MessageTypeDefOf.PositiveEvent, false);
         }
         catch (Exception ex)
         {

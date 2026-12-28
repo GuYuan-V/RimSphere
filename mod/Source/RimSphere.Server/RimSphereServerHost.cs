@@ -1510,7 +1510,8 @@ public sealed partial class RimSphereServerHost : IAsyncDisposable
                 if (!string.IsNullOrEmpty(delta.TargetViewerId))
                 {
                     // Fog-of-War clipped stream targeted exclusively to an attacking PvP player.
-                    if (delta.ColonyStatus == null && !delta.HasRightPanelSync && delta.WorkProgress == null &&
+                    if ((delta.ColonyStatus == null || delta.ColonyStatus.IsFogOnly()) &&
+                        !delta.HasRightPanelSync && delta.WorkProgress == null &&
                         delta.Suppression == null && delta.Turrets == null)
                         ResolveViewer(delta.SettlementKey, delta.TargetViewerId, fogged: true)?.TryEnqueue(delta);
                 }

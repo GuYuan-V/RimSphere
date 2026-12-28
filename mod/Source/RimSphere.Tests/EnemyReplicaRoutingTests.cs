@@ -134,4 +134,61 @@ public sealed class EnemyReplicaRoutingTests
         Assert.Equal(6u, Assert.Single(back.Read<ReplicaDeltaBatchPacket>()).Sequence);
         Assert.Equal(ally.Id, Assert.Single(server.ReplicaRouter.GetViewers(Key)));
     }
+
+    [Fact]
+    public async Task HostileDelta_AllowsFogOnlyColonyStatus_BlocksIntelColonyStatus()
+    {
+        Assert.False(new ReplicaColonyStatus().IsFogOnly());
+        Assert.True(new ReplicaColonyStatus { FogMask = [0xFF] }.IsFogOnly());
+        var withSilver = new ReplicaColonyStatus { FogMask = [0xFF] };
+        withSilver.Resources["Silver"] = 10;
+        Assert.False(withSilver.IsFogOnly());
+        Assert.False(new ReplicaColonyStatus { FogMask = [0xFF], Research = new() }.IsFogOnly());
+
+        await using var server = new RimSphereServerHost(new ServerConfig
+        {
+            BindAddress = "127.0.0.1", Port = 0, DatabasePath = ":memory:", EnforceModPolicy = false,
+            AllowPvpWar = true, NewColonyProtectionHours = 0, WarPrepMinutes = 0, CombatLogGraceSeconds = 20
+        }, _ => { });
+        server.Start();
+
+        using var host = new Peer(server.BoundPort, "Host");
+        using var enemy = new Peer(server.BoundPort, "Invader");
+        host.Connect(); enemy.Connect();
+        await Task.WhenAll(host.Expect<WelcomePacket>(_ => true), enemy.Expect<WelcomePacket>(_ => true));
+        host.Send(new SettlementRegisterPacket { SettlementKey = Key, SettlementName = "Base", TileId = 81 });
+        await enemy.Expect<SettlementListPacket>(p => p.Settlements.Any(s => s.SettlementKey == Key));
+
+        enemy.Send(new WarAttackRequestPacket
+        {
+            ClientNonce = "atk_fog_test", TargetPlayerId = host.Id, TargetSettlementKey = Key,
+            PawnUids = [enemy.Id + "_p1"], DeclaredMarketValue = 1000, PayloadBlob = [1, 2]
+        });
+        await enemy.Expect<WarBattleStatusPacket>(p => p.Phase == WarBattlePhase.Active);
+
+        // Fog-only ColonyStatus MUST be delivered to attacker.
+        var fogOnly = Delta(11, enemy.Id);
+        fogOnly.ColonyStatus = new ReplicaColonyStatus { FogMask = [0xAA, 0x55] };
+        host.Send(fogOnly);
+
+        // Empty FogMask or intel-bearing ColonyStatus MUST be dropped.
+        var emptyStatus = Delta(12, enemy.Id);
+        emptyStatus.ColonyStatus = new ReplicaColonyStatus();
+        host.Send(emptyStatus);
+
+        var intelStatus = Delta(13, enemy.Id);
+        intelStatus.ColonyStatus = new ReplicaColonyStatus { FogMask = [0xFF] };
+        intelStatus.ColonyStatus.Resources["Silver"] = 999;
+        host.Send(intelStatus);
+
+        var sentinel = Delta(14, enemy.Id);
+        host.Send(sentinel);
+
+        await enemy.Expect<ReplicaDeltaBatchPacket>(p => p.Sequence == 14);
+        var received = enemy.Read<ReplicaDeltaBatchPacket>().Select(d => d.Sequence).ToArray();
+        Assert.Contains(11u, received);
+        Assert.DoesNotContain(12u, received);
+        Assert.DoesNotContain(13u, received);
+        Assert.Equal(new byte[] { 0xAA, 0x55 }, enemy.Read<ReplicaDeltaBatchPacket>().Single(d => d.Sequence == 11u).ColonyStatus!.FogMask);
+    }
 }

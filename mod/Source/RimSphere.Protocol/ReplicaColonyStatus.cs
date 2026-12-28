@@ -36,6 +36,25 @@ public sealed class ReplicaColonyStatus
     public byte[] FogMask { get; set; } = Array.Empty<byte>();
     public const int MaxFogBytes = 262144 / 8;
 
+    public bool IsFogOnly() =>
+        FogMask.Length > 0 &&
+        Resources.Count == 0 &&
+        Colonists.Count == 0 &&
+        WorkSchedule == null &&
+        Research == null &&
+        Plans == null &&
+        Zones == null &&
+        Sleep == null &&
+        Items == null &&
+        Bills == null &&
+        Pawns == null &&
+        Fields == null &&
+        Cargo == null &&
+        Forecast == null &&
+        Environment == null &&
+        Quests == null &&
+        Turrets == null;
+
     // Omitted sections mean unchanged. While the play scene loads, a newer
     // status must not erase any earlier update before the viewer has seen it.
     internal ReplicaColonyStatus WithPrevious(ReplicaColonyStatus prior)

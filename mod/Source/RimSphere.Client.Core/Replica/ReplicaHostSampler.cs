@@ -1174,7 +1174,7 @@ public static class ReplicaHostSampler
                 SizeX = map.Size.x,
                 SizeZ = map.Size.z,
                 FogMask = fogMask,
-                NextScanAt = Time.realtimeSinceStartup + 0.25f
+                NextScanAt = Time.realtimeSinceStartup + 0.15f
             };
             foreach (var t in outboundSnap.Things) vis.RevealedThingIds.Add(t.ThingId);
             foreach (var p in outboundSnap.Pawns) vis.RevealedPawnIds.Add(p.ThingId);
@@ -1220,7 +1220,19 @@ public static class ReplicaHostSampler
         float now)
     {
         if (!session.AttackerVision.TryGetValue(attackerId, out var vis))
-            return;
+        {
+            int count = map.cellIndices.NumGridCells;
+            var fogMask = new byte[(count + 7) / 8];
+            Array.Fill(fogMask, (byte)0xFF);
+            vis = new StreamSession.AttackerVisionState
+            {
+                SizeX = map.Size.x,
+                SizeZ = map.Size.z,
+                FogMask = fogMask,
+                NextScanAt = 0f
+            };
+            session.AttackerVision[attackerId] = vis;
+        }
 
         List<MapDeltaEvent>? extraEvents = null;
         void AddEvent(MapDeltaEvent ev)
@@ -1234,7 +1246,7 @@ public static class ReplicaHostSampler
         bool fogChanged = false;
         if (observers.Count > 0 && now >= vis.NextScanAt && vis.FogMask.Length > 0)
         {
-            vis.NextScanAt = now + 0.25f;
+            vis.NextScanAt = now + 0.15f;
             float r = FogOfWarFilter.DefaultAttackerSightRadius;
             float rSq = r * r;
             int ri = (int)MathF.Ceiling(r);
