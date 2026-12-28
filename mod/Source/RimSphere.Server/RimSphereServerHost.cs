@@ -246,7 +246,7 @@ public sealed class RimSphereServerHost : IAsyncDisposable
             for (int i = 0; i < chars.Length; i++) chars[i] = alphabet[raw[i] % alphabet.Length];
             Config.WebPanelPassword = new string(chars);
             Config.SaveIfBound();
-            _log($"[RimSphere.WebPanel] 已自动生成管理面板初始密码：{Config.WebPanelPassword}（用户名：{Config.WebPanelUsername}），请妥善保存或前往 server.json 修改。");
+            _log("[RimSphere.WebPanel] 已生成初始密码。可在本机 server.json 查看 WebPanelPassword，或在托管菜单中重设。");
         }
 
         int wantPort = Config.WebPanelPort is >= 0 and <= 65535 ? Config.WebPanelPort : ProtocolConstants.DefaultWebPanelPort;

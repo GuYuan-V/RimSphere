@@ -7,6 +7,11 @@ exec python3 -I - "${BASH_SOURCE[0]:-}" "$@" 3<&0 <<'RIMSPHERE_PY'
 """RimSphere Linux x64 installer and service manager. Bash + Python standard library."""
 import argparse
 import fcntl
+from contextlib import contextmanager
+import getpass
+import ipaddress
+import unicodedata
+import warnings
 import hashlib
 import json
 import os
@@ -216,7 +221,8 @@ def running():
             try:
                 config = json.loads((DATA / "server.json").read_text(encoding="utf-8-sig"))
                 pid = main_pid()
-                if listening(pid, int(config["Port"])):
+                if listening(pid, int(config["Port"])) and (not config.get("EnableWebPanel") or
+                        listening(pid, int(config.get("WebPanelPort", 25673)))):
                     time.sleep(.4)
                     if active() and pid == main_pid():
                         return
@@ -361,13 +367,294 @@ def install(args):
     (ROOT / "source").write_text(mode + "\n")
     if initial:
         print("已安装。仅监听 127.0.0.1:25670，未开放网页面板。")
-        print("修改", DATA / "server.json", "后运行 sudo rimsphere restart。管理菜单使用 sudo rimsphere。")
+        print("管理菜单使用 sudo rimsphere，选择 5 配置面板，或直接执行 sudo rimsphere panel。")
+
+
+def read_config():
+    path = DATA / "server.json"
+    check(path.is_file() and not path.is_symlink(), "找不到可用的 server.json")
+    cfg = json.loads(path.read_text(encoding="utf-8-sig"))
+    check(isinstance(cfg, dict) and "Port" in cfg, "配置缺少游戏端口")
+    return cfg
+
+
+def address(ip, port):
+    return f"[{ip}]:{port}" if ":" in ip else f"{ip}:{port}"
+
+
+def host_ip(ip):
+    if ip not in ("0.0.0.0", "::"):
+        return ip
+    try:
+        result = subprocess.run(["hostname", "-I"], capture_output=True, text=True, timeout=2)
+        for addr in result.stdout.split():
+            parsed = ipaddress.ip_address(addr)
+            if parsed.version == (6 if ip == "::" else 4) and not parsed.is_loopback and not parsed.is_link_local:
+                return addr
+    except (OSError, ValueError, subprocess.TimeoutExpired):
+        pass
+    return "::1" if ip == "::" else "127.0.0.1"
+
+
+def safe_text(value):
+    return "".join(c if c.isprintable() else " " for c in str(value))
+
+
+def fit(text, width):
+    chars, used = [], 0
+    for c in safe_text(text):
+        size = 2 if unicodedata.east_asian_width(c) in "FW" else (0 if unicodedata.combining(c) else 1)
+        if used + size > width:
+            if chars:
+                last = chars.pop()
+                used -= 2 if unicodedata.east_asian_width(last) in "FW" else 1
+            chars.append("…")
+            used += 1
+            break
+        chars.append(c)
+        used += size
+    return "".join(chars) + " " * (width - used)
+
+
+def summary(cfg=None):
+    cfg = cfg if cfg is not None else read_config()
+    live = active()
+    version = (ROOT / "current/VERSION").read_text().strip()
+    ip, port = cfg.get("BindAddress", "0.0.0.0"), int(cfg["Port"])
+    web_ip = cfg.get("WebPanelBindAddress", "0.0.0.0")
+    web_port = int(cfg.get("WebPanelPort", 25673))
+    enabled = cfg.get("EnableWebPanel", False)
+    game_status = "运行中" if live else "已停止"
+    web_status = "已关闭" if not enabled else "已启用，服务已停止"
+    if live:
+        try:
+            pid = main_pid()
+            if port and not listening(pid, port):
+                game_status = "服务活动，游戏端口未监听"
+            if enabled:
+                web_status = "监听中" if listening(pid, web_port) else "已启用，端口未监听"
+        except (OSError, ValueError, subprocess.CalledProcessError):
+            game_status = "运行中，监听状态未知"
+            if enabled:
+                web_status = "已启用，监听状态未知"
+    show = lambda key: "已设置" if cfg.get(key) else "未设置"
+    mode = saved_source()
+    source_name = {"direct": "GitHub 直连", "fast": "默认加速 · gh-proxy.com"}.get(mode, "自定义加速")
+    lines = [f"星环共境  RimSphere v{version}    {game_status}",
+             f"房间名称  {cfg.get('ServerName', '星环共境')}",
+             f"游戏监听  {address(ip, port)}    房间密码 {show('Password')}",
+             f"网页面板  {web_status}",
+             f"面板监听  {address(web_ip, web_port)}"]
+    if enabled:
+        local = "  (仅本机)" if web_ip in ("127.0.0.1", "::1") else ""
+        lines.append(f"面板地址  http://{address(host_ip(web_ip), web_port)}{local}")
+    lines += [f"面板用户  {cfg.get('WebPanelUsername') or 'admin'}",
+              f"面板密码  {show('WebPanelPassword')}    下载源  {source_name}"]
+    w = min(62, max(26, shutil.get_terminal_size().columns - 5))
+    print("┌" + "─" * (w + 2) + "┐")
+    for i, line in enumerate(lines):
+        print("│ " + fit(line, w) + " │")
+        if i == 0:
+            print("├" + "─" * (w + 2) + "┤")
+    print("└" + "─" * (w + 2) + "┘")
+
+
+def secret(label):
+    check(sys.stdin.isatty(), "请在交互终端中设置密码，禁止明文管道输入")
+    with warnings.catch_warnings():
+        warnings.simplefilter("error", getpass.GetPassWarning)
+        value = getpass.getpass(label + "（输入隐藏）> ")
+        check(value.strip() and value.isprintable() and len(value.encode("utf-16-le")) <= 512,
+              "密码不可为空、含控制字符或超过 256 个字符")
+        check(value == getpass.getpass("再次输入确认 > "), "两次密码不一致，未保存")
+    return value
+
+
+def ask_value(label, default):
+    return input(f"{label} [{safe_text(default)}] > ").strip() or str(default)
+
+
+def network(cfg, web):
+    key, port = ("WebPanelBindAddress", "WebPanelPort") if web else ("BindAddress", "Port")
+    print("127.0.0.1 仅本机，0.0.0.0 所有 IPv4 网卡。可输入服务器实际网卡 IP。")
+    current = cfg.get(key, "0.0.0.0")
+    try:
+        cfg[key] = str(ipaddress.ip_address(ask_value("监听地址", current)))
+    except ValueError:
+        raise ValueError("请输入有效 IP 地址") from None
+    cfg[port] = int(ask_value("面板端口" if web else "游戏端口", cfg.get(port, 25673 if web else 25670)))
+
+
+def validate_config(cfg):
+    game, web = int(cfg["Port"]), int(cfg.get("WebPanelPort", 25673))
+    check(1 <= game <= 65535 and 1 <= web <= 65535, "端口应为 1 至 65535")
+    check(game != web, "面板端口和游戏端口不能相同")
+    if cfg.get("EnablePublicDirectoryHost"):
+        check(int(cfg.get("PublicDirectoryPort", 25672)) not in (game, web), "端口与目录服务冲突")
+    if cfg.get("EnableWebPanel"):
+        check((cfg.get("WebPanelPassword") or "").strip(), "请先设置面板密码")
+    if cfg.get("WebPanelUsername"):
+        name = cfg["WebPanelUsername"]
+        check(name.strip() and name.isprintable() and len(name.encode("utf-16-le")) <= 128, "用户名需为 1 至 64 个可见字符")
+
+
+def write_config(content):
+    # The daemon runs under a dedicated account and must retain access.
+    account = pwd.getpwnam(NAME)
+    with tempfile.NamedTemporaryFile(dir=DATA, delete=False) as handle:
+        temp = Path(handle.name)
+        try:
+            handle.write(content)
+            handle.flush()
+            os.fsync(handle.fileno())
+            os.fchmod(handle.fileno(), 0o600)
+            os.fchown(handle.fileno(), account.pw_uid, account.pw_gid)
+            os.replace(temp, DATA / "server.json")
+        finally:
+            temp.unlink(missing_ok=True)
+
+
+def apply_config(before, after, restart):
+    validate_config(after)
+    check(read_config() == before and active() == restart, "配置或服务状态已变化，请重新进入设置")
+    if restart:
+        service("stop", NAME)
+    changed = False
+    try:
+        check(read_config() == before, "服务停止时配置已更新，请重试")
+        original = (DATA / "server.json").read_bytes()
+        with tempfile.NamedTemporaryFile(prefix="config-", suffix=".bak", dir=ROOT, delete=False) as backup:
+            backup.write(original)
+            print("原配置备份", backup.name)
+        write_config((json.dumps(after, indent=2, ensure_ascii=False) + "\n").encode())
+        changed = True
+        if restart:
+            service("start", NAME)
+            running()
+    except BaseException:
+        if changed:
+            if restart:
+                service("stop", NAME)
+            write_config(original)
+            print("已恢复原配置。")
+        if restart:
+            service("start", NAME)
+            running()
+        raise
+    print("已保存并重启。" if restart else "已保存，服务保持停止。")
+
+
+def edit_config(web):
+    before = read_config()
+    cfg = dict(before)
+    if web:
+        print("\n【网页面板】\n 1  设置并开启面板\n 2  修改监听地址和端口\n 3  修改面板用户名\n 4  重设面板密码\n 5  关闭面板\n 0  返回")
+        choice = input("选择 [0] > ").strip()
+        if choice in ("", "0"):
+            return
+        check(choice in ("1", "2", "3", "4", "5"), "无效选择")
+        if choice in ("1", "2"):
+            network(cfg, True)
+        if choice in ("1", "3"):
+            cfg["WebPanelUsername"] = ask_value("面板用户名", cfg.get("WebPanelUsername") or "admin")
+        if choice == "4" or (choice == "1" and not (cfg.get("WebPanelPassword") or "").strip()):
+            cfg["WebPanelPassword"] = secret("新面板密码")
+        if choice == "1":
+            cfg["EnableWebPanel"] = True
+        if choice == "5":
+            cfg["EnableWebPanel"] = False
+        print("面板", "开启" if cfg.get("EnableWebPanel") else "关闭",
+              address(cfg.get("WebPanelBindAddress", "0.0.0.0"), cfg.get("WebPanelPort", 25673)),
+              "用户", safe_text(cfg.get("WebPanelUsername", "admin")))
+        if cfg.get("EnableWebPanel") and not ipaddress.ip_address(cfg.get("WebPanelBindAddress", "0.0.0.0")).is_loopback:
+            print("面板将监听外部网卡，使用 HTTP。建议绑定本机并通过 HTTPS 反向代理访问。")
+    else:
+        print("\n【游戏服务】\n 1  修改监听地址和游戏端口\n 2  修改房间名称\n 3  重设房间密码\n 4  设置人数上限\n 0  返回")
+        choice = input("选择 [0] > ").strip()
+        if choice in ("", "0"):
+            return
+        check(choice in ("1", "2", "3", "4"), "无效选择")
+        if choice == "1":
+            network(cfg, False)
+        elif choice == "2":
+            cfg["ServerName"] = ask_value("房间名称", cfg.get("ServerName", "星环共境"))
+        elif choice == "3":
+            cfg["Password"] = secret("新房间密码")
+        elif choice == "4":
+            cfg["MaxPlayers"] = int(ask_value("人数上限", cfg.get("MaxPlayers", 16)))
+            check(1 <= cfg["MaxPlayers"] <= 256, "人数上限应为 1 至 256")
+        print("游戏", address(cfg["BindAddress"], cfg["Port"]), safe_text(cfg.get("ServerName", "")),
+              "人数上限", cfg.get("MaxPlayers", 16))
+    if cfg == before:
+        print("配置未变化。")
+        return
+    validate_config(cfg)
+    restart = active()
+    prompt = "保存并重启服务？在线玩家会短暂断开" if restart else "保存设置并保持停服？"
+    if input(prompt + " [y/N] > ").strip().lower() in ("y", "yes"):
+        with locked():
+            apply_config(before, cfg, restart)
+    else:
+        print("未保存。")
+
+
+@contextmanager
+def locked():
+    with (ROOT / ".lock").open("a") as lock:
+        fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        yield
+
+
+def journal():
+    # Older versions included a generated credential in one startup line.
+    result = subprocess.run(["journalctl", "-u", NAME, "--no-pager", "-n", "80"],
+                            check=True, capture_output=True, text=True)
+    for line in result.stdout.splitlines():
+        if "初始密码" not in line:
+            print(line)
+
+
+def menu():
+    while True:
+        if sys.stdout.isatty() and os.environ.get("TERM") not in ("", "dumb", None):
+            print("\033[2J\033[H", end="")
+        summary()
+        print("\n 服务管理\n  1  " + ("停止服务" if active() else "启动服务") + "       2  重启服务       3  运行日志")
+        print("\n 服务器设置\n  4  游戏服务       5  网页面板       6  配置路径")
+        print("\n 版本维护\n  7  在线更新       8  离线更新       9  下载加速\n 10  回退程序\n\n  0  退出")
+        pick = input("\n选择 [0] > ").strip()
+        if pick in ("", "0"):
+            return
+        try:
+            if pick in ("4", "5"):
+                edit_config(pick == "5")
+            else:
+                options = {"1": "stop" if active() else "start", "2": "restart", "3": "logs", "6": "config",
+                           "7": "update", "8": "update", "9": "source", "10": "rollback"}
+                check(pick in options, "无效选择")
+                job = argparse.Namespace(command=options[pick], mode=None, file=None, sha256=None, source=None)
+                if pick == "8":
+                    job.file = input("离线包路径 > ").strip()
+                    check(job.file, "未指定文件")
+                if pick == "9":
+                    job.mode = ask_source()
+                if job.command in ("stop", "restart", "update", "rollback") and active():
+                    if input("操作可能断开在线玩家，继续？ [y/N] > ").strip().lower() not in ("y", "yes"):
+                        continue
+                execute(job)
+                if job.command in ("update", "rollback"):
+                    os.dup2(sys.stdin.fileno(), 0)
+                    os.execv(str(BIN), [str(BIN)])
+        except (OSError, ValueError, RuntimeError, KeyError, IndexError, SyntaxError, tarfile.TarError,
+                subprocess.CalledProcessError, getpass.GetPassWarning) as error:
+            print("操作未完成：" + str(error))
+        input("\n按回车返回主菜单 ")
 
 
 def main():
     parser = argparse.ArgumentParser(prog="rimsphere", description="星环共境 Linux x64 服务管理")
     parser.add_argument("command", nargs="?", choices=["install", "update", "source", "version", "config",
-                        "menu", "start", "stop", "restart", "status", "logs", "rollback"])
+                        "menu", "panel", "game", "start", "stop", "restart", "status", "logs", "rollback"])
     parser.add_argument("mode", nargs="?", help="source direct | fast | custom | https://mirror.example/")
     parser.add_argument("--file", help="本地 Linux x64 CLI 压缩包，可附带同名 .sha256 文件")
     parser.add_argument("--sha256", help="手动指定本地包的 SHA-256")
@@ -382,23 +669,10 @@ def main():
         args.command = "menu" if (ROOT / "current").is_symlink() else "install"
         if args.command == "install" and not args.source and sys.stdin.isatty():
             args.source = ask_source()
-    if args.command == "menu":
-        managed()
-        print("星环共境", (ROOT / "current/VERSION").read_text().strip(), "运行中" if active() else "已停止")
-        print("1 状态   2 启动   3 停止   4 重启   5 日志\n6 在线更新   7 下载源   8 回退程序   9 配置路径   10 离线更新   0 退出")
-        pick = input("> ").strip()
-        if pick in ("", "0"):
-            return
-        check(pick in [str(i) for i in range(1, 11)], "无效选择")
-        args.command = ["status", "start", "stop", "restart", "logs", "update",
-                        "source", "rollback", "config", "update"][int(pick) - 1]
-        if pick == "10":
-            args.file = input("离线包路径 > ").strip()
-            check(args.file, "未指定文件")
-        if args.command == "source" or pick == "6":
-            args.mode = ask_source()
-            if pick == "6":
-                args.source, args.mode = args.mode, None
+    execute(args)
+
+
+def execute(args):
     cmd = args.command
     check(not args.mode or cmd == "source", "多余的参数")
     check(cmd in ("install", "update") or not (args.file or args.source or args.sha256), "安装参数只适用于 install 或 update")
@@ -408,8 +682,12 @@ def main():
         managed()
     check(not ROOT.is_symlink() and ROOT.stat().st_uid == 0 and not ROOT.stat().st_mode & 0o022,
           "程序目录必须由 root 管理且其他用户不可写")
-    with (ROOT / ".lock").open("a") as lock:
-        fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+    if cmd == "menu":
+        return menu()
+    if cmd in ("panel", "game"):
+        summary()
+        return edit_config(cmd == "panel")
+    with locked():
         if cmd in ("install", "update"):
             install(args)
         elif cmd == "rollback":
@@ -424,11 +702,11 @@ def main():
         elif cmd == "version":
             print("RimSphere", (ROOT / "current/VERSION").read_text().strip())
         elif cmd == "logs":
-            subprocess.run(["journalctl", "-u", NAME, "--no-pager", "-n", "80"], check=True)
+            journal()
         elif cmd == "config":
             print("配置文件", DATA / "server.json", "\n修改后执行 sudo rimsphere restart")
         elif cmd == "status":
-            check(service("status", NAME, "--no-pager"), "服务未运行")
+            summary()
         else:
             service(cmd, NAME)
             if cmd != "stop":
@@ -440,6 +718,6 @@ if __name__ == "__main__":
     try:
         main()
     except (OSError, ValueError, RuntimeError, KeyError, IndexError, EOFError, SyntaxError, tarfile.TarError,
-            subprocess.CalledProcessError, KeyboardInterrupt) as error:
+            subprocess.CalledProcessError, KeyboardInterrupt, getpass.GetPassWarning) as error:
         sys.exit("操作未完成：" + str(error))
 RIMSPHERE_PY

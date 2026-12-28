@@ -19,7 +19,7 @@ public sealed class WebAdminServer : IAsyncDisposable
     private const int MaxLoginFailuresPerWindow = 8;
     private static readonly TimeSpan LoginWindow = TimeSpan.FromMinutes(5);
     private static readonly TimeSpan SessionTtl = TimeSpan.FromHours(12);
-    private static readonly JsonSerializerOptions JsonOpts = new() { PropertyNameCaseInsensitive = true };
+    private static readonly JsonSerializerOptions JsonOpts = new() { PropertyNameCaseInsensitive = true, PropertyNamingPolicy = JsonNamingPolicy.CamelCase };
 
     private sealed class LoginTracker
     {
@@ -30,6 +30,8 @@ public sealed class WebAdminServer : IAsyncDisposable
     private sealed class AdminSession
     {
         public required string Username { get; init; }
+        public required long AccountRevision { get; init; }
+        public int FailedConfirmations { get; set; }
         public DateTimeOffset ExpiresAt { get; set; }
     }
 
@@ -38,7 +40,7 @@ public sealed class WebAdminServer : IAsyncDisposable
     private readonly Action<string> _log;
     private readonly CancellationTokenSource _cts = new();
     private readonly SemaphoreSlim _concurrency = new(MaxConcurrentConnections, MaxConcurrentConnections);
-    private readonly object _authGate = new();
+    private object _authGate => _host.Config.SettingsGate;
     private readonly Dictionary<string, AdminSession> _sessions = new(StringComparer.Ordinal);
     private readonly Dictionary<string, LoginTracker> _loginFailures = new(StringComparer.Ordinal);
     private Task? _acceptTask;
@@ -156,6 +158,14 @@ public sealed class WebAdminServer : IAsyncDisposable
             if (method == "GET" && path == "/api/me")
             {
                 await WriteJsonAsync(stream, 200, new { ok = true, username = user }, null, readCts.Token).ConfigureAwait(false);
+                return;
+            }
+            if (method == "POST" && path == "/api/account")
+            {
+                var (code, message) = ChangeAccount(headers, body);
+                await WriteJsonAsync(stream, code, new { ok = code == 200, message },
+                    code == 200 ? "rs_session=; HttpOnly; SameSite=Strict; Path=/; Max-Age=0" : null,
+                    readCts.Token).ConfigureAwait(false);
                 return;
             }
             if (method == "GET" && path == "/api/overview")
@@ -295,11 +305,6 @@ public sealed class WebAdminServer : IAsyncDisposable
             }
         }
 
-        string configuredUser = (_host.Config.WebPanelUsername ?? string.Empty).Trim();
-        string configuredPass = _host.Config.WebPanelPassword ?? string.Empty;
-        if (string.IsNullOrEmpty(configuredUser) || string.IsNullOrEmpty(configuredPass))
-            return (403, new { ok = false, message = "管理面板尚未配置密码。" }, null);
-
         string reqUser = "", reqPass = "";
         try
         {
@@ -309,9 +314,13 @@ public sealed class WebAdminServer : IAsyncDisposable
         }
         catch { return (400, new { ok = false, message = "请求体无效。" }, null); }
 
-        bool ok = FixedEquals(reqUser, configuredUser) & FixedEquals(reqPass, configuredPass);
         lock (_authGate)
         {
+            string configuredUser = _host.Config.WebPanelUsername.Trim();
+            string configuredPass = _host.Config.WebPanelPassword;
+            if (string.IsNullOrEmpty(configuredUser) || string.IsNullOrEmpty(configuredPass))
+                return (403, new { ok = false, message = "管理面板尚未配置密码。" }, null);
+            bool ok = FixedEquals(reqUser, configuredUser) & FixedEquals(reqPass, configuredPass);
             if (!ok)
             {
                 if (!_loginFailures.TryGetValue(remoteIp, out var tracker) || now - tracker.WindowStart > LoginWindow)
@@ -324,9 +333,56 @@ public sealed class WebAdminServer : IAsyncDisposable
             _loginFailures.Remove(remoteIp);
             PruneExpiredSessionsLocked(now);
             string token = Convert.ToHexString(RandomNumberGenerator.GetBytes(32)).ToLowerInvariant();
-            _sessions[token] = new AdminSession { Username = configuredUser, ExpiresAt = now + SessionTtl };
+            _sessions[token] = new AdminSession { Username = configuredUser, ExpiresAt = now + SessionTtl,
+                AccountRevision = _host.Config.PanelAccountRevision };
             return (200, new { ok = true, username = configuredUser },
                 $"rs_session={token}; HttpOnly; SameSite=Strict; Path=/; Max-Age={(int)SessionTtl.TotalSeconds}");
+        }
+    }
+
+    private (int Code, string Message) ChangeAccount(Dictionary<string, string> headers, string body)
+    {
+        string user, current, password, confirm;
+        try
+        {
+            using var doc = JsonDocument.Parse(body);
+            string Read(string key) => doc.RootElement.TryGetProperty(key, out var v) ? v.GetString() ?? "" : "";
+            user = Read("username").Trim();
+            current = Read("currentPassword");
+            password = Read("newPassword");
+            confirm = Read("confirmPassword");
+        }
+        catch (Exception ex) when (ex is JsonException or InvalidOperationException)
+        {
+            return (400, "账户表单格式无效。");
+        }
+        if (user.Length is < 1 or > 64 || user.Any(char.IsControl))
+            return (400, "用户名需为 1 至 64 个字符，不能含控制字符。");
+        if (password != confirm) return (400, "两次输入的新密码不一致。");
+        if (password.Length != 0 && (password.Length > 256 || string.IsNullOrWhiteSpace(password) || password.Any(char.IsControl)))
+            return (400, "新密码不能全是空格、包含控制字符或超过 256 个字符。");
+        lock (_authGate)
+        {
+            if (ValidateSession(headers) == null) return (401, "请重新登录。");
+            string token = ReadSessionCookie(headers)!;
+            var cfg = _host.Config;
+            if (!FixedEquals(current, cfg.WebPanelPassword))
+            {
+                if (++_sessions[token].FailedConfirmations >= MaxLoginFailuresPerWindow)
+                {
+                    _sessions.Remove(token);
+                    return (401, "确认失败次数过多，请重新登录。");
+                }
+                return (403, "当前密码不正确。");
+            }
+            if (password.Length == 0) password = cfg.WebPanelPassword;
+            if (user == cfg.WebPanelUsername && FixedEquals(password, cfg.WebPanelPassword))
+                return (400, "用户名和密码均未更改。");
+            if (!cfg.SavePanelAccount(user, password))
+                return (500, "保存失败，原账户仍有效。请检查服务端配置文件的写入权限。");
+            _sessions.Clear();
+            _loginFailures.Clear();
+            return (200, "账户已更新，所有设备已退出。请使用新账户信息登录。");
         }
     }
 
@@ -338,7 +394,7 @@ public sealed class WebAdminServer : IAsyncDisposable
         lock (_authGate)
         {
             if (!_sessions.TryGetValue(token, out var session)) return null;
-            if (session.ExpiresAt <= now)
+            if (session.ExpiresAt <= now || session.AccountRevision != _host.Config.PanelAccountRevision)
             {
                 _sessions.Remove(token);
                 return null;
@@ -504,154 +560,21 @@ public sealed class WebAdminServer : IAsyncDisposable
         _cts.Dispose();
     }
 
-    private static readonly byte[] IndexHtmlBytes = Encoding.UTF8.GetBytes("""
-<!DOCTYPE html>
-<html lang="zh-CN">
-<head>
-<meta charset="utf-8">
-<meta name="viewport" content="width=device-width,initial-scale=1">
-<title>星环共境 · 服务端管理面板</title>
-<style>
-:root{--bg:#0f141d;--card:#18202c;--line:#2a3547;--text:#e6edf7;--muted:#93a1b5;--accent:#4ea1ff;--ok:#4ade80;--warn:#fbbf24;--bad:#f87171}
-*{box-sizing:border-box}body{margin:0;background:var(--bg);color:var(--text);font:14px/1.5 -apple-system,BlinkMacSystemFont,"Segoe UI","Microsoft YaHei",sans-serif}
-.wrap{max-width:1180px;margin:0 auto;padding:16px}
-.card{background:var(--card);border:1px solid var(--line);border-radius:10px;padding:14px;margin-bottom:12px}
-.row{display:flex;gap:10px;align-items:center;flex-wrap:wrap}.between{justify-content:space-between}
-.grid{display:grid;gap:10px;grid-template-columns:repeat(auto-fit,minmax(170px,1fr))}
-.kpi .lbl{color:var(--muted);font-size:12px}.kpi .val{font-size:20px;font-weight:700;margin-top:4px}
-.tabs{display:flex;gap:6px;margin-bottom:12px;flex-wrap:wrap}
-button,input,textarea{font:inherit;color:var(--text);background:#101722;border:1px solid var(--line);border-radius:6px;padding:7px 11px}
-button{cursor:pointer;background:#223047}button:hover{background:#2d405f}button.primary{background:#2563eb;border-color:#2563eb}button.danger{background:#7f1d1d;border-color:#991b1b}button.active{background:var(--accent);color:#08101c;border-color:var(--accent);font-weight:600}
-table{width:100%;border-collapse:collapse;font-size:13px}th,td{padding:7px 8px;border-bottom:1px solid var(--line);text-align:left;vertical-align:middle}th{color:var(--muted);font-weight:500}
-.scroll{max-height:330px;overflow:auto}.muted{color:var(--muted);font-size:12px}.ok{color:var(--ok)}.bad{color:var(--bad)}.warn{color:var(--warn)}
-.hide{display:none!important}.login{max-width:360px;margin:12vh auto}
-pre{margin:0;white-space:pre-wrap;word-break:break-word;font:12px/1.45 Consolas,monospace;background:#0b0f17;padding:10px;border-radius:6px;max-height:280px;overflow:auto}
-.two{display:grid;grid-template-columns:1.15fr 1fr;gap:12px}@media(max-width:860px){.two{grid-template-columns:1fr}}
-label.field{display:grid;grid-template-columns:160px 1fr;gap:8px;align-items:center;margin-bottom:8px}
-</style>
-</head>
-<body>
-<div id="loginBox" class="card login">
-  <h2 style="margin:0 0 10px">星环共境管理面板</h2>
-  <div style="margin-bottom:8px"><input id="lu" placeholder="管理员用户名" style="width:100%" value="admin"></div>
-  <div style="margin-bottom:10px"><input id="lp" type="password" placeholder="管理员密码" style="width:100%"></div>
-  <button class="primary" style="width:100%" onclick="doLogin()">登录</button>
-  <div id="lerr" class="bad" style="margin-top:8px;font-size:13px"></div>
-</div>
-<div id="app" class="wrap hide">
-  <div class="card row between">
-    <div><strong id="srvTitle" style="font-size:18px">星环共境</strong> <span id="srvSub" class="muted"></span></div>
-    <div class="row"><span id="toast" class="muted"></span><button onclick="doLogout()">退出登录</button></div>
-  </div>
-  <div class="tabs">
-    <button class="active" data-tab="monitor" onclick="showTab('monitor')">运行监控</button>
-    <button data-tab="players" onclick="showTab('players')">玩家与聊天</button>
-    <button data-tab="colonies" onclick="showTab('colonies')">殖民地</button>
-    <button data-tab="mods" onclick="showTab('mods')">模组与管理员</button>
-    <button data-tab="config" onclick="showTab('config')">配置与控制台</button>
-  </div>
-  <section id="tab-monitor">
-    <div class="grid" id="kpis"></div>
-    <div class="card">
-      <div class="row between" style="margin-bottom:6px"><strong>实时网络流量趋势（最近 60 次采样）</strong><span id="bwLegend" class="muted"></span></div>
-      <svg id="bwChart" viewBox="0 0 800 160" style="width:100%;height:160px;background:#0b0f17;border-radius:6px"></svg>
-    </div>
-    <div class="card row between">
-      <div><strong>当前世界：</strong><span id="worldInfo"></span></div>
-      <button id="rstBtn" class="danger" onclick="resetWorld()">清空世界存档</button>
-    </div>
-  </section>
-  <section id="tab-players" class="hide">
-    <div class="card">
-      <strong>在线玩家</strong>
-      <div class="scroll"><table><thead><tr><th>玩家</th><th>身份</th><th>延迟</th><th>上传/下载</th><th>累计</th><th>模组</th><th>操作</th></tr></thead><tbody id="playerRows"></tbody></table></div>
-    </div>
-    <div class="card">
-      <strong>实时聊天</strong>
-      <pre id="chatLog" style="height:230px;margin:8px 0"></pre>
-      <div class="row">
-        <input id="chatText" placeholder="输入消息..." style="flex:1" onkeydown="if(event.key==='Enter')sendChat(false)">
-        <button onclick="sendChat(false)">发送聊天</button>
-        <button class="primary" onclick="sendChat(true)">发全服公告</button>
-      </div>
-    </div>
-  </section>
-  <section id="tab-colonies" class="hide">
-    <div class="card"><strong>世界殖民地</strong><div class="scroll"><table><thead><tr><th>名称</th><th>房主</th><th>人口</th><th>财富</th><th>天数</th><th>共管</th><th>状态</th></tr></thead><tbody id="colonyRows"></tbody></table></div></div>
-  </section>
-  <section id="tab-mods" class="hide">
-    <div class="card row between">
-      <div id="reqModStat">核心模组清单：0</div>
-      <div class="row"><button onclick="syncReqMods()">同步在线核心模组</button><button class="danger" onclick="clearReqMods()">清空必装清单</button></div>
-    </div>
-    <div class="two">
-      <div class="card">
-        <div class="row between" style="margin-bottom:6px"><strong>在线玩家上报模组</strong><input id="modSearch" placeholder="搜索名称 / ID / 工坊 ID" oninput="renderMods()"></div>
-        <div class="scroll"><table><thead><tr><th>名称</th><th>ID / 工坊</th><th>操作</th></tr></thead><tbody id="modRows"></tbody></table></div>
-      </div>
-      <div>
-        <div class="card"><strong>禁用模组</strong><div id="banTags" style="margin:6px 0"></div><div class="row"><input id="banAdd" placeholder="PackageId" style="flex:1"><button onclick="modAct('ban',$('banAdd').value)">添加</button></div></div>
-        <div class="card"><strong>允许的可选模组</strong><div id="allowTags" style="margin:6px 0"></div><div class="row"><input id="allowAdd" placeholder="PackageId" style="flex:1"><button onclick="modAct('allow',$('allowAdd').value)">添加</button></div></div>
-        <div class="card"><strong>管理员列表</strong><div id="adminTags" style="margin:6px 0"></div><div class="row"><input id="admAdd" placeholder="SteamID 或 PlayerId" style="flex:1"><button onclick="playerAct('grant_admin',$('admAdd').value)">添加</button></div></div>
-      </div>
-    </div>
-  </section>
-  <section id="tab-config" class="hide">
-    <div class="two">
-      <div class="card">
-        <strong>基础配置</strong><div style="height:8px"></div>
-        <label class="field">服务器名称<input id="cName"></label>
-        <label class="field">服务器介绍<input id="cDesc"></label>
-        <label class="field">最大人数<input id="cMax" type="number"></label>
-        <label class="field">公网地址<input id="cPub" placeholder="play.example.com"></label>
-        <label class="field">新密码（可选）<input id="cPwd" type="password" placeholder="不改留空"></label>
-        <div class="row" style="margin:6px 0">
-          <label><input id="cLan" type="checkbox"> 局域网发现</label>
-          <label><input id="cPubOn" type="checkbox"> 公开到公网列表</label>
-          <label><input id="cDev" type="checkbox"> 禁止普通玩家开发者模式</label>
-          <label><input id="cMod" type="checkbox"> 核对核心模组</label>
-        </div>
-        <button class="primary" onclick="saveCfg()">保存并实时生效</button>
-      </div>
-      <div class="card">
-        <strong>实时日志与控制台</strong>
-        <pre id="srvLog" style="height:240px;margin:8px 0"></pre>
-        <div class="row"><input id="cmdIn" placeholder="输入管理命令，例如 /status" style="flex:1" onkeydown="if(event.key==='Enter')runCmd()"><button onclick="runCmd()">执行</button></div>
-      </div>
-    </div>
-  </section>
-</div>
-<script>
-const $=id=>document.getElementById(id);
-let timer=null,lastData=null,cfgDirty=false,rstArmed=0,histUp=[],histDown=[];
-const fmtRate=b=>b>=1048576?(b/1048576).toFixed(2)+' MB/s':b>=1024?(b/1024).toFixed(1)+' KB/s':Math.round(b)+' B/s';
-const fmtSize=b=>b>=1048576?(b/1048576).toFixed(2)+' MB':(b/1024).toFixed(1)+' KB';
-const fmtUp=s=>{const h=Math.floor(s/3600),m=Math.floor((s%3600)/60),ss=s%60;return h+'h '+m+'m '+ss+'s'};
-const esc=s=>String(s??'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
-function toast(m,bad){const t=$('toast');t.textContent=m;t.className=bad?'bad':'ok';setTimeout(()=>{if(t.textContent===m)t.textContent=''},4000)}
-async function api(url,body){const opt=body===undefined?{}:{method:'POST',headers:{'Content-Type':'application/json','X-Requested-With':'RimSphere'},body:JSON.stringify(body)};const r=await fetch(url,opt);const d=await r.json().catch(()=>({}));if(r.status===401&&url!=='/api/login'){showLogin();throw new Error('unauth')}return{ok:r.ok,status:r.status,data:d}}
-function showLogin(){if(timer){clearInterval(timer);timer=null}$('app').classList.add('hide');$('loginBox').classList.remove('hide')}
-function showApp(){$('loginBox').classList.add('hide');$('app').classList.remove('hide');refresh();if(!timer)timer=setInterval(refresh,2000)}
-async function doLogin(){$('lerr').textContent='';try{const r=await api('/api/login',{username:$('lu').value,password:$('lp').value});if(!r.ok){$('lerr').textContent=r.data.message||'登录失败';return}showApp()}catch(e){$('lerr').textContent='连接失败'}}
-async function doLogout(){try{await api('/api/logout',{})}catch{}showLogin()}
-function showTab(t){document.querySelectorAll('.tabs button').forEach(b=>b.classList.toggle('active',b.dataset.tab===t));['monitor','players','colonies','mods','config'].forEach(k=>$('tab-'+k).classList.toggle('hide',k!==t));if(t==='config'&&lastData&&!cfgDirty)fillCfg(lastData.config)}
-function drawChart(){const svg=$('bwChart');const max=Math.max(1024,...histUp,...histDown);const pts=a=>a.map((v,i)=>`${(i*800/Math.max(1,a.length-1)).toFixed(1)},${(150-(v/max)*135).toFixed(1)}`).join(' ');svg.innerHTML=`<polyline fill="none" stroke="#4ea1ff" stroke-width="2" points="${pts(histUp)}"/><polyline fill="none" stroke="#4ade80" stroke-width="2" points="${pts(histDown)}"/>`;$('bwLegend').textContent=`上传 ${fmtRate(histUp[histUp.length-1]||0)}（蓝） · 下载 ${fmtRate(histDown[histDown.length-1]||0)}（绿） · 峰值 ${fmtRate(max)}`}
-function fillCfg(c){$('cName').value=c.serverName||'';$('cDesc').value=c.serverDescription||'';$('cMax').value=c.maxPlayers||32;$('cPub').value=c.publicAddress||'';$('cLan').checked=!!c.enableLanDiscovery;$('cPubOn').checked=!!c.advertiseToPublicDirectory;$('cDev').checked=!!c.blockDevMode;$('cMod').checked=!!c.enforceModPolicy}
-function renderMods(){if(!lastData)return;const q=($('modSearch').value||'').trim().toLowerCase();const rows=(lastData.mods||[]).filter(m=>!q||(m.name||'').toLowerCase().includes(q)||(m.packageId||'').toLowerCase().includes(q)||String(m.workshopId||'').includes(q));$('modRows').innerHTML=rows.slice(0,200).map(m=>`<tr><td>${esc(m.name||m.packageId)}</td><td class="muted">${esc(m.packageId)}${m.workshopId>0?' · 工坊 '+m.workshopId:''}</td><td><button onclick="modAct('ban','${esc(m.packageId)}')">禁用</button> <button onclick="modAct('allow','${esc(m.packageId)}')">允许</button></td></tr>`).join('')||'<tr><td colspan="3" class="muted">暂无上报模组</td></tr>'}
-function render(){const d=lastData;const m=d.metrics;$('srvTitle').textContent=m.serverName||'星环共境';$('srvSub').textContent=`端口 ${m.gamePort} · 在线 ${m.onlinePlayers}/${m.maxPlayers}`+(m.advertisingPublic?' · 公网已公开':'');$('kpis').innerHTML=[['在线玩家',`${m.onlinePlayers} / ${m.maxPlayers}`],['上传速率',fmtRate(m.totalSentBytesPerSec)],['下载速率',fmtRate(m.totalRecvBytesPerSec)],['累计收发',`${fmtSize(m.totalWireSent)} / ${fmtSize(m.totalWireReceived)}`],['内存占用',`${m.memoryMb} MB`],['运行时长',fmtUp(m.uptimeSeconds)],['殖民地数',m.settlementCount],['镜像观看',m.activeReplicaViewers]].map(([l,v])=>`<div class="card kpi"><div class="lbl">${l}</div><div class="val">${v}</div></div>`).join('');histUp.push(m.totalSentBytesPerSec);histDown.push(m.totalRecvBytesPerSec);if(histUp.length>60){histUp.shift();histDown.shift()}drawChart();$('worldInfo').textContent=m.worldSummary;$('playerRows').innerHTML=(m.players||[]).map(p=>`<tr><td><strong>${esc(p.displayName)}</strong><div class="muted">${esc(p.playerId)}</div></td><td>${esc(p.role)}</td><td>${p.pingMs} ms</td><td>${fmtRate(p.sentBytesPerSec)} / ${fmtRate(p.recvBytesPerSec)}</td><td class="muted">${fmtSize(p.totalWireSent)} / ${fmtSize(p.totalWireReceived)}</td><td>${p.modCount}</td><td><button onclick="playerAct('grant_admin','${esc(p.playerId)}')">设为管理</button> <button onclick="playerAct('revoke_admin','${esc(p.playerId)}')">撤销</button> <button class="danger" onclick="playerAct('kick','${esc(p.playerId)}')">踢出</button></td></tr>`).join('')||'<tr><td colspan="7" class="muted">当前无在线玩家</td></tr>';$('colonyRows').innerHTML=(m.settlements||[]).map(s=>`<tr><td>${esc(s.settlementName)}</td><td>${esc(s.ownerName)}</td><td>${s.colonistCount}</td><td>${s.wealth}</td><td>${s.daysPassed}</td><td>${s.coopOpen?'开放':'关闭'}</td><td>${s.underRaid?'<span class="bad">遇袭</span>':'<span class="ok">正常</span>'}</td></tr>`).join('')||'<tr><td colspan="7" class="muted">暂无殖民地</td></tr>';$('chatLog').textContent=(d.chat||[]).map(c=>`[${new Date(c.unixTime*1000).toLocaleTimeString()}] [${c.channel}] ${c.senderName}${c.targetName?'→'+c.targetName:''}: ${c.text}`).join('\n');$('chatLog').scrollTop=$('chatLog').scrollHeight;$('reqModStat').textContent=`核心模组清单：${m.requiredModsCount} 个`;$('banTags').innerHTML=(d.config.blockedModIds||[]).map(id=>`<span class="row" style="margin-bottom:4px"><code>${esc(id)}</code><button onclick="modAct('unban','${esc(id)}')">移除</button></span>`).join('')||'<span class="muted">无</span>';$('allowTags').innerHTML=(d.config.clientOptionalAllowlist||[]).map(id=>`<span class="row" style="margin-bottom:4px"><code>${esc(id)}</code><button onclick="modAct('unallow','${esc(id)}')">移除</button></span>`).join('')||'<span class="muted">无</span>';$('adminTags').innerHTML=(d.admins||[]).map(id=>`<span class="row" style="margin-bottom:4px"><strong>${esc(d.adminNames?.[id] || "尚未登录")}</strong><code>${esc(id)}</code><button data-player="${esc(id)}" onclick="playerAct('revoke_admin',this.dataset.player)">撤销</button></span>`).join('')||'<span class="muted">无</span>';renderMods();$('srvLog').textContent=(d.logs||[]).join('\n');$('srvLog').scrollTop=$('srvLog').scrollHeight}
-async function refresh(){try{const r=await api('/api/overview');if(r.ok){lastData=r.data;render()}}catch{}}
-async function sendChat(ann){const txt=$('chatText').value.trim();if(!txt)return;const r=await api('/api/chat',{text:txt,announce:ann});toast(r.data.message||'完成',!r.ok);if(r.ok){$('chatText').value='';refresh()}}
-async function playerAct(action,playerId){if(!playerId)return;const r=await api('/api/player/action',{action,playerId});toast(r.data.message||'完成',!r.ok);if(r.ok)refresh()}
-async function modAct(op,pkg){pkg=(pkg||'').trim();if(!pkg)return;const r=await api('/api/mods/'+op,{packageId:pkg});toast(r.data.message||'完成',!r.ok);if(r.ok){$('banAdd').value='';$('allowAdd').value='';refresh()}}
-async function syncReqMods(){const r=await api('/api/mods/sync-required',{});toast(r.data.message||'完成',!r.ok);refresh()}
-async function clearReqMods(){const r=await api('/api/mods/clear-required',{});toast(r.data.message||'完成',!r.ok);refresh()}
-async function saveCfg(){const c=Object.assign({},lastData.config,{serverName:$('cName').value,serverDescription:$('cDesc').value,maxPlayers:Number($('cMax').value)||32,publicAddress:$('cPub').value,enableLanDiscovery:$('cLan').checked,advertiseToPublicDirectory:$('cPubOn').checked,blockDevMode:$('cDev').checked,enforceModPolicy:$('cMod').checked});const pwd=$('cPwd').value;if(pwd){c.changePassword=true;c.password=pwd}const r=await api('/api/config',c);toast(r.data.message||'完成',!r.ok);if(r.ok){cfgDirty=false;$('cPwd').value='';refresh()}}
-async function resetWorld(){const now=Date.now();if(now>rstArmed){rstArmed=now+5000;$('rstBtn').textContent='再次点击确认清空';setTimeout(()=>{if(Date.now()>rstArmed)$('rstBtn').textContent='清空世界存档'},5200);return}rstArmed=0;$('rstBtn').textContent='清空世界存档';const r=await api('/api/world/reset',{});toast(r.data.message||'完成',!r.ok);refresh()}
-async function runCmd(){const cmd=$('cmdIn').value.trim();if(!cmd)return;$('cmdIn').value='';const r=await api('/api/command',{command:cmd});toast(r.data.output||'已执行',!r.data.ok);refresh()}
-['cName','cDesc','cMax','cPub','cPwd','cLan','cPubOn','cDev','cMod'].forEach(id=>$(id).addEventListener('change',()=>cfgDirty=true));
-api('/api/me').then(r=>{if(r.ok)showApp()}).catch(()=>showLogin());
-</script>
-</body>
-</html>
-""");
+    // Keep the standalone and embedded servers self-contained, even behind a path prefix.
+    private static readonly byte[] IndexHtmlBytes = LoadPanel();
+
+    private static byte[] LoadPanel()
+    {
+        static string Read(string name)
+        {
+            using var stream = typeof(WebAdminServer).Assembly.GetManifestResourceStream("RimSphere.Panel." + name)
+                ?? throw new InvalidOperationException($"Missing embedded panel asset: {name}");
+            using var reader = new StreamReader(stream, Encoding.UTF8);
+            return reader.ReadToEnd();
+        }
+
+        return Encoding.UTF8.GetBytes(Read("index.html")
+            .Replace("/* panel.css */", Read("panel.css"))
+            .Replace("/* panel.js */", Read("panel.js")));
+    }
 }

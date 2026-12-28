@@ -39,6 +39,7 @@ internal sealed class MainWindow : Window
     private readonly CheckBox _webPanelCheck = new() { Content = "启用 Web 管理面板" };
     private readonly TextBox _webPanelPortBox = new();
     private readonly TextBox _webPanelUserBox = new();
+    private long _shownAccountRevision = -1;
     private readonly TextBox _webPanelPassBox = new() { PasswordChar = '*', PlaceholderText = "留空首次启动自动生成随机密码" };
     private readonly CheckBox _blockDevCheck = new() { Content = "禁止普通玩家使用开发者模式" };
     private readonly CheckBox _enforceModsCheck = new() { Content = "核对核心模组一致" };
@@ -88,7 +89,7 @@ internal sealed class MainWindow : Window
 
     public MainWindow()
     {
-        Title = "星环共境服务端管理器 v6.33 (RimSphere Server GUI)";
+        Title = "星环共境服务端管理器 v6.34 (RimSphere Server GUI)";
         Width = 940;
         Height = 680;
         MinWidth = 780;
@@ -154,7 +155,7 @@ internal sealed class MainWindow : Window
                         Spacing = 2,
                         Children =
                         {
-                            new TextBlock { Text = "星环共境服务端管理器 v6.33", FontSize = 18, FontWeight = FontWeight.Bold },
+                            new TextBlock { Text = "星环共境服务端管理器 v6.34", FontSize = 18, FontWeight = FontWeight.Bold },
                             _statusBadge
                         }
                     }
@@ -578,8 +579,7 @@ internal sealed class MainWindow : Window
         _directoryPortBox.Text = (_config.PublicDirectoryPort is >= 1 and <= 65535 ? _config.PublicDirectoryPort : ProtocolConstants.DefaultDirectoryPort).ToString();
         _webPanelCheck.IsChecked = _config.EnableWebPanel;
         _webPanelPortBox.Text = (_config.WebPanelPort is >= 1 and <= 65535 ? _config.WebPanelPort : ProtocolConstants.DefaultWebPanelPort).ToString();
-        _webPanelUserBox.Text = string.IsNullOrWhiteSpace(_config.WebPanelUsername) ? "admin" : _config.WebPanelUsername;
-        _webPanelPassBox.Text = _config.WebPanelPassword ?? "";
+        RefreshPanelAccount(force: true);
         _blockDevCheck.IsChecked = _config.BlockDevMode;
         _enforceModsCheck.IsChecked = _config.EnforceModPolicy;
         _orderCheck.IsChecked = _config.ModPolicy.RequireCoreLoadOrderMatch;
@@ -996,6 +996,17 @@ internal sealed class MainWindow : Window
         UpdateStatus();
     }
 
+    private void RefreshPanelAccount(bool force = false)
+    {
+        lock (_config.SettingsGate)
+        {
+            if (!force && _shownAccountRevision == _config.PanelAccountRevision) return;
+            _webPanelUserBox.Text = string.IsNullOrWhiteSpace(_config.WebPanelUsername) ? "admin" : _config.WebPanelUsername;
+            _webPanelPassBox.Text = _config.WebPanelPassword;
+            _shownAccountRevision = _config.PanelAccountRevision;
+        }
+    }
+
     private bool SaveConfigFromUi(bool applyLive)
     {
         if (!int.TryParse(_portBox.Text, out int port) || port is < 1 or > 65535)
@@ -1020,8 +1031,13 @@ internal sealed class MainWindow : Window
         _config.Port = port;
         _config.EnableWebPanel = _webPanelCheck.IsChecked == true;
         _config.WebPanelPort = webPort;
-        _config.WebPanelUsername = string.IsNullOrWhiteSpace(_webPanelUserBox.Text) ? "admin" : _webPanelUserBox.Text.Trim();
-        _config.WebPanelPassword = _webPanelPassBox.Text ?? "";
+        lock (_config.SettingsGate)
+        {
+            RefreshPanelAccount();
+            _config.WebPanelUsername = string.IsNullOrWhiteSpace(_webPanelUserBox.Text) ? "admin" : _webPanelUserBox.Text.Trim();
+            _config.WebPanelPassword = _webPanelPassBox.Text ?? "";
+            _shownAccountRevision = _config.PanelAccountRevision;
+        }
         if (_host == null)
             _config.AdminPlayerIds = new HashSet<string>(_adminIds.Where(s => !string.IsNullOrWhiteSpace(s)), StringComparer.OrdinalIgnoreCase);
 
@@ -1187,8 +1203,7 @@ internal sealed class MainWindow : Window
             _chatLogBox.CaretIndex = chatText.Length;
         }
 
-        if (_webPanelPassBox.Text != _config.WebPanelPassword && !string.IsNullOrEmpty(_config.WebPanelPassword))
-            _webPanelPassBox.Text = _config.WebPanelPassword;
+        RefreshPanelAccount();
 
         SyncAdminsFromConfig();
         UpdateWorldStatusText();

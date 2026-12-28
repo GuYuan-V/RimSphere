@@ -24,8 +24,22 @@ public sealed class ServerConfig
     public bool EnableWebPanel { get; set; } = false;
     public string WebPanelBindAddress { get; set; } = "0.0.0.0";
     public int WebPanelPort { get; set; } = ProtocolConstants.DefaultWebPanelPort;
-    public string WebPanelUsername { get; set; } = "admin";
-    public string WebPanelPassword { get; set; } = string.Empty;
+    // One gate for login, account updates, GUI saves and disk persistence.
+    [System.Text.Json.Serialization.JsonIgnore]
+    public object SettingsGate { get; } = new();
+    [System.Text.Json.Serialization.JsonIgnore]
+    public long PanelAccountRevision { get; private set; }
+    private string _panelUser = "admin", _panelPassword = "";
+    public string WebPanelUsername
+    {
+        get => _panelUser;
+        set { lock (SettingsGate) if (_panelUser != value) { _panelUser = value ?? ""; PanelAccountRevision++; } }
+    }
+    public string WebPanelPassword
+    {
+        get => _panelPassword;
+        set { lock (SettingsGate) if (_panelPassword != value) { _panelPassword = value ?? ""; PanelAccountRevision++; } }
+    }
     public bool EnableMotionPreview { get; set; } = true;
     public int LanDiscoveryPort { get; set; } = 25671;
     public bool BlockDevMode { get; set; } = true;
@@ -91,7 +105,7 @@ public sealed class ServerConfig
         var cfg = new ServerConfig { ConfigFilePath = full };
         string? dir = Path.GetDirectoryName(full);
         if (!string.IsNullOrEmpty(dir)) Directory.CreateDirectory(dir);
-        File.WriteAllText(full, JsonSerializer.Serialize(cfg, JsonOpts));
+        cfg.Save(full);
         return cfg;
     }
 
@@ -143,8 +157,44 @@ public sealed class ServerConfig
 
     public void Save(string path)
     {
-        string? dir = Path.GetDirectoryName(path);
-        if (!string.IsNullOrEmpty(dir)) Directory.CreateDirectory(dir);
-        File.WriteAllText(path, JsonSerializer.Serialize(this, JsonOpts));
+        lock (SettingsGate)
+        {
+            path = Path.GetFullPath(path);
+            Directory.CreateDirectory(Path.GetDirectoryName(path)!);
+            string temp = path + "." + Guid.NewGuid().ToString("N") + ".tmp";
+            var options = new FileStreamOptions { Mode = FileMode.CreateNew, Access = FileAccess.Write };
+            if (!OperatingSystem.IsWindows()) options.UnixCreateMode = UnixFileMode.UserRead | UnixFileMode.UserWrite;
+            try
+            {
+                using (var file = new FileStream(temp, options))
+                {
+                    JsonSerializer.Serialize(file, this, JsonOpts);
+                    file.Flush(flushToDisk: true);
+                }
+                File.Move(temp, path, overwrite: true);
+            }
+            finally { if (File.Exists(temp)) File.Delete(temp); }
+        }
+    }
+
+    internal bool SavePanelAccount(string user, string password)
+    {
+        lock (SettingsGate)
+        {
+            if (string.IsNullOrWhiteSpace(ConfigFilePath)) return false;
+            var previous = (_panelUser, _panelPassword, PanelAccountRevision);
+            try
+            {
+                WebPanelUsername = user;
+                WebPanelPassword = password;
+                Save(ConfigFilePath);
+                return true;
+            }
+            catch
+            {
+                (_panelUser, _panelPassword, PanelAccountRevision) = previous;
+                return false;
+            }
+        }
     }
 }

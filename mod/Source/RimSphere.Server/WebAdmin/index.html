@@ -1,0 +1,619 @@
+<!doctype html>
+<html lang="zh-CN">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>星环共境 · 服务端管理面板</title>
+    <script>
+      const themeKey = "rimsphere.panel.theme";
+      const systemTheme = window.matchMedia("(prefers-color-scheme: dark)");
+      function chooseTheme(mode, save = false) {
+        if (!["light", "dark", "system"].includes(mode)) mode = "system";
+        document.documentElement.dataset.mode = mode;
+        document.documentElement.dataset.theme =
+          mode === "system" ? (systemTheme.matches ? "dark" : "light") : mode;
+        if (save) {
+          try {
+            localStorage.setItem(themeKey, mode);
+          } catch {}
+        }
+        document
+          .querySelectorAll("[data-mode] button[data-mode]")
+          .forEach((b) =>
+            b.setAttribute("aria-pressed", String(b.dataset.mode === mode)),
+          );
+      }
+      try {
+        chooseTheme(localStorage.getItem(themeKey));
+      } catch {
+        chooseTheme("system");
+      }
+    </script>
+    <style>
+      /* panel.css */
+    </style>
+  </head>
+  <body>
+    <svg class="symbols" aria-hidden="true" xmlns="http://www.w3.org/2000/svg">
+      <symbol id="i-orbit" viewBox="0 0 24 24">
+        <circle cx="12" cy="12" r="7.5" />
+        <ellipse
+          cx="12"
+          cy="12"
+          rx="11.8"
+          ry="3.6"
+          transform="rotate(-33 12 12)"
+        />
+        <circle cx="19" cy="4" r="1.4" fill="currentColor" stroke="none" />
+      </symbol>
+      <symbol id="i-monitor" viewBox="0 0 24 24">
+        <path d="M2 12h5l3-9 4 18 3-9h5" />
+      </symbol>
+      <symbol id="i-players" viewBox="0 0 24 24">
+        <circle cx="9" cy="8" r="3.5" />
+        <path
+          d="M2 20v-2a5 5 0 0 1 5-4h4a5 5 0 0 1 5 4v2M16 5a3 3 0 0 1 0 6m2 3q4 1 4 6"
+        />
+      </symbol>
+      <symbol id="i-colonies" viewBox="0 0 24 24">
+        <path d="m3 10 9-7 9 7v10H3zM9 20v-7h6v7" />
+      </symbol>
+      <symbol id="i-mods" viewBox="0 0 24 24">
+        <path d="m12 2 9 5-9 5-9-5zM3 12l9 5 9-5M3 17l9 5 9-5" />
+      </symbol>
+      <symbol id="i-config" viewBox="0 0 24 24">
+        <path d="M3 6h4m4 0h10M3 12h10m4 0h4M3 18h5m4 0h9" />
+        <circle cx="9" cy="6" r="2" />
+        <circle cx="15" cy="12" r="2" />
+        <circle cx="10" cy="18" r="2" />
+      </symbol>
+      <symbol id="i-account" viewBox="0 0 24 24">
+        <circle cx="12" cy="12" r="9.5" />
+        <circle cx="12" cy="9.5" r="3" />
+        <path d="M5 19q7-10 14 0" />
+      </symbol>
+      <symbol id="i-logout" viewBox="0 0 24 24">
+        <path d="M10 4H4v16h6m-1-8h12m-5-5 5 5-5 5" />
+      </symbol>
+      <symbol id="i-server" viewBox="0 0 24 24">
+        <rect x="3" y="3" width="18" height="7" rx="2" />
+        <rect x="3" y="14" width="18" height="7" rx="2" />
+        <path d="M7 6.5h1m-1 11h1" />
+      </symbol>
+      <symbol id="i-light" viewBox="0 0 24 24">
+        <circle cx="12" cy="12" r="4" />
+        <path
+          d="M12 2v2m0 16v2M2 12h2m16 0h2M5 5l1.5 1.5m11 11L19 19M5 19l1.5-1.5m11-11L19 5"
+        />
+      </symbol>
+      <symbol id="i-dark" viewBox="0 0 24 24">
+        <path d="M20.7 13.7A9 9 0 0 1 10.3 3.3a9 9 0 1 0 10.4 10.4Z" />
+      </symbol>
+      <symbol id="i-system" viewBox="0 0 24 24">
+        <rect x="2" y="3" width="20" height="14" rx="2" />
+        <path d="M12 17v4M8 21h8" />
+      </symbol>
+      <symbol id="i-menu" viewBox="0 0 24 24">
+        <path d="M3 6h18M3 12h18M3 18h18" />
+      </symbol>
+      <symbol id="i-arrow" viewBox="0 0 24 24">
+        <path d="M4 12h16m-6-6 6 6-6 6" />
+      </symbol>
+      <symbol id="i-lock" viewBox="0 0 24 24">
+        <rect x="4" y="10" width="16" height="11" rx="2" />
+        <path d="M7 10V7a5 5 0 1 1 10 0v3M12 14v3" />
+      </symbol>
+      <symbol id="i-upload" viewBox="0 0 24 24">
+        <path d="M12 20V4m-6 6 6-6 6 6" />
+      </symbol>
+      <symbol id="i-download" viewBox="0 0 24 24">
+        <path d="M12 4v16m-6-6 6 6 6-6" />
+      </symbol>
+      <symbol id="i-time" viewBox="0 0 24 24">
+        <circle cx="12" cy="12" r="9" />
+        <path d="M12 6v6l4 2" />
+      </symbol>
+      <symbol id="i-viewers" viewBox="0 0 24 24">
+        <path d="M2 12q10-16 20 0-10 16-20 0Z" />
+        <circle cx="12" cy="12" r="3" />
+      </symbol>
+      <symbol id="i-memory" viewBox="0 0 24 24">
+        <rect x="5" y="5" width="14" height="14" rx="2" />
+        <rect x="9" y="9" width="6" height="6" rx="1" />
+        <path d="M9 2v3m6-3v3M9 19v3m6-3v3M2 9h3m-3 6h3m14-6h3m-3 6h3" />
+      </symbol>
+      <symbol id="i-info" viewBox="0 0 24 24">
+        <circle cx="12" cy="12" r="9" />
+        <path d="M12 11v5m0-9v.5" />
+      </symbol>
+    </svg>
+    <div id="loginBox" class="login-shell">
+      <div class="login-theme">
+        <div class="theme-switcher" role="group" aria-label="界面主题">
+          <button
+            type="button"
+            data-mode="light"
+            title="亮色"
+            aria-label="亮色"
+          >
+            <svg aria-hidden="true"><use href="#i-light" /></svg>
+            <span>亮色</span>
+          </button>
+          <button type="button" data-mode="dark" title="深色" aria-label="深色">
+            <svg aria-hidden="true"><use href="#i-dark" /></svg>
+            <span>深色</span>
+          </button>
+          <button
+            type="button"
+            data-mode="system"
+            title="跟随系统"
+            aria-label="跟随系统"
+          >
+            <svg aria-hidden="true"><use href="#i-system" /></svg>
+            <span>跟随系统</span>
+          </button>
+        </div>
+      </div>
+      <div class="brand">
+        <svg aria-hidden="true"><use href="#i-orbit" /></svg>
+        RimSphere
+      </div>
+      <form class="login-panel" id="loginForm">
+        <svg aria-hidden="true"><use href="#i-lock" /></svg>
+        <h1>登录管理面板</h1>
+        <p>使用星环共境服务端的面板账户登录。</p>
+        <label>
+          用户名
+          <input id="lu" value="admin" autocomplete="username" required />
+        </label>
+        <label>
+          密码
+          <input
+            id="lp"
+            type="password"
+            autocomplete="current-password"
+            required
+          />
+        </label>
+        <div id="lerr" role="status" class="bad"></div>
+        <button class="primary" type="submit">
+          进入控制台
+          <svg aria-hidden="true"><use href="#i-arrow" /></svg>
+        </button>
+      </form>
+      <footer>星环共境 · 服务端管理</footer>
+    </div>
+    <div id="app" class="app-shell hide">
+      <div class="scrim" onclick="drawer(false)"></div>
+      <aside class="sidebar" id="sidebar">
+        <div class="brand">
+          <svg aria-hidden="true"><use href="#i-orbit" /></svg>
+          RimSphere
+        </div>
+        <div class="workspace-label">
+          <svg aria-hidden="true"><use href="#i-server" /></svg>
+          <div>
+            <strong id="srvTitle">星环共境</strong>
+            <small id="connection">正在连接</small>
+          </div>
+        </div>
+        <nav aria-label="管理导航" class="tabs">
+          <button
+            data-tab="monitor"
+            class="active"
+            aria-current="page"
+            onclick="showTab('monitor')"
+          >
+            <svg aria-hidden="true"><use href="#i-monitor" /></svg>
+            运行监控
+          </button>
+          <button data-tab="players" onclick="showTab('players')">
+            <svg aria-hidden="true"><use href="#i-players" /></svg>
+            玩家与聊天
+            <span id="playerCount">0</span>
+          </button>
+          <button data-tab="colonies" onclick="showTab('colonies')">
+            <svg aria-hidden="true"><use href="#i-colonies" /></svg>
+            殖民地
+          </button>
+          <hr />
+          <button data-tab="mods" onclick="showTab('mods')">
+            <svg aria-hidden="true"><use href="#i-mods" /></svg>
+            模组与管理员
+          </button>
+          <button data-tab="config" onclick="showTab('config')">
+            <svg aria-hidden="true"><use href="#i-config" /></svg>
+            配置与控制台
+          </button>
+          <button data-tab="account" onclick="showTab('account')">
+            <svg aria-hidden="true"><use href="#i-account" /></svg>
+            账户设置
+          </button>
+        </nav>
+        <div class="sidebar-bottom">
+          <div class="identity">
+            <svg aria-hidden="true"><use href="#i-account" /></svg>
+            <span id="identity"></span>
+            <button onclick="doLogout()" title="退出登录" aria-label="退出登录">
+              <svg aria-hidden="true"><use href="#i-logout" /></svg>
+            </button>
+          </div>
+        </div>
+      </aside>
+      <div class="main-shell">
+        <header class="topbar">
+          <div class="row breadcrumb">
+            <button
+              id="mobileMenu"
+              aria-label="导航菜单"
+              aria-expanded="false"
+              aria-controls="sidebar"
+              onclick="drawer(true)"
+            >
+              <svg aria-hidden="true"><use href="#i-menu" /></svg>
+            </button>
+            <span>服务端</span>
+            <span>/</span>
+            <strong id="crumb">运行监控</strong>
+          </div>
+          <div class="theme-switcher" role="group" aria-label="界面主题">
+            <button
+              type="button"
+              data-mode="light"
+              title="亮色"
+              aria-label="亮色"
+            >
+              <svg aria-hidden="true"><use href="#i-light" /></svg>
+              <span>亮色</span>
+            </button>
+            <button
+              type="button"
+              data-mode="dark"
+              title="深色"
+              aria-label="深色"
+            >
+              <svg aria-hidden="true"><use href="#i-dark" /></svg>
+              <span>深色</span>
+            </button>
+            <button
+              type="button"
+              data-mode="system"
+              title="跟随系统"
+              aria-label="跟随系统"
+            >
+              <svg aria-hidden="true"><use href="#i-system" /></svg>
+              <span>跟随系统</span>
+            </button>
+          </div>
+        </header>
+        <div id="toast" role="status"></div>
+        <main>
+          <div class="page-heading">
+            <div>
+              <h1 id="heading">运行监控</h1>
+              <p id="srvSub">正在读取服务端信息…</p>
+            </div>
+            <span id="liveState" class="state">正在连接</span>
+          </div>
+          <section id="tab-monitor">
+            <div class="grid" id="kpis"></div>
+            <div class="card chart">
+              <div class="row between">
+                <h2>实时网络流量</h2>
+                <div id="bwLegend"></div>
+              </div>
+              <div class="chart-body">
+                <div id="axis"></div>
+                <svg
+                  id="bwChart"
+                  role="img"
+                  aria-label="最近两分钟的上传和下载速率"
+                  preserveAspectRatio="none"
+                  viewBox="0 0 800 160"
+                ></svg>
+              </div>
+              <div class="chart-time">
+                <span>2 分钟前</span>
+                <span>90 秒前</span>
+                <span>60 秒前</span>
+                <span>30 秒前</span>
+                <span>现在</span>
+              </div>
+            </div>
+            <div class="card row between">
+              <div class="row">
+                <svg aria-hidden="true"><use href="#i-orbit" /></svg>
+                <strong>当前世界</strong>
+                <span id="worldInfo"></span>
+              </div>
+              <button onclick="showTab('colonies')">
+                查看殖民地
+                <svg aria-hidden="true"><use href="#i-arrow" /></svg>
+              </button>
+            </div>
+          </section>
+          <section id="tab-players" class="hide">
+            <div class="card">
+              <strong>在线玩家</strong>
+              <div class="scroll">
+                <table>
+                  <thead>
+                    <tr>
+                      <th>玩家</th>
+                      <th>身份</th>
+                      <th>延迟</th>
+                      <th>上传/下载</th>
+                      <th>累计</th>
+                      <th>模组</th>
+                      <th>操作</th>
+                    </tr>
+                  </thead>
+                  <tbody id="playerRows"></tbody>
+                </table>
+              </div>
+            </div>
+            <div class="card">
+              <strong>实时聊天</strong>
+              <pre id="chatLog" style="height: 230px; margin: 8px 0"></pre>
+              <div class="row">
+                <input
+                  id="chatText"
+                  placeholder="输入消息..."
+                  style="flex: 1"
+                  onkeydown="if (event.key === 'Enter') sendChat(false);"
+                />
+                <button onclick="sendChat(false)">发送聊天</button>
+                <button class="primary" onclick="sendChat(true)">
+                  发全服公告
+                </button>
+              </div>
+            </div>
+          </section>
+          <section id="tab-colonies" class="hide">
+            <div class="card">
+              <strong>世界殖民地</strong>
+              <div class="scroll">
+                <table>
+                  <thead>
+                    <tr>
+                      <th>名称</th>
+                      <th>房主</th>
+                      <th>人口</th>
+                      <th>财富</th>
+                      <th>天数</th>
+                      <th>共管</th>
+                      <th>状态</th>
+                    </tr>
+                  </thead>
+                  <tbody id="colonyRows"></tbody>
+                </table>
+              </div>
+            </div>
+          </section>
+          <section id="tab-mods" class="hide">
+            <div class="card row between">
+              <div id="reqModStat">核心模组清单：0</div>
+              <div class="row">
+                <button onclick="syncReqMods()">同步在线核心模组</button>
+                <button class="danger" onclick="clearReqMods()">
+                  清空必装清单
+                </button>
+              </div>
+            </div>
+            <div class="two">
+              <div class="card">
+                <div class="row between" style="margin-bottom: 6px">
+                  <strong>在线玩家上报模组</strong>
+                  <input
+                    id="modSearch"
+                    placeholder="搜索名称 / ID / 工坊 ID"
+                    oninput="renderMods()"
+                  />
+                </div>
+                <div class="scroll">
+                  <table>
+                    <thead>
+                      <tr>
+                        <th>名称</th>
+                        <th>ID / 工坊</th>
+                        <th>操作</th>
+                      </tr>
+                    </thead>
+                    <tbody id="modRows"></tbody>
+                  </table>
+                </div>
+              </div>
+              <div>
+                <div class="card">
+                  <strong>禁用模组</strong>
+                  <div id="banTags" style="margin: 6px 0"></div>
+                  <div class="row">
+                    <input
+                      id="banAdd"
+                      placeholder="PackageId"
+                      style="flex: 1"
+                    />
+                    <button onclick="modAct('ban', $('banAdd').value)">
+                      添加
+                    </button>
+                  </div>
+                </div>
+                <div class="card">
+                  <strong>允许的可选模组</strong>
+                  <div id="allowTags" style="margin: 6px 0"></div>
+                  <div class="row">
+                    <input
+                      id="allowAdd"
+                      placeholder="PackageId"
+                      style="flex: 1"
+                    />
+                    <button onclick="modAct('allow', $('allowAdd').value)">
+                      添加
+                    </button>
+                  </div>
+                </div>
+                <div class="card">
+                  <strong>管理员列表</strong>
+                  <div id="adminTags" style="margin: 6px 0"></div>
+                  <div class="row">
+                    <input
+                      id="admAdd"
+                      placeholder="SteamID 或 PlayerId"
+                      style="flex: 1"
+                    />
+                    <button
+                      onclick="playerAct('grant_admin', $('admAdd').value)"
+                    >
+                      添加
+                    </button>
+                  </div>
+                </div>
+              </div>
+            </div>
+          </section>
+          <section id="tab-config" class="hide">
+            <div class="two">
+              <div class="card">
+                <strong>基础配置</strong>
+                <div style="height: 8px"></div>
+                <label class="field">
+                  服务器名称
+                  <input id="cName" />
+                </label>
+                <label class="field">
+                  服务器介绍
+                  <input id="cDesc" />
+                </label>
+                <label class="field">
+                  最大人数
+                  <input id="cMax" type="number" />
+                </label>
+                <label class="field">
+                  公网地址
+                  <input id="cPub" placeholder="play.example.com" />
+                </label>
+                <label class="field">
+                  新房间密码
+                  <input
+                    id="cPwd"
+                    type="password"
+                    placeholder="不改留空，与面板密码独立"
+                  />
+                </label>
+                <div class="row" style="margin: 6px 0">
+                  <label>
+                    <input id="cLan" type="checkbox" />
+                    局域网发现
+                  </label>
+                  <label>
+                    <input id="cPubOn" type="checkbox" />
+                    公开到公网列表
+                  </label>
+                  <label>
+                    <input id="cDev" type="checkbox" />
+                    禁止普通玩家开发者模式
+                  </label>
+                  <label>
+                    <input id="cMod" type="checkbox" />
+                    核对核心模组
+                  </label>
+                </div>
+                <button class="primary" onclick="saveCfg()">
+                  保存并实时生效
+                </button>
+              </div>
+              <div class="card">
+                <strong>实时日志与控制台</strong>
+                <pre id="srvLog" style="height: 240px; margin: 8px 0"></pre>
+                <div class="row">
+                  <input
+                    id="cmdIn"
+                    placeholder="输入管理命令，例如 /status"
+                    style="flex: 1"
+                    onkeydown="if (event.key === 'Enter') runCmd();"
+                  />
+                  <button onclick="runCmd()">执行</button>
+                </div>
+              </div>
+            </div>
+            <div class="card between row danger-zone">
+              <div>
+                <strong>清空世界存档</strong>
+                <p class="muted">此操作会删除世界数据，请事先备份。</p>
+              </div>
+              <button id="rstBtn" class="danger" onclick="resetWorld()">
+                清空世界存档
+              </button>
+            </div>
+          </section>
+          <section id="tab-account" class="hide">
+            <form id="accountForm" class="card account">
+              <h2>面板登录账户</h2>
+              <p class="muted">
+                只修改管理面板的登录信息。游戏房间密码和玩家权限保持不变。
+              </p>
+              <label>
+                用户名
+                <input
+                  id="accountUser"
+                  autocomplete="username"
+                  maxlength="64"
+                  required
+                />
+              </label>
+              <label>
+                当前密码
+                <input
+                  id="accountCurrent"
+                  type="password"
+                  autocomplete="current-password"
+                  required
+                />
+              </label>
+              <label>
+                新密码
+                <span class="muted">只改用户名时留空</span>
+                <input
+                  id="accountNew"
+                  type="password"
+                  autocomplete="new-password"
+                  maxlength="256"
+                />
+              </label>
+              <label>
+                确认新密码
+                <input
+                  id="accountConfirm"
+                  type="password"
+                  autocomplete="new-password"
+                  maxlength="256"
+                />
+              </label>
+              <p id="accountError" class="bad" role="alert"></p>
+              <div class="actions row between">
+                <span class="muted">保存后所有设备都需要重新登录。</span>
+                <button class="primary" id="accountSave" type="submit">
+                  保存并重新登录
+                </button>
+              </div>
+            </form>
+            <aside class="hint">
+              <svg aria-hidden="true"><use href="#i-info" /></svg>
+              <div>
+                <strong>忘记当前密码？</strong>
+                <p>
+                  在安装了管理脚本的 Linux 服务器上运行
+                  <code>sudo rimsphere panel</code>
+                  ，选择「重设面板密码」。
+                </p>
+              </div>
+            </aside>
+          </section>
+        </main>
+      </div>
+    </div>
+    <script>
+      /* panel.js */
+    </script>
+  </body>
+</html>

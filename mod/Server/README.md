@@ -6,17 +6,40 @@
 
 ## Linux 托管安装
 
+### 从 v6.33 升级
+
+已经使用旧脚本安装的服务器可直接用现有全局命令升级。将 v6.34 Linux CLI 包和对应的 `.sha256` 放在同一目录，从该目录运行以下命令。更新会短暂停服、备份数据并切换全局菜单，原配置和存档保留。
+
+```sh
+sudo rimsphere update --file ./RimSphere-Server-CLI-v6.34-linux-x64.tar.gz
+sudo rimsphere
+```
+
+### 分组菜单与网页账户
+
+首页显示服务状态、游戏监听地址、面板监听地址、用户名、密码设置状态及下载源。输入编号执行操作，回车返回，输入 0 退出。
+
+- **4 游戏服务** 可修改监听 IP、端口、房间名称、房间密码和人数上限，也可以执行 `sudo rimsphere game`。
+- **5 网页面板** 可开关面板、修改监听 IP 和端口、修改用户名或重设密码。也可执行 `sudo rimsphere panel`。首次进入选 1，按提示设置地址、端口、用户名和密码。终端密码输入不回显。确认保存后，运行中的服务器会重启，已停止的服务保持停止。启动检查失败时脚本尝试恢复原配置。
+- **7 至 10 版本维护** 提供在线和离线更新、下载加速与回退。当前没有公开发行包，请用离线更新。
+
+面板默认关闭。托管安装默认将面板绑定到 `127.0.0.1:25673`。如果仅需自己管理，可以在电脑上运行 `ssh -N -L 25673:127.0.0.1:25673 用户名@服务器地址`，再访问 `http://127.0.0.1:25673`。也可沿用现有 HTTPS 反向代理。监听所有网卡时显示的是本机网卡地址，公网地址仍取决于网络配置。脚本不自动更改防火墙、DNS 或网站。
+
+登录网页后，在「账户设置」输入当前密码。只改用户名可将新密码留空，修改密码需输入两遍。保存成功后面板所有会话失效，游戏服务无需重启。面板密码与游戏房间密码互相独立。登录页和管理页右上角均可选择亮色、深色或跟随系统，偏好按浏览器保存。服务端配置和备份含登录信息，请勿公开。
+
+### 新安装
+
 适用于使用 systemd 的 glibc x86-64 Linux，需要 Bash 和 Python 3.9+。从可信来源取得 Linux CLI 包，核对 SHA-256。只传一个压缩包就可以从包中运行安装脚本。
 
 ```sh
-pkg=RimSphere-Server-CLI-v6.33-linux-x64.tar.gz
+pkg=RimSphere-Server-CLI-v6.34-linux-x64.tar.gz
 tar -xOzf "$pkg" RimSphere-Server/rimsphere.sh | sudo bash -s -- install --file "$pkg"
 ```
 
 也可以将独立的 `rimsphere.sh`、Linux CLI 压缩包、对应的 `.tar.gz.sha256` 放在同一个目录。只放一个版本时可直接执行 `sudo bash rimsphere.sh`，也可指定文件。
 
 ```sh
-sudo bash rimsphere.sh install --file ./RimSphere-Server-CLI-v6.33-linux-x64.tar.gz
+sudo bash rimsphere.sh install --file ./RimSphere-Server-CLI-v6.34-linux-x64.tar.gz
 sudo rimsphere
 ```
 
@@ -27,7 +50,7 @@ sudo rimsphere
 | 管理菜单 | `sudo rimsphere` |
 | 查看状态、日志、版本、配置路径 | `sudo rimsphere status`、`logs`、`version`、`config` |
 | 启动、停止、重启 | `sudo rimsphere start`、`stop`、`restart` |
-| 离线更新 | `sudo rimsphere update --file ./RimSphere-Server-CLI-v6.33-linux-x64.tar.gz` |
+| 离线更新 | `sudo rimsphere update --file ./RimSphere-Server-CLI-v6.34-linux-x64.tar.gz` |
 | 选择官方直连、默认加速或自定义前缀 | `sudo rimsphere source direct`、`sudo rimsphere source fast`、`sudo rimsphere source https://mirror.example/` |
 | 从 GitHub 正式发行包更新 | `sudo rimsphere update` |
 | 回退到上次程序 | `sudo rimsphere rollback` |
@@ -43,7 +66,7 @@ sudo rimsphere
 **Linux** 使用常见的 glibc x86-64 系统。用普通用户在可写目录中解压，以下命令中的文件名以实际下载的版本为准。
 
 ```sh
-tar -xzf RimSphere-Server-CLI-v6.33-linux-x64.tar.gz
+tar -xzf RimSphere-Server-CLI-v6.34-linux-x64.tar.gz
 cd RimSphere-Server
 ./start-server.sh
 ```
@@ -61,7 +84,7 @@ cd RimSphere-Server
 
 ## 域名与快传
 
-房主、共管玩家与独立服务端均建议用 v6.33。直连仍用 `IP:25670` 或 `域名:端口`。服务端在游戏 TCP 端口上同时接受普通数据和 WebSocket 升级请求。公网 WSS 需要前置 TLS 终端，管理面板与公网目录端口不能代替游戏端口。
+v6.34 独立服务端沿用 v6.33 游戏通信协议，房主和共管玩家可继续使用 v6.33 Mod。直连仍用 `IP:25670` 或 `域名:端口`。服务端在游戏 TCP 端口上同时接受普通数据和 WebSocket 升级请求。公网 WSS 需要前置 TLS 终端，管理面板与公网目录端口不能代替游戏端口。
 
 ### 保留 Cloudflare 橙云
 

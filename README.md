@@ -23,6 +23,8 @@ Steam 列表只帮助查找房间。公网直连需让游戏端口可达，域�
 
 Linux x64 可以将 `rimsphere.sh`、CLI 压缩包与同名校验文件放在一起，运行 `sudo bash rimsphere.sh` 安装。以后使用 `sudo rimsphere` 启停、更新、配置下载加速或回退程序。详见[托管安装](mod/Server/README.md#linux-托管安装)。
 
+已用 v6.33 脚本安装的服务器可以[离线升级到独立服务端 v6.34](mod/Server/README.md#从-v633-升级)。终端菜单选 4 管理游戏、选 5 设置网页面板端口和登录账户。网页支持亮色、深色及跟随系统，也可在「账户设置」直接更换用户名或密码。
+
 ## 从源码构建
 
 在 Windows 上使用 .NET 10 SDK、PowerShell 7.3 或更新版本，以及本机 RimWorld 1.7 和 Harmony 的程序集。若默认路径不匹配，设置环境变量 `RIMWORLD_DIR` 指向含 Assembly-CSharp.dll 的目录，`HARMONY_DLL` 指向 0Harmony.dll。
