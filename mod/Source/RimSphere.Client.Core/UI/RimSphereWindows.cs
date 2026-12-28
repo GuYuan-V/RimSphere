@@ -1046,6 +1046,17 @@ public sealed class RimSphereMainTabWindow : MainTabWindow
             if (Replica.ReplicaClientManager.HasActiveReplica)
             {
                 list.Gap(6f);
+                if (Replica.ReplicaClientManager.CanSwitchBetweenHomeAndReplica)
+                {
+                    bool viewingRep = Replica.ReplicaClientManager.IsViewingReplicaMap;
+                    if (Widgets.ButtonText(list.GetRect(28f).ContractedBy(2f, 0f),
+                            viewingRep ? "切回自己基地" : "切到支援/共管基地"))
+                    {
+                        if (viewingRep) Replica.ReplicaClientManager.SwitchToHomeMap();
+                        else Replica.ReplicaClientManager.SwitchToReplicaMap();
+                    }
+                    list.Gap(4f);
+                }
                 Rect repRow = list.GetRect(28f);
                 if (Widgets.ButtonText(repRow.LeftHalf().ContractedBy(2f, 0f), "退出镜像"))
                     Replica.ReplicaClientManager.CloseReplica(notifyServer: true);
@@ -1114,16 +1125,35 @@ public sealed class RimSphereMainTabWindow : MainTabWindow
                      string.Equals(Replica.ReplicaClientManager.ActiveSettlementKey, s.SettlementKey, StringComparison.OrdinalIgnoreCase));
                 if (alreadyViewing)
                 {
-                    string statusLabel = Replica.ReplicaClientManager.IsSilentInspecting
-                        ? "隐身巡查中"
-                        : CoopAccess.IsManagingColony(s.SettlementKey) ? "共管中" : "观战中";
-                    GUI.color = Replica.ReplicaClientManager.IsSilentInspecting
-                        ? new Color(0.82f, 0.68f, 1f)
-                        : new Color(0.65f, 0.92f, 0.82f);
-                    Text.Anchor = TextAnchor.MiddleCenter;
-                    Widgets.Label(new Rect(row.xMax - 96f, row.y, 96f, row.height), statusLabel);
-                    Text.Anchor = TextAnchor.UpperLeft;
-                    GUI.color = Color.white;
+                    bool canToggleHere = !Replica.ReplicaClientManager.ShouldIsolatePureCoopReplica &&
+                        Replica.ReplicaClientManager.HasActiveReplica &&
+                        string.Equals(Replica.ReplicaClientManager.ActiveSettlementKey, s.SettlementKey, StringComparison.OrdinalIgnoreCase);
+                    if (canToggleHere && !Replica.ReplicaClientManager.IsViewingReplicaMap)
+                    {
+                        Color prevBtn = GUI.color;
+                        GUI.color = new Color(0.72f, 1f, 0.84f);
+                        if (Widgets.ButtonText(new Rect(row.xMax - 96f, row.y + 1f, 96f, 26f), "切到画面"))
+                            Replica.ReplicaClientManager.SwitchToReplicaMap();
+                        GUI.color = prevBtn;
+                    }
+                    else if (canToggleHere && Replica.ReplicaClientManager.CanSwitchBetweenHomeAndReplica)
+                    {
+                        if (Widgets.ButtonText(new Rect(row.xMax - 96f, row.y + 1f, 96f, 26f), "切回基地"))
+                            Replica.ReplicaClientManager.SwitchToHomeMap();
+                    }
+                    else
+                    {
+                        string statusLabel = Replica.ReplicaClientManager.IsSilentInspecting
+                            ? "隐身巡查中"
+                            : CoopAccess.IsManagingColony(s.SettlementKey) ? "共管中" : "观战中";
+                        GUI.color = Replica.ReplicaClientManager.IsSilentInspecting
+                            ? new Color(0.82f, 0.68f, 1f)
+                            : new Color(0.65f, 0.92f, 0.82f);
+                        Text.Anchor = TextAnchor.MiddleCenter;
+                        Widgets.Label(new Rect(row.xMax - 96f, row.y, 96f, row.height), statusLabel);
+                        Text.Anchor = TextAnchor.UpperLeft;
+                        GUI.color = Color.white;
+                    }
                 }
                 else if (isAdmin)
                 {
@@ -1380,8 +1410,21 @@ public sealed class RimSphereMainTabWindow : MainTabWindow
             }
             if (coManaging)
             {
+                bool canToggleHere = !Replica.ReplicaClientManager.ShouldIsolatePureCoopReplica &&
+                    Replica.ReplicaClientManager.HasActiveReplica &&
+                    string.Equals(Replica.ReplicaClientManager.ActiveSettlementKey, s.SettlementKey, StringComparison.OrdinalIgnoreCase);
+                if (canToggleHere)
+                {
+                    bool viewingRep = Replica.ReplicaClientManager.IsViewingReplicaMap;
+                    if (Widgets.ButtonText(new Rect(bx, y, 86f, 26f), viewingRep ? "切回基地" : "切到画面"))
+                    {
+                        if (viewingRep) Replica.ReplicaClientManager.SwitchToHomeMap();
+                        else Replica.ReplicaClientManager.SwitchToReplicaMap();
+                    }
+                    bx += 94f;
+                }
                 GUI.color = new Color(0.65f, 0.92f, 0.82f);
-                Widgets.Label(new Rect(bx, y, row.width * 0.58f, 26f), "[共管中 · 不可外交/宣战]");
+                Widgets.Label(new Rect(bx, y, Math.Max(80f, row.xMax - bx), 26f), "[共管中 · 不可外交/宣战]");
                 GUI.color = Color.white;
                 y += 32f;
                 continue;
@@ -1431,13 +1474,7 @@ public sealed class RimSphereMainTabWindow : MainTabWindow
             Widgets.Label(row.LeftPart(0.42f), $"• 「{stlName}」（{ctrlTag}）：{names}".Truncate(row.width * 0.42f));
             float rx = row.x + row.width * 0.43f;
             if (Widgets.ButtonText(new Rect(rx, y, 76f, 26f), "切到画面"))
-            {
-                if (Replica.ReplicaClientManager.HasActiveReplica &&
-                    string.Equals(Replica.ReplicaClientManager.ActiveSettlementKey, group.Key, StringComparison.OrdinalIgnoreCase))
-                    Replica.ReplicaClientManager.SwitchToReplicaMap();
-                else
-                    Replica.ReplicaClientManager.SubscribeToColony(group.Key, requestControl: true);
-            }
+                Replica.ReplicaClientManager.SwitchToOrSubscribe(group.Key, requestControl: true);
             rx += 82f;
             if (Widgets.ButtonText(new Rect(rx, y, 80f, 26f), hostCanCtrl ? "关闭共控" : "开启共控"))
                 Transfer.PawnTransferService.SetAwayHostCanControl(group.Key, !hostCanCtrl);

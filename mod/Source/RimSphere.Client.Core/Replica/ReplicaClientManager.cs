@@ -7,6 +7,7 @@ using RimWorld;
 using RimWorld.Planet;
 using UnityEngine;
 using Verse;
+using Verse.Sound;
 
 namespace RimSphere.Client.Replica;
 
@@ -26,6 +27,61 @@ public sealed class LiveReplicaMapParent : MapParent
     {
         alsoRemoveWorldObject = false;
         return false;
+    }
+
+    public override string GetInspectString()
+    {
+        string baseStr = base.GetInspectString();
+        if (!Transfer.PawnTransferService.HasAwayPawnsAt(SettlementKey))
+            return baseStr;
+
+        int awayCount = Transfer.PawnTransferService.GetAwayPawns()
+            .Count(a => string.Equals(a.TargetSettlementKey, SettlementKey, StringComparison.OrdinalIgnoreCase));
+        bool hostCanCtrl = Transfer.PawnTransferService.GetAwayHostCanControl(SettlementKey);
+        string line = $"我方支援小人驻留中：{awayCount} 人（{(hostCanCtrl ? "共控：已开" : "仅我方操控")}）";
+        return string.IsNullOrEmpty(baseStr) ? line : $"{baseStr}\n{line}";
+    }
+
+    public override IEnumerable<Gizmo> GetGizmos()
+    {
+        string nativeShowMapLabel = "CommandShowMap".Translate().ToString();
+        foreach (var g in base.GetGizmos())
+        {
+            if (g is Command_Action ca && string.Equals(ca.defaultLabel, nativeShowMapLabel, StringComparison.Ordinal))
+                continue;
+            yield return g;
+        }
+
+        if (!HasMap) yield break;
+
+        bool hasAway = Transfer.PawnTransferService.HasAwayPawnsAt(SettlementKey);
+        yield return new Command_Action
+        {
+            defaultLabel = hasAway ? "进入支援基地" : "切到共管基地",
+            defaultDesc = "切换到该殖民地的实时画面（本基地继续后台运行）。",
+            icon = ContentFinder<Texture2D>.Get("UI/Commands/ShowMap"),
+            hotKey = KeyBindingDefOf.Misc1,
+            action = () => ReplicaClientManager.SwitchToReplicaMap()
+        };
+
+        if (hasAway)
+        {
+            bool hostCanCtrl = Transfer.PawnTransferService.GetAwayHostCanControl(SettlementKey);
+            yield return new Command_Action
+            {
+                defaultLabel = hostCanCtrl ? "共控：已开" : "共控：已关",
+                defaultDesc = "切换是否允许对方共同操控你派出的支援小人（你仍可同时操控）。",
+                icon = hostCanCtrl ? TexCommand.Install : TexCommand.ForbidOff,
+                action = () => Transfer.PawnTransferService.SetAwayHostCanControl(SettlementKey, !hostCanCtrl)
+            };
+            yield return new Command_Action
+            {
+                defaultLabel = "召回支援小人",
+                defaultDesc = "向宿主机发起归队请求，打包带回最新伤势、经验与战利品。",
+                icon = TexCommand.Install,
+                action = () => Transfer.PawnTransferService.RequestRecallAwayPawns(SettlementKey, emergencyOffline: false)
+            };
+        }
     }
 
     public override IEnumerable<FloatMenuOption> GetTransportersFloatMenuOptions(
@@ -252,13 +308,24 @@ public static partial class ReplicaClientManager
     public static bool IsViewingReplicaMap =>
         HasActiveReplica && IsReplicaMap(Find.CurrentMap);
 
+    private static void CloseBlockingTabsForMapSwitch()
+    {
+        CameraJumper.TryHideWorld();
+        if (Find.MainTabsRoot?.OpenTab is { } openTab &&
+            (openTab == MainButtonDefOf.World || openTab.TabWindow is UI.RimSphereMainTabWindow))
+        {
+            Find.MainTabsRoot.EscapeCurrentTab(playSound: false);
+        }
+        if (Find.World?.renderer != null && Find.World.renderer.wantedMode != RimWorld.Planet.WorldRenderMode.None)
+            Find.World.renderer.wantedMode = RimWorld.Planet.WorldRenderMode.None;
+    }
+
     public static bool SwitchToHomeMap()
     {
         Map? home = GetLocalHomeMap();
         if (home == null || Current.Game == null) return false;
+        CloseBlockingTabsForMapSwitch();
         Current.Game.CurrentMap = home;
-        if (Find.World?.renderer != null && Find.World.renderer.wantedMode != RimWorld.Planet.WorldRenderMode.None)
-            Find.World.renderer.wantedMode = RimWorld.Planet.WorldRenderMode.None;
         Find.Selector?.ClearSelection();
         if (Find.UIRoot is UIRoot_Play play && play.mapUI != null)
         {
@@ -266,6 +333,7 @@ public static partial class ReplicaClientManager
             MainTabWindowUtility.NotifyAllPawnTables_PawnsChanged();
         }
         UI.CoopAccess.UpdateTools();
+        SoundDefOf.MapSelected.PlayOneShotOnCamera();
         return true;
     }
 
@@ -275,9 +343,8 @@ public static partial class ReplicaClientManager
         if (replica == null || replica.Disposed || Current.Game == null) return false;
         if (Find.CurrentMap is { Disposed: false, IsPlayerHome: true } cur && !IsReplicaMap(cur))
             _lastHomeMap = cur;
+        CloseBlockingTabsForMapSwitch();
         Current.Game.CurrentMap = replica;
-        if (Find.World?.renderer != null && Find.World.renderer.wantedMode != RimWorld.Planet.WorldRenderMode.None)
-            Find.World.renderer.wantedMode = RimWorld.Planet.WorldRenderMode.None;
         Find.Selector?.ClearSelection();
         if (Find.UIRoot is UIRoot_Play play && play.mapUI != null)
         {
@@ -285,6 +352,17 @@ public static partial class ReplicaClientManager
             MainTabWindowUtility.NotifyAllPawnTables_PawnsChanged();
         }
         UI.CoopAccess.UpdateTools();
+        SoundDefOf.MapSelected.PlayOneShotOnCamera();
+        return true;
+    }
+
+    public static bool SwitchToOrSubscribe(string settlementKey, bool requestControl = true)
+    {
+        if (string.IsNullOrWhiteSpace(settlementKey)) return false;
+        if (HasActiveReplica && string.Equals(ActiveSettlementKey, settlementKey, StringComparison.OrdinalIgnoreCase))
+            return SwitchToReplicaMap();
+        CloseBlockingTabsForMapSwitch();
+        SubscribeToColony(settlementKey, requestControl);
         return true;
     }
 

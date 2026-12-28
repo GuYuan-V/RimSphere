@@ -353,19 +353,42 @@ public static class Patch_ReplicaColonistBarFilter
             if (!hasReplicaEntry)
                 return;
 
+            var awayNames = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+            foreach (var a in Transfer.PawnTransferService.GetAwayPawns())
+            {
+                if (string.Equals(a.TargetSettlementKey, ReplicaClientManager.ActiveSettlementKey, StringComparison.OrdinalIgnoreCase) &&
+                    !string.IsNullOrEmpty(a.DisplayName))
+                {
+                    awayNames.Add(a.DisplayName);
+                }
+            }
+
             var groupRemap = new Dictionary<int, int>();
             int nextGroup = 0;
+            var awayEntries = new List<ColonistBar.Entry>();
             for (int i = 0; i < cachedEntries.Count; i++)
             {
                 var e = cachedEntries[i];
-                if (e.map == replicaMap || e.pawn == null)
+                if (e.pawn == null)
                     continue;
+                if (e.map == replicaMap)
+                {
+                    if (awayNames.Count > 0 && awayNames.Contains(e.pawn.LabelShortCap ?? string.Empty))
+                        awayEntries.Add(e);
+                    continue;
+                }
                 if (!groupRemap.TryGetValue(e.group, out int mapped))
                 {
                     mapped = nextGroup++;
                     groupRemap[e.group] = mapped;
                 }
                 filtered.Add(new ColonistBar.Entry(e.pawn, e.map, mapped));
+            }
+            if (awayEntries.Count > 0)
+            {
+                int awayGroup = nextGroup++;
+                for (int i = 0; i < awayEntries.Count; i++)
+                    filtered.Add(new ColonistBar.Entry(awayEntries[i].pawn, awayEntries[i].map, awayGroup));
             }
             groups = nextGroup;
         }
@@ -388,6 +411,18 @@ public static class Patch_ReplicaColonistBarFilter
             finder.CalculateDrawLocs(drawLocs, out float newScale, groups);
             CachedScaleField?.SetValue(__instance, newScale);
         }
+    }
+}
+
+[HarmonyPatch(typeof(MapInterface), nameof(MapInterface.Notify_SwitchedMap))]
+public static class Patch_ReplicaMapSwitchedRefresh
+{
+    public static void Postfix()
+    {
+        if (!ReplicaClientManager.HasActiveReplica) return;
+        Find.ColonistBar?.MarkColonistsDirty();
+        MainTabWindowUtility.NotifyAllPawnTables_PawnsChanged();
+        UI.CoopAccess.UpdateTools();
     }
 }
 

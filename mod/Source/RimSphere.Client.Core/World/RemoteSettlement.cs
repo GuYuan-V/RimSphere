@@ -59,6 +59,45 @@ public sealed class RemoteSettlement : WorldObject
             yield return opt;
     }
 
+    public override IEnumerable<Gizmo> GetGizmos()
+    {
+        foreach (var g in base.GetGizmos())
+            yield return g;
+
+        if (!RimSphereRuntime.IsConnected ||
+            Replica.ReplicaClientManager.ShouldIsolatePureCoopReplica ||
+            string.Equals(OwnerPlayerId, RimSphereRuntime.LocalPlayerId, StringComparison.OrdinalIgnoreCase))
+            yield break;
+
+        if (Transfer.PawnTransferService.HasAwayPawnsAt(SettlementKey))
+        {
+            yield return new Command_Action
+            {
+                defaultLabel = "进入支援基地",
+                defaultDesc = "打开或切回你派出支援小人所在的盟友殖民地。",
+                icon = ContentFinder<Texture2D>.Get("UI/Commands/ShowMap"),
+                action = () => Replica.ReplicaClientManager.SwitchToOrSubscribe(SettlementKey, requestControl: true)
+            };
+            yield return new Command_Action
+            {
+                defaultLabel = "召回支援小人",
+                defaultDesc = "向宿主机发起归队请求，打包带回最新伤势、经验与战利品。",
+                icon = TexCommand.Install,
+                action = () => Transfer.PawnTransferService.RequestRecallAwayPawns(SettlementKey, emergencyOffline: false)
+            };
+        }
+        else if (CoopOpen)
+        {
+            yield return new Command_Action
+            {
+                defaultLabel = "加入共管",
+                defaultDesc = "向该殖民地申请加入实时共管。",
+                icon = TexCommand.Install,
+                action = () => RimSphereRuntime.RequestCoopJoin(SettlementKey)
+            };
+        }
+    }
+
     public override void ExposeData()
     {
         base.ExposeData();

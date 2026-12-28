@@ -62,12 +62,13 @@ public sealed class TransportersArrivalAction_RimSphereSupport : TransportersArr
         if (pair?.Relation == DiplomacyRelation.Hostile)
             return FloatMenuAcceptanceReport.WithFailReason("与对方处于交战状态，无法派遣支援。");
 
-        if (!IsTargetOnline(SettlementKey, TargetPlayerId))
-            return FloatMenuAcceptanceReport.WithFailReason("对方当前不在线，无法降落支援。");
-
         InspectPayload(pods, out int colonistCount, out int itemCount);
         if (colonistCount <= 0 && itemCount <= 0)
             return FloatMenuAcceptanceReport.WithFailReason("舱内没有可派遣的本方殖民者或支援物资。");
+
+        // Pure cargo drops are held in server escrow and delivered automatically once the recipient logs in.
+        if (colonistCount > 0 && !IsTargetOnline(SettlementKey, TargetPlayerId))
+            return FloatMenuAcceptanceReport.WithFailReason("对方当前不在线，无法派遣支援小人。");
 
         return true;
     }
@@ -271,17 +272,18 @@ public sealed class TransportersArrivalAction_RimSphereSupport : TransportersArr
             yield break;
         }
 
-        if (!IsTargetOnline(settlementKey, ownerPlayerId))
-        {
-            yield return new FloatMenuOption($"无法支援「{label}」（对方离线）", null);
-            yield break;
-        }
-
+        bool online = IsTargetOnline(settlementKey, ownerPlayerId);
         InspectPayload(pods, out int colonistCount, out int itemCount);
         string prefix = isShuttle ? "穿梭机" : "空投";
 
         if (colonistCount > 0)
         {
+            if (!online)
+            {
+                yield return new FloatMenuOption($"无法派遣小人支援「{label}」（对方离线）", null);
+                yield break;
+            }
+
             string exclusiveLabel = $"{prefix}支援「{label}」（仅我方操控）";
             foreach (var opt in TransportersArrivalActionUtility.GetFloatMenuOptions(
                          () => true,
@@ -302,7 +304,7 @@ public sealed class TransportersArrivalAction_RimSphereSupport : TransportersArr
         }
         else if (itemCount > 0)
         {
-            string cargoLabel = $"{prefix}运送物资支援「{label}」";
+            string cargoLabel = $"{prefix}运送物资支援「{label}」" + (online ? string.Empty : "（对方离线，上线后自动送达）");
             foreach (var opt in TransportersArrivalActionUtility.GetFloatMenuOptions(
                          () => true,
                          () => new TransportersArrivalAction_RimSphereSupport(settlementKey, ownerPlayerId, label, hostCanControl: false, isShuttle),

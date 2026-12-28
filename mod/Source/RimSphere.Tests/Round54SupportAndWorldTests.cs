@@ -648,6 +648,100 @@ public sealed class Round54SupportAndWorldTests
         Assert.Contains("CustomMod.CompExample", scrubbed);
     }
 
+    [Fact]
+    public async Task ServerHost_EscrowsOfflineCargoSupport_AndDeliversOnLogin()
+    {
+        var cfg = new ServerConfig
+        {
+            ServerName = "Offline Cargo Escrow Test",
+            BindAddress = "127.0.0.1",
+            Port = 0,
+            DatabasePath = ":memory:",
+            EnforceModPolicy = false
+        };
+
+        await using var server = new RimSphereServerHost(cfg, _ => { });
+        server.Start();
+
+        string bPlayerId, bAuthToken;
+        using (var bFirst = new RimSphereClientTransport())
+        {
+            WelcomePacket? wb = null;
+            bFirst.Connect("127.0.0.1", server.BoundPort, new HelloPacket
+            {
+                GameVersion = "1.7.5041",
+                DisplayName = "Receiver",
+                RequestedMode = PlayMode.Independent
+            });
+            await WaitUntilAsync(() =>
+            {
+                bFirst.DrainEvents(ev => { if (ev.PacketData is WelcomePacket w) wb = w; });
+                return wb != null;
+            }, 4000);
+            Assert.NotNull(wb);
+            bPlayerId = wb!.AssignedPlayerId;
+            bAuthToken = wb.IssuedAuthToken;
+        }
+
+        // Wait until B is fully offline on the server.
+        await Task.Delay(150);
+
+        using var a = new RimSphereClientTransport();
+        WelcomePacket? wa = null;
+        TransferResultPacket? aRes = null;
+        a.Connect("127.0.0.1", server.BoundPort, new HelloPacket
+        {
+            GameVersion = "1.7.5041",
+            DisplayName = "Sender",
+            RequestedMode = PlayMode.Independent
+        });
+        await WaitUntilAsync(() =>
+        {
+            a.DrainEvents(ev => { if (ev.PacketData is WelcomePacket w) wa = w; });
+            return wa != null;
+        }, 4000);
+
+        a.Send(new TransferPreparePacket
+        {
+            ClientNonce = "r54_offline_cargo_1",
+            Kind = TransferKind.GiftItems,
+            TargetPlayerId = bPlayerId,
+            DeclaredMarketValue = 500,
+            Summary = "医药 x10",
+            PayloadBlob = new byte[] { 11, 22, 33, 44 }
+        });
+        await WaitUntilAsync(() =>
+        {
+            a.DrainEvents(ev => { if (ev.PacketData is TransferResultPacket r) aRes = r; });
+            return aRes != null;
+        }, 3000);
+
+        Assert.NotNull(aRes);
+        Assert.Equal(TransferState.Locked, aRes!.State);
+
+        // Now B logs back in and must automatically receive the escrowed cargo delivery.
+        using var bBack = new RimSphereClientTransport();
+        TransferDeliverPacket? delivered = null;
+        bBack.Connect("127.0.0.1", server.BoundPort, new HelloPacket
+        {
+            GameVersion = "1.7.5041",
+            PlayerId = bPlayerId,
+            AuthToken = bAuthToken,
+            DisplayName = "Receiver",
+            RequestedMode = PlayMode.Independent
+        });
+        await WaitUntilAsync(() =>
+        {
+            bBack.DrainEvents(ev => { if (ev.PacketData is TransferDeliverPacket d) delivered = d; });
+            return delivered != null;
+        }, 4000);
+
+        Assert.NotNull(delivered);
+        Assert.Equal(TransferKind.GiftItems, delivered!.Kind);
+        Assert.Equal("医药 x10", delivered.Summary);
+        Assert.Equal(new byte[] { 11, 22, 33, 44 }, delivered.PayloadBlob);
+    }
+
     private static async Task WaitUntilAsync(Func<bool> predicate, int timeoutMs)
     {
         long deadline = Environment.TickCount64 + timeoutMs;

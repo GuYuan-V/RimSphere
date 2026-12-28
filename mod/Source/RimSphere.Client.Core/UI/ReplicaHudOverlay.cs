@@ -41,7 +41,35 @@ public static class Patch_ReplicaHudBanner
 
         DrawSnapshotProgressBar();
         DrawOnlinePlayersHud();
+        DrawHiddenHudSwitchFallback();
         ChatAlerts.Draw();
+    }
+
+    private static void DrawHiddenHudSwitchFallback()
+    {
+        if (RimSphereMod.Settings.ShowOnlineHud) return;
+        if (!RimSphereRuntime.IsConnected ||
+            ReplicaClientManager.IsViewingReplicaMap ||
+            ReplicaClientManager.ShouldIsolatePureCoopReplica)
+            return;
+
+        bool hasAway = Transfer.PawnTransferService.GetAwayPawns().Count > 0;
+        if (!ReplicaClientManager.CanSwitchBetweenHomeAndReplica && !hasAway)
+            return;
+
+        const float width = 156f;
+        const float height = 28f;
+        float x = Mathf.Clamp(Verse.UI.screenWidth - width - 12f, 4f, Math.Max(4f, Verse.UI.screenWidth - width - 4f));
+        float y = Mathf.Clamp(148f, 4f, Math.Max(4f, Verse.UI.screenHeight - height - 4f));
+        Rect btn = new Rect(x, y, width, height);
+        string label = hasAway ? "▶ 切到支援基地" : "▶ 切到共管基地";
+        if (Widgets.ButtonText(btn, label))
+        {
+            if (ReplicaClientManager.CanSwitchBetweenHomeAndReplica)
+                ReplicaClientManager.SwitchToReplicaMap();
+            else if (Transfer.PawnTransferService.GetAwayPawns().FirstOrDefault() is { } away)
+                ReplicaClientManager.SwitchToOrSubscribe(away.TargetSettlementKey, requestControl: true);
+        }
     }
 
     internal static void DrawSnapshotProgressBar()
@@ -216,17 +244,21 @@ public static class Patch_ReplicaHudBanner
             const float headerH = 22f;
             const float rowH = 18f;
             const float trafficH = 22f;
-            const float switchH = 22f;
-            bool showSwitchSupport = connected &&
-                                     !ReplicaClientManager.IsViewingReplicaMap &&
-                                     !ReplicaClientManager.ShouldIsolatePureCoopReplica &&
-                                     (ReplicaClientManager.CanSwitchBetweenHomeAndReplica ||
-                                      Transfer.PawnTransferService.GetAwayPawns().Count > 0);
+            const float switchH = 26f;
+            bool hasAwayPawns = Transfer.PawnTransferService.GetAwayPawns().Count > 0;
+            bool canBackHome = connected &&
+                               ReplicaClientManager.IsViewingReplicaMap &&
+                               ReplicaClientManager.CanSwitchBetweenHomeAndReplica;
+            bool canGoSupport = connected &&
+                                !ReplicaClientManager.IsViewingReplicaMap &&
+                                !ReplicaClientManager.ShouldIsolatePureCoopReplica &&
+                                (ReplicaClientManager.CanSwitchBetweenHomeAndReplica || hasAwayPawns);
+            bool showSwitchBtn = canBackHome || canGoSupport;
             int visibleCount = Math.Min(players.Count, 10);
             bool showMoreHint = players.Count > 10;
             bool showEmpty = connected && players.Count == 0;
             float bodyH = (visibleCount * rowH) + (showEmpty ? rowH : 0f) + (showMoreHint ? 16f : 0f) + 4f;
-            float totalH = headerH + bodyH + (connected ? trafficH : 0f) + (showSwitchSupport ? switchH : 0f);
+            float totalH = headerH + bodyH + (connected ? trafficH : 0f) + (showSwitchBtn ? switchH : 0f);
 
             float x = RimSphereMod.Settings.OnlineHudPosX >= 0f
                 ? RimSphereMod.Settings.OnlineHudPosX
@@ -240,24 +272,14 @@ public static class Patch_ReplicaHudBanner
 
             Rect panel = new Rect(x, y, width, totalH);
             Rect switchRect = new Rect(panel.x + 1f, panel.yMax - switchH, width - 2f, switchH - 1f);
-            Rect rates = new Rect(panel.x + 1f, panel.yMax - trafficH - (showSwitchSupport ? switchH : 0f), width - 2f, trafficH - 1f);
+            Rect rates = new Rect(panel.x + 1f, panel.yMax - trafficH - (showSwitchBtn ? switchH : 0f), width - 2f, trafficH - 1f);
 
             Event ev = Event.current;
-            bool clickedRates = false;
-            bool clickedSwitch = false;
             if (ev != null)
             {
-                if (showSwitchSupport && ev.type == EventType.MouseDown && ev.button == 0 && switchRect.Contains(ev.mousePosition))
-                {
-                    clickedSwitch = true;
-                    ev.Use();
-                }
-                else if (connected && ev.type == EventType.MouseDown && ev.button == 0 && rates.Contains(ev.mousePosition))
-                {
-                    clickedRates = true;
-                    ev.Use();
-                }
-                else if (ev.type == EventType.MouseDown && ev.button == 0 && panel.Contains(ev.mousePosition))
+                bool onInteractiveButton = (connected && rates.Contains(ev.mousePosition)) ||
+                                           (showSwitchBtn && switchRect.Contains(ev.mousePosition));
+                if (ev.type == EventType.MouseDown && ev.button == 0 && Mouse.IsOver(panel) && !onInteractiveButton)
                 {
                     _draggingHud = true;
                     _dragOffset = ev.mousePosition - new Vector2(x, y);
@@ -274,7 +296,7 @@ public static class Patch_ReplicaHudBanner
                     switchRect.x = panel.x + 1f;
                     switchRect.y = panel.yMax - switchH;
                     rates.x = panel.x + 1f;
-                    rates.y = panel.yMax - trafficH - (showSwitchSupport ? switchH : 0f);
+                    rates.y = panel.yMax - trafficH - (showSwitchBtn ? switchH : 0f);
                     ev.Use();
                 }
                 else if ((ev.type == EventType.MouseUp || ev.type == EventType.Ignore) && _draggingHud)
@@ -282,21 +304,6 @@ public static class Patch_ReplicaHudBanner
                     _draggingHud = false;
                     RimSphereMod.Settings.Write();
                 }
-            }
-
-            if (clickedSwitch)
-            {
-                if (ReplicaClientManager.CanSwitchBetweenHomeAndReplica)
-                    ReplicaClientManager.SwitchToReplicaMap();
-                else if (Transfer.PawnTransferService.GetAwayPawns().FirstOrDefault() is { } away)
-                    ReplicaClientManager.SubscribeToColony(away.TargetSettlementKey, requestControl: true);
-                return;
-            }
-
-            if (clickedRates)
-            {
-                RimSphereMainTabWindow.OpenNetworkMonitor();
-                return;
             }
 
             Color border = _draggingHud
@@ -389,22 +396,43 @@ public static class Patch_ReplicaHudBanner
 
                 if (Mouse.IsOver(rates))
                     TooltipHandler.TipRegion(rates, $"点击查看网络监控\n累计上传 {BandwidthTracker.FormatMegabytes(stats.TotalWireSent)}\n累计下载 {BandwidthTracker.FormatMegabytes(stats.TotalWireReceived)}");
+                if (!_draggingHud && Widgets.ButtonInvisible(rates))
+                {
+                    RimSphereMainTabWindow.OpenNetworkMonitor();
+                    return;
+                }
             }
 
-            if (showSwitchSupport)
+            if (showSwitchBtn)
             {
                 bool hoverSwitch = Mouse.IsOver(switchRect) && !_draggingHud;
                 GUI.color = Color.white;
                 Widgets.DrawBoxSolid(switchRect, hoverSwitch
-                    ? new Color(0.14f, 0.30f, 0.28f, 0.96f)
-                    : new Color(0.08f, 0.18f, 0.20f, 0.92f));
+                    ? (canBackHome ? new Color(0.18f, 0.28f, 0.42f, 0.96f) : new Color(0.14f, 0.30f, 0.28f, 0.96f))
+                    : (canBackHome ? new Color(0.10f, 0.16f, 0.26f, 0.92f) : new Color(0.08f, 0.18f, 0.20f, 0.92f)));
                 if (hoverSwitch)
-                    Widgets.DrawBoxSolidWithOutline(switchRect, Color.clear, new Color(0.55f, 0.95f, 0.80f, 0.9f), 1);
+                    Widgets.DrawBoxSolidWithOutline(switchRect, Color.clear,
+                        canBackHome ? new Color(0.58f, 0.84f, 1f, 0.9f) : new Color(0.55f, 0.95f, 0.80f, 0.9f), 1);
                 Text.Anchor = TextAnchor.MiddleCenter;
-                GUI.color = new Color(0.76f, 1f, 0.88f);
-                Widgets.Label(switchRect, "切到支援基地");
+                GUI.color = canBackHome ? new Color(0.80f, 0.92f, 1f) : new Color(0.76f, 1f, 0.88f);
+                string switchLabel = canBackHome
+                    ? "◀ 切回自己基地"
+                    : (hasAwayPawns ? "▶ 切到支援基地" : "▶ 切到共管基地");
+                Widgets.Label(switchRect, switchLabel);
                 if (Mouse.IsOver(switchRect))
-                    TooltipHandler.TipRegion(switchRect, "快速切换到正在支援的盟友殖民地（本基地继续后台运行）");
+                    TooltipHandler.TipRegion(switchRect, canBackHome
+                        ? "切回自己基地（对方镜像保持后台连接）"
+                        : "快速切换到正在支援或共管的盟友殖民地（本基地继续后台运行）");
+                if (!_draggingHud && Widgets.ButtonInvisible(switchRect))
+                {
+                    if (canBackHome)
+                        ReplicaClientManager.SwitchToHomeMap();
+                    else if (ReplicaClientManager.CanSwitchBetweenHomeAndReplica)
+                        ReplicaClientManager.SwitchToReplicaMap();
+                    else if (Transfer.PawnTransferService.GetAwayPawns().FirstOrDefault() is { } away)
+                        ReplicaClientManager.SwitchToOrSubscribe(away.TargetSettlementKey, requestControl: true);
+                    return;
+                }
             }
         }
         finally
