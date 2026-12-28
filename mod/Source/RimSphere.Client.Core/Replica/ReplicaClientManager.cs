@@ -1035,7 +1035,8 @@ public static partial class ReplicaClientManager
                 // Preserve the order snapshot -> live work state while the
                 // initial spawn and designation queues are still in flight.
                 if (_buildingThings && ev.Kind is MapDeltaEventKind.DesignationAdded or MapDeltaEventKind.DesignationRemoved
-                    or MapDeltaEventKind.PowerDevice or MapDeltaEventKind.PowerCircuit or MapDeltaEventKind.MiningPage)
+                    or MapDeltaEventKind.PowerDevice or MapDeltaEventKind.PowerCircuit or MapDeltaEventKind.MiningPage
+                    or MapDeltaEventKind.NeedLevel)
                 {
                     ProgressiveBuildQueue.Enqueue(() => ApplyDeltaEvent(map, ev));
                     continue;
@@ -1869,6 +1870,12 @@ public static partial class ReplicaClientManager
             {
                 case MapDeltaEventKind.AlertTarget:
                     ReplicaAlertNavigation.Receive(ev);
+                    break;
+                case MapDeltaEventKind.NeedLevel:
+                    if (TryResolveRemoteThing(ev.ThingId, out var targetNeed) && targetNeed is Pawn pawnNeed &&
+                        pawnNeed.Map == map && ev.IntValue is >= 0 and <= 10000 &&
+                        pawnNeed.needs?.AllNeeds.FirstOrDefault(n => n.def.defName == ev.DefName) is { } need)
+                        need.CurLevelPercentage = ev.IntValue / 10000f;
                     break;
                 case MapDeltaEventKind.MiningPage:
                 case MapDeltaEventKind.PowerCircuit:

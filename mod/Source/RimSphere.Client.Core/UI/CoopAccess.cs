@@ -146,6 +146,7 @@ internal static class CoopAccess
         _guestKey = "";
         World.SharedWorldSync.HostWorld = null;
         ReplicaClientManager.CurrentPermissions = Rights.View;
+        UpdateTools();
     }
 
     internal static bool IsManagingColony(string settlementKey) =>
@@ -464,7 +465,7 @@ internal static class CoopAccess
 
             // Scrollable granular permission sections
             Rect listArea = new(0, 74f, rect.width, rect.height - 122f);
-            float viewHeight = joining ? 548f : 610f;
+            float viewHeight = 660f;
             Rect view = new(0, 0, listArea.width - 18f, Math.Max(listArea.height, viewHeight));
             Widgets.DrawMenuSection(listArea);
             Widgets.BeginScrollView(listArea.ContractedBy(4f), ref _scroll, view);
@@ -491,14 +492,6 @@ internal static class CoopAccess
                 (Rights.UseShuttle, "操控穿梭机（登机/加油/平和飞行/返航）"),
                 (Rights.ShuttleHostileAttack, "穿梭机进攻/访问据点、任务点与轨道站点"));
 
-            if (joining)
-            {
-                GUI.color = new Color(0.80f, 0.86f, 0.94f);
-                Widgets.Label(new Rect(8f, y + 4f, view.width - 16f, 36f),
-                    "敏感权限（取消/删除任务、逆重飞船、穿梭机进攻、开发者工具）默认关闭，可按需勾选。");
-                GUI.color = Color.white;
-            }
-            else
             {
                 Widgets.DrawLineHorizontal(8f, y + 2f, view.width - 16f);
                 y += 10f;
@@ -506,10 +499,18 @@ internal static class CoopAccess
                 Widgets.Label(new Rect(8f, y, view.width - 16f, 22f), "高级");
                 GUI.color = Color.white;
                 y += 24f;
-                DrawToggleRow(view.width, y, Rights.DeveloperTools, "允许本次共管使用本机开发者工具");
+                bool blocked = RimSphereRuntime.ServerBlockDevMode &&
+                    !RimSphereRuntime.Players.Any(p => p.PlayerId == id && p.Role >= PlayerRole.Admin);
+                if (blocked) _chosen &= ~Rights.DeveloperTools;
+                bool enabled = GUI.enabled;
+                GUI.enabled = enabled && !blocked;
+                DrawToggleRow(view.width, y, Rights.DeveloperTools, "本次共管允许开发者工具和神之手（可修改存档）");
+                GUI.enabled = enabled;
                 y += 26f;
                 GUI.color = new Color(0.80f, 0.86f, 0.94f);
-                Widgets.Label(new Rect(8f, y, view.width - 16f, 22f), "开发者工具仅影响对方本地画面，不能修改房主存档。");
+                Widgets.Label(new Rect(8f, y, view.width - 16f, 48f), blocked
+                    ? "服务器禁止普通玩家使用开发者模式。管理员可在服务器设置中解除限制。"
+                    : "允许生成物品、调整需求、即时建造和单体抓放。只授予信任的玩家，离开共管即失效。");
                 GUI.color = Color.white;
             }
             Widgets.EndScrollView();
@@ -537,7 +538,18 @@ internal static class CoopAccess
                     waiting ? "等待确认…" : "同意加入") && !waiting)
                 {
                     _answered = Decide(true);
-                    if (_answered) Close();
+                    if (_answered)
+                    {
+                        // The server establishes membership first. A separate targeted
+                        // grant is never inferred from a preset or a legacy approval.
+                        if (_chosen.HasFlag(Rights.DeveloperTools) &&
+                            !RimSphereRuntime.Transport.Send(new PermissionUpdatePacket
+                            {
+                                SettlementKey = key, TargetPlayerId = id, Permissions = _chosen
+                            }))
+                            Messages.Message("成员加入后请重新授予开发者权限。", MessageTypeDefOf.RejectInput, false);
+                        Close();
+                    }
                 }
             }
             else
@@ -654,7 +666,7 @@ internal static class CoopAccess
         private bool Decide(bool accept, string? rejectReason = null) => RimSphereRuntime.Transport.Send(new CoopJoinDecisionPacket
         {
             TargetSettlementKey = key, RequesterPlayerId = id, Approved = accept,
-            GrantedPermissions = accept ? (_chosen.ToGranular() | Rights.View).SyncLegacyBits() : Rights.None,
+            GrantedPermissions = accept ? ((_chosen.ToGranular() | Rights.View) & ~Rights.DeveloperTools).SyncLegacyBits() : Rights.None,
             HostWorld = accept && Current.Game?.World?.info is { } info ? World.SharedWorldSync.Capture(info) : null,
             Reason = accept ? "" : (rejectReason ?? "房主拒绝了共管请求。")
         });

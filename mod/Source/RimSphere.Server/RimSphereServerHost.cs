@@ -47,6 +47,7 @@ public sealed class ClientSession
     internal bool WorldPointerReady;
     internal bool WorldPointerVisible;
     internal readonly TokenBucketRateLimiter WorldPointerRate = new(12, 3);
+    internal readonly TokenBucketRateLimiter DeveloperRate = new(12, 15);
     internal bool SupportsCompactRoutes;
     internal readonly TokenBucketRateLimiter ViewportRate = new(16, 5);
     internal sealed record ViewSnapshot(string Key, string OwnerConnection, uint Id, ushort Total, int Next);
@@ -630,36 +631,54 @@ public sealed class RimSphereServerHost : IAsyncDisposable
             .ToList();
     }
 
+    public Dictionary<string, string> GetAdministratorNames() => Database.GetAdministratorNames(Config.AdminPlayerIds);
+
+    private void ApplyLiveRole(string id, PlayerRole role)
+    {
+        if (!_sessionsByPlayerId.TryGetValue(id, out var live)) return;
+        lock (_streamChanges)
+        {
+            live.Role = role;
+            RecheckDeveloperGrant(live);
+        }
+        BroadcastPlayerList();
+        live.Connection.TryEnqueue(new ServerNoticePacket
+        {
+            Code = "ROLE_CHANGED", Message = $"你的服务器角色已更新为 {role}，权限已生效。",
+            IsWarning = role < PlayerRole.Admin
+        });
+    }
+
+    internal bool SetAccountRole(string id, PlayerRole role)
+    {
+        if (!Database.SetRole(id, role)) return false;
+        // The configured list grants SuperAdmin on every future login.
+        if (role < PlayerRole.SuperAdmin && RemoveConfiguredAdmin(id)) Config.SaveIfBound();
+        ApplyLiveRole(id, role);
+        return true;
+    }
+
+    private bool RemoveConfiguredAdmin(string id) => Config.AdminPlayerIds.RemoveWhere(entry =>
+        string.Equals(entry, id, StringComparison.OrdinalIgnoreCase) ||
+        (id.StartsWith("steam_", StringComparison.OrdinalIgnoreCase) && entry == id[6..])) > 0;
+
     public (bool Ok, string Message) SetPlayerAdminRole(string playerId, bool isAdmin, string actorId)
     {
         string id = (playerId ?? string.Empty).Trim();
-        if (id.Length == 0) return (false, "玩家 ID 不能为空。");
+        if (!PlayerIdentityRules.IsValidRequestedPlayerId(id)) return (false, "玩家 ID 格式无效。");
+        string accountId = id.Length == 17 && id.All(char.IsAsciiDigit) ? "steam_" + id : id;
         if (isAdmin)
         {
             Config.AdminPlayerIds.Add(id);
         }
         else
         {
-            var toRemove = Config.AdminPlayerIds
-                .Where(entry => string.Equals(entry, id, StringComparison.OrdinalIgnoreCase) ||
-                                PlayerIdentityRules.MatchesAdminEntry(new HashSet<string>(StringComparer.OrdinalIgnoreCase) { entry }, id))
-                .ToList();
-            foreach (var r in toRemove) Config.AdminPlayerIds.Remove(r);
+            RemoveConfiguredAdmin(accountId);
         }
 
         var nextRole = isAdmin ? PlayerRole.SuperAdmin : PlayerRole.Player;
-        Database.SetRole(id, nextRole);
-        if (_sessionsByPlayerId.TryGetValue(id, out var live))
-        {
-            live.Role = nextRole;
-            live.Connection.TryEnqueue(new ServerNoticePacket
-            {
-                Code = "ROLE_CHANGED",
-                Message = isAdmin ? "你已被设为服务器管理员，请重新连接以刷新管理权限。" : "你的服务器管理员权限已被撤销。",
-                IsWarning = !isAdmin
-            });
-            BroadcastPlayerList();
-        }
+        Database.SetRole(accountId, nextRole);
+        ApplyLiveRole(accountId, nextRole);
         bool saved = Config.SaveIfBound();
         Database.WriteAudit("INFO", "ADMIN_ROLE", actorId, $"{(isAdmin ? "grant" : "revoke")} admin for {id} (saved={saved}).");
         return (true, isAdmin
@@ -834,7 +853,7 @@ public sealed class RimSphereServerHost : IAsyncDisposable
             $"Updated server config: name='{Config.ServerName}', max={Config.MaxPlayers}, blockDev={Config.BlockDevMode}, enforceMods={Config.EnforceModPolicy}, bannedMods={Config.ModPolicy.BlockedModIds.Count}, scopedBannedMods={Config.ModPolicy.ScopedBlockedMods.Count}, requiredMods={Config.RequiredMods.Count}, saved={saved}.");
 
         if (prevBlockDev != Config.BlockDevMode)
-            BroadcastSystemNotice("DEVMODE_POLICY", Config.BlockDevMode ? "1" : "0", isWarning: false);
+            BroadcastDeveloperPolicy();
 
         EnsureDirectoryServerState();
         TriggerDirectoryRefresh();
@@ -1092,7 +1111,9 @@ public sealed class RimSphereServerHost : IAsyncDisposable
             : PlayerIdentityRules.MatchesAdminEntry(Config.AdminPlayerIds, hello.PlayerId) ||
               (!string.IsNullOrWhiteSpace(hello.PlayerId) && Database.GetPlayerRole(hello.PlayerId) >= PlayerRole.Admin);
 
-        if (Config.BlockDevMode && hello.DevModeEnabled && !isAdmin)
+        // A fresh persistent database determines its first administrator during
+        // registration, under the DB lock, before any new player row is written.
+        if (deskMode && Config.BlockDevMode && hello.DevModeEnabled && !isAdmin)
         {
             RejectAndClose(session, RejectReason.DevModeBlocked, "服务器已禁止普通玩家开启开发者模式，请关闭开发者模式后重连。");
             return false;
@@ -1131,7 +1152,7 @@ public sealed class RimSphereServerHost : IAsyncDisposable
             hello.DisplayName,
             hello.SaveGuid,
             hello.SaveTicksGame,
-            Config.AdminPlayerIds);
+            Config.AdminPlayerIds, requireAdminForDev: !deskMode && Config.BlockDevMode && hello.DevModeEnabled);
 
         if (!auth.Ok)
         {
@@ -2011,13 +2032,31 @@ public sealed class RimSphereServerHost : IAsyncDisposable
             }
             else
             {
-                target.CoopPermissions = NormalizeGrant(upd.Permissions, !Config.BlockDevMode);
+                target.CoopPermissions = NormalizeGrant(upd.Permissions, CanUseDeveloperTools(target));
                 var effective = MemberGrant(target);
                 target.Connection.TryEnqueue(effective);
                 host.Connection.TryEnqueue(effective);
             }
         }
         if (revoked) BroadcastPlayerList();
+    }
+
+    private bool CanUseDeveloperTools(ClientSession peer) => !Config.BlockDevMode || peer.Role >= PlayerRole.Admin;
+
+    internal void BroadcastDeveloperPolicy()
+    {
+        BroadcastSystemNotice("DEVMODE_POLICY", Config.BlockDevMode ? "1" : "0", isWarning: false);
+        lock (_streamChanges)
+            foreach (var peer in _sessionsByPlayerId.Values) RecheckDeveloperGrant(peer);
+    }
+
+    private void RecheckDeveloperGrant(ClientSession peer)
+    {
+        if (CanUseDeveloperTools(peer) || !peer.CoopPermissions.HasFlag(ColonyPermissionFlags.DeveloperTools)) return;
+        peer.CoopPermissions &= ~ColonyPermissionFlags.DeveloperTools;
+        var change = MemberGrant(peer);
+        peer.Connection.TryEnqueue(change);
+        if (TryGetLiveHost(change.SettlementKey, out var owner)) owner.Connection.TryEnqueue(change);
     }
 
     private static ColonyPermissionFlags NormalizeGrant(ColonyPermissionFlags requested, bool allowDeveloper)
@@ -2111,7 +2150,7 @@ public sealed class RimSphereServerHost : IAsyncDisposable
               (perms.HasFlag(ColonyPermissionFlags.ControlOwnGuests) &&
                (!member || Database.HasActivePawnsAtSettlement(sender.PlayerId, cmd.SettlementKey))))
             : member && HasPermissionForCommand(perms, cmd));
-        if (host == sender || !authorized ||
+        if (host == sender || !authorized || (cmd.IsDeveloperAction && !sender.DeveloperRate.TryConsume()) ||
             (cmd.Kind == RemoteCommandKind.EditTravel &&
                 (!sender.TravelReady || !host.TravelReady || !TravelStatePacket.ValidOrder(cmd))) ||
             (cmd.Kind is RemoteCommandKind.QueryComponents or RemoteCommandKind.EditComponent &&
@@ -2132,11 +2171,14 @@ public sealed class RimSphereServerHost : IAsyncDisposable
                 SettlementKey = cmd.SettlementKey,
                 TargetPlayerId = sender.PlayerId,
                 Success = false,
-                Message = $"Permission denied by colony owner ({cmd.Kind})."
+                Message = cmd.IsDeveloperAction ? "操作未获批准，请检查房主的开发者授权、服务器策略或操作频率。"
+                    : $"Permission denied by colony owner ({cmd.Kind})."
             });
             return;
         }
 
+        if (cmd.IsDeveloperAction)
+            Database.WriteAudit("INFO", "DEV_ORDER", sender.PlayerId, $"{cmd.Kind} -> {cmd.SettlementKey}");
         host.Connection.TryEnqueue(cmd);
     }
 
@@ -2150,7 +2192,7 @@ public sealed class RimSphereServerHost : IAsyncDisposable
             if (host == peer) return ColonyPermissionFlags.DefaultCoopMember;
             if (IsAttacker(settlementKey, playerId)) return ColonyPermissionFlags.DefaultAllyVisitor;
             if (IsCurrentMember(peer, settlementKey))
-                return NormalizeGrant(peer.CoopPermissions, !Config.BlockDevMode);
+                return NormalizeGrant(peer.CoopPermissions, CanUseDeveloperTools(peer));
 
             // A visitor may order their own dispatched pawns only. A member's
             // explicit read-only grant is never widened by this fallback.
@@ -2347,6 +2389,8 @@ public sealed class RimSphereServerHost : IAsyncDisposable
 
     private static bool HasPermissionForCommand(ColonyPermissionFlags perms, RemoteCommandPacket cmd) => cmd.Kind switch
     {
+        RemoteCommandKind.DeveloperSpawn or RemoteCommandKind.DeveloperNeed or RemoteCommandKind.DeveloperBuild or
+            RemoteCommandKind.GodHandMove => perms.HasFlag(ColonyPermissionFlags.DeveloperTools) && cmd.ValidDeveloperAction(),
         RemoteCommandKind.RefreshColonyPanels or RemoteCommandKind.QueryComponents => perms.HasFlag(ColonyPermissionFlags.View),
         RemoteCommandKind.EditZone when cmd.ZoneEdit is { RequiresPawnControl: true } area
             => perms.CanControlHostPawns() && cmd.PawnIds.Count == 1 &&

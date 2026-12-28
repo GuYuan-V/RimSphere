@@ -218,6 +218,11 @@ public sealed class Dialog_JoinRimSphere : Window
     public override void DoWindowContents(Rect inRect)
     {
         ReadRooms();
+        if (RimSphereRuntime.Welcomed && RimSphereRuntime.ActiveMode == PlayMode.PureCoop)
+        {
+            DrawJoinColony(inRect);
+            return;
+        }
         var list = new Listing_Standard();
         list.Begin(inRect);
         Text.Font = GameFont.Medium;
@@ -374,12 +379,63 @@ public sealed class Dialog_JoinRimSphere : Window
         DrawRooms(body, RimSphereRuntime.IsConnected, RimSphereRuntime.IsConnecting);
     }
 
+    private Vector2 _joinScroll;
+
+    private void DrawJoinColony(Rect rect)
+    {
+        var homes = SettlementInfoDto.ActiveHomes(RimSphereRuntime.Settlements, RimSphereRuntime.Players,
+            RimSphereRuntime.LocalPlayerId, true);
+        var heading = new Rect(rect.x, rect.y, rect.width - 42f, 38f);
+        Text.Font = GameFont.Medium;
+        Widgets.Label(heading, RimSphereRuntime.ServerName.Truncate(heading.width));
+        Text.Font = GameFont.Small;
+        Widgets.Label(new Rect(rect.x, rect.y + 44f, rect.width, 26f),
+            $"在线 {RimSphereRuntime.Players.Count(p => p.Online)} 人    ·    可加入 {homes.Count} 个殖民地");
+        string description = RimSphereRuntime.ServerDescription;
+        var info = new Rect(rect.x, rect.y + 73f, rect.width, 25f);
+        Widgets.Label(info, (string.IsNullOrWhiteSpace(description) ? "选择殖民地，等待房主批准后即可共管。" : description).Truncate(info.width));
+        if (!string.IsNullOrEmpty(description)) TooltipHandler.TipRegion(info, description);
+        var box = new Rect(rect.x, info.yMax + 10f, rect.width, rect.height - 172f);
+        Widgets.DrawMenuSection(box);
+        var area = box.ContractedBy(10f);
+        Rect view = new(0, 0, area.width - 18f, Math.Max(area.height, homes.Count * 68f));
+        Widgets.BeginScrollView(area, ref _joinScroll, view);
+        if (homes.Count == 0) Widgets.Label(view, "当前没有开放共管的殖民地。房主开放后，这里会自动更新。");
+        for (int i = 0; i < homes.Count; i++)
+        {
+            var home = homes[i];
+            float y = i * 68f;
+            var row = new Rect(0, y, view.width, 64f);
+            Widgets.DrawHighlightIfMouseover(row);
+            var title = new Rect(8f, y + 5f, row.width - 150f, 26f);
+            Widgets.Label(title, home.SettlementName.Truncate(title.width));
+            string details = $"房主 {home.OwnerName}    ·    {home.ColonistCount} 人" + (home.UnderRaid ? "    ·    遇袭" : "");
+            Widgets.Label(new Rect(8f, y + 32f, title.width, 24f), details.Truncate(title.width));
+            TooltipHandler.TipRegion(row.LeftPart(.7f), home.SettlementName + "\n" + details);
+            var action = new Rect(row.xMax - 124f, y + 14f, 116f, 36f);
+            if (CoopAccess.IsManagingColony(home.SettlementKey)) Widgets.Label(action, "已加入");
+            else if (Widgets.ButtonText(action, "申请共管")) RimSphereRuntime.RequestCoopJoin(home.SettlementKey);
+            Widgets.DrawLineHorizontal(0f, y + 65f, row.width);
+        }
+        Widgets.EndScrollView();
+        if (Widgets.ButtonText(new Rect(rect.x, rect.yMax - 40f, 112f, 34f), "断开连接"))
+        {
+            RimSphereRuntime.Disconnect();
+            _joinScroll = _resultsScroll = Vector2.zero;
+            return;
+        }
+        if (Widgets.ButtonText(new Rect(rect.xMax - 112f, rect.yMax - 40f, 112f, 34f), "运行日志"))
+            Find.WindowStack.Add(new Dialog_RimSphereLogs());
+        Rect status = new(rect.x + 125f, rect.yMax - 36f, rect.width - 250f, 28f);
+        string message = RimSphereRuntime.LastStatusMessage ?? "";
+        Widgets.Label(status, message.Truncate(status.width));
+        TooltipHandler.TipRegion(status, message);
+    }
+
     private void DrawRooms(Rect body, bool connected, bool connecting)
     {
-        var open = connected && RimSphereRuntime.ActiveMode == PlayMode.PureCoop
-            ? RimSphereRuntime.Settlements.Where(s => s.CoopOpen).ToList() : null;
         bool canList = RimSphereRuntime.CanAdvertiseRoom && _desk == null;
-        int rows = (connected ? 1 : 0) + (canList ? 1 : 0) + (open == null ? 0 : 1 + open.Count) +
+        int rows = (connected ? 1 : 0) + (canList ? 1 : 0) +
             (_desk == null ? 0 : 1) + (_lanScanStatus.Length == 0 ? 0 : 1) +
             (_publicScanStatus.Length == 0 ? 0 : 1) + (_steamScanStatus.Length == 0 ? 0 : 1) +
             2 * (_lanBeacons.Count + _publicRooms.Count + _steamRooms.Count);
@@ -400,13 +456,6 @@ public sealed class Dialog_JoinRimSphere : Window
         if (canList)
             Row(SteamRoomDirectory.HostStatus.Length > 0 ? SteamRoomDirectory.HostStatus : "未在 Steam 公开",
                 SteamRoomDirectory.IsAdvertising ? "撤下公开" : "在 Steam 公开", RoomOptionsDialog.ToggleListing);
-        if (open != null)
-        {
-            Row(open.Count == 0 ? "还没有可加入的殖民地，请让房主开放共管。" : "可以申请加入的殖民地");
-            foreach (var stl in open)
-                Row($"• {stl.SettlementName} ({stl.OwnerName}) · {stl.ColonistCount} 人", "申请加入共管",
-                    () => RimSphereRuntime.RequestCoopJoin(stl.SettlementKey));
-        }
         bool busy = connecting || connected;
         if (_desk != null)
             Row($"本机测试台 · {_desk.Label}    {_desk.Address}", busy || _useDesk ? null : "选择测试台", SelectTestRoom);
@@ -960,11 +1009,13 @@ public sealed class RimSphereMainTabWindow : MainTabWindow
         // Right: Planet settlements list
         Widgets.DrawMenuSection(right);
         Rect rightInner = right.ContractedBy(10f);
-        Widgets.Label(new Rect(rightInner.x, rightInner.y, rightInner.width, 24f), $"星球殖民地（{RimSphereRuntime.Settlements.Count}）");
+        var activeHomes = SettlementInfoDto.ActiveHomes(RimSphereRuntime.Settlements, RimSphereRuntime.Players,
+            RimSphereRuntime.LocalPlayerId, false);
+        Widgets.Label(new Rect(rightInner.x, rightInner.y, rightInner.width, 24f), $"在线殖民地（{activeHomes.Count}）");
         Widgets.DrawLineHorizontal(rightInner.x, rightInner.y + 24f, rightInner.width);
 
         Rect listRect = new Rect(rightInner.x, rightInner.y + 30f, rightInner.width, rightInner.height - 30f);
-        if (RimSphereRuntime.Settlements.Count == 0)
+        if (activeHomes.Count == 0)
         {
             GUI.color = new Color(0.75f, 0.80f, 0.86f);
             Widgets.Label(listRect, "暂无在线殖民地。");
@@ -972,11 +1023,11 @@ public sealed class RimSphereMainTabWindow : MainTabWindow
             return;
         }
 
-        Rect view = new Rect(0f, 0f, listRect.width - 16f, Math.Max(listRect.height, RimSphereRuntime.Settlements.Count * 32f));
+        Rect view = new Rect(0f, 0f, listRect.width - 16f, Math.Max(listRect.height, activeHomes.Count * 32f));
         Widgets.BeginScrollView(listRect, ref _coloniesScroll, view);
         float y = 0f;
         bool isAdmin = RimSphereRuntime.LocalRole >= PlayerRole.Admin;
-        foreach (var s in RimSphereRuntime.Settlements)
+        foreach (var s in activeHomes)
         {
             bool isMine = string.Equals(s.OwnerPlayerId, RimSphereRuntime.LocalPlayerId, StringComparison.OrdinalIgnoreCase);
             bool ownerOnline = RimSphereRuntime.Players.Any(p =>

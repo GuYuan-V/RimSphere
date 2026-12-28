@@ -1,7 +1,7 @@
 #Requires -Version 7.3
 param(
     [ValidatePattern('^[A-Za-z0-9][A-Za-z0-9._-]*$')]
-    [string]$Version = '6.32',
+    [string]$Version = '6.33',
     [ValidateSet('win-x64', 'linux-x64')]
     [string[]]$Platform = @('win-x64', 'linux-x64'),
     [switch]$Gui,
@@ -30,7 +30,7 @@ function Write-LinuxServerArchive([string]$Folder, [string]$Archive) {
                 foreach ($file in Get-ChildItem -LiteralPath $Folder -File | Sort-Object Name) {
                     $entry = [System.Formats.Tar.PaxTarEntry]::new(
                         [System.Formats.Tar.TarEntryType]::RegularFile, "$packageRoot/$($file.Name)")
-                    $entry.Mode = if ($file.Name -cin $app,'createdump','start-server.sh') {
+                    $entry.Mode = if ($file.Name -cin $app,'createdump','start-server.sh','rimsphere.sh') {
                         [IO.UnixFileMode]493 # 0755
                     } else {
                         [IO.UnixFileMode]420 # 0644
@@ -80,13 +80,18 @@ foreach ($rid in $Platform) {
         $eol = if ($windows) { "`r`n" } else { "`n" }
         $startup = Get-Content -LiteralPath (Join-Path $PSScriptRoot "Dedicated/$script") -Encoding utf8
         [IO.File]::WriteAllText((Join-Path $folder $script), ($startup -join $eol) + $eol)
+        if (!$windows) {
+            $manager = [IO.File]::ReadAllText((Join-Path $PSScriptRoot '../rimsphere.sh')).Replace("`r`n", "`n")
+            [IO.File]::WriteAllText((Join-Path $folder 'rimsphere.sh'), $manager)
+            [IO.File]::WriteAllText((Join-Path $folder 'VERSION'), "$Version`n")
+        }
     }
 
     $packageFiles = Get-ChildItem -LiteralPath $folder -Force | Where-Object {
         !($Gui -and $windows -and $_.Name -in 'libHarfBuzzSharp.pdb','libSkiaSharp.pdb')
     }
     foreach ($file in $packageFiles) {
-        if ($file.PSIsContainer -or $file.LinkType -or $file.Name -notmatch '^(?:[a-z0-9_.-]+\.(?:dll|so)|RimSphere\.Server(?:Gui)?(?:\.exe|\.(?:runtimeconfig|deps)\.json)?|createdump(?:\.exe)?|start-server\.(?:sh|cmd)|README\.md|server\.example\.json|LICENSE\.TXT|DnsClient-LICENSE\.txt|THIRD-PARTY-NOTICES\.TXT)$' -or
+        if ($file.PSIsContainer -or $file.LinkType -or $file.Name -notmatch '^(?:[a-z0-9_.-]+\.(?:dll|so)|RimSphere\.Server(?:Gui)?(?:\.exe|\.(?:runtimeconfig|deps)\.json)?|createdump(?:\.exe)?|start-server\.(?:sh|cmd)|rimsphere\.sh|VERSION|README\.md|server\.example\.json|LICENSE\.TXT|DnsClient-LICENSE\.txt|THIRD-PARTY-NOTICES\.TXT)$' -or
             $file.Name -match 'Assembly-CSharp|UnityStubs|Harmony|steamworks|RimSphere\.(Tests|LocalProbe)|^RimSphere\.dll$') {
             throw "Unexpected package entry: $($file.Name)"
         }
@@ -108,5 +113,10 @@ foreach ($rid in $Platform) {
         Write-LinuxServerArchive $folder $archive
     }
     [IO.File]::Copy($archive, $destination, $false)
+    if (!$windows -and !$Gui) {
+        $digest = (Get-FileHash -LiteralPath $destination -Algorithm SHA256).Hash.ToLowerInvariant()
+        [IO.File]::WriteAllText("$destination.sha256", "$digest  $name`n")
+        [IO.File]::WriteAllText((Join-Path $output 'rimsphere.sh'), $manager)
+    }
     Get-FileHash -LiteralPath $destination -Algorithm SHA256
 }

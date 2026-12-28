@@ -229,7 +229,7 @@ public sealed class ServerDatabase : IDisposable
         string displayName,
         string saveGuid,
         long saveTicksGame,
-        ISet<string> configuredAdmins)
+        ISet<string> configuredAdmins, bool requireAdminForDev = false)
     {
         long now = DateTimeOffset.UtcNow.ToUnixTimeSeconds();
         string cleanName = SanitizeName(displayName);
@@ -261,6 +261,7 @@ public sealed class ServerDatabase : IDisposable
                 // Promote the very first player on a fresh database to SuperAdmin if no admin is configured.
                 if (role == PlayerRole.Player && configuredAdmins.Count == 0 && CountPlayersLocked() == 0)
                     role = PlayerRole.SuperAdmin;
+                if (requireAdminForDev && role < PlayerRole.Admin) return DevBlocked();
 
                 using var insert = _conn.CreateCommand();
                 insert.CommandText = """
@@ -316,6 +317,7 @@ public sealed class ServerDatabase : IDisposable
 
             if (PlayerIdentityRules.MatchesAdminEntry(configuredAdmins, playerId) && storedRole < PlayerRole.SuperAdmin)
                 storedRole = PlayerRole.SuperAdmin;
+            if (requireAdminForDev && storedRole < PlayerRole.Admin) return DevBlocked();
 
             // Detect Save-Load rollback (same save GUID moving backwards in game ticks by > 600 ticks / 10s).
             bool sameSave = !string.IsNullOrEmpty(saveGuid)
@@ -382,6 +384,30 @@ public sealed class ServerDatabase : IDisposable
             }
             return false;
         }
+    }
+
+    private static AuthResult DevBlocked() => new(false, RejectReason.DevModeBlocked,
+        "服务器已禁止普通玩家开启开发者模式，请关闭开发者模式后重连。", "", "", PlayerRole.Player, 100, false);
+
+    public Dictionary<string, string> GetAdministratorNames(IEnumerable<string> configured)
+    {
+        var names = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+        foreach (var entry in configured) names[entry] = "";
+        lock (_dbLock)
+        {
+            using var cmd = _conn.CreateCommand();
+            cmd.CommandText = "SELECT player_id,display_name FROM players WHERE role >= $admin";
+            cmd.Parameters.AddWithValue("$admin", (int)PlayerRole.Admin);
+            using var reader = cmd.ExecuteReader();
+            while (reader.Read())
+            {
+                string id = reader.GetString(0);
+                if (id.StartsWith("steam_", StringComparison.OrdinalIgnoreCase) && names.ContainsKey(id[6..]))
+                    id = id[6..];
+                names[id] = reader.GetString(1);
+            }
+        }
+        return names;
     }
 
     public PlayerRole GetPlayerRole(string playerId)

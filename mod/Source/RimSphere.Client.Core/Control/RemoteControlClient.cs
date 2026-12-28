@@ -274,16 +274,18 @@ public static partial class RemoteControlClient
         if (designator is Designator_Build build && build.PlacingDef != null)
         {
             Rot4 rot = PlacingRotField?.GetValue(build) is Rot4 r ? r : Rot4.North;
-            RimSphereRuntime.Transport.Send(new RemoteCommandPacket
+            var order = new RemoteCommandPacket
             {
                 RequestId = Guid.NewGuid().ToString("N")[..10],
                 SettlementKey = ReplicaClientManager.ActiveSettlementKey,
-                Kind = RemoteCommandKind.DesignateBuild,
+                Kind = DebugSettings.godMode ? RemoteCommandKind.DeveloperBuild : RemoteCommandKind.DesignateBuild,
                 DefName = build.PlacingDef.defName,
                 StuffDefName = build.StuffDef?.defName ?? string.Empty,
                 Rotation = rot.AsByte,
                 PackedCells = packed
-            });
+            };
+            if (order.IsDeveloperAction) DeveloperOrders.Send(order);
+            else RimSphereRuntime.Transport.Send(order);
             return true;
         }
 

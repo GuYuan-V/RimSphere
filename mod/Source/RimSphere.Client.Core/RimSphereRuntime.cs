@@ -543,6 +543,11 @@ public static class RimSphereRuntime
 
             case PlayerListPacket plist:
                 Players = plist.Players;
+                if (Players.FirstOrDefault(p => p.PlayerId == LocalPlayerId) is { } self && self.Role != LocalRole)
+                {
+                    LocalRole = self.Role;
+                    UI.CoopAccess.UpdateTools();
+                }
                 UI.CoopAccess.UpdatePlayers(Players);
                 Replica.CoopSelections.UpdatePlayers(Players);
                 Replica.ReplicaClientManager.OnPlayerListUpdated(Players);
@@ -566,7 +571,9 @@ public static class RimSphereRuntime
                 {
                     ServerBlockDevMode = notice.Message == "1";
                     UI.CoopAccess.UpdateTools();
-                    string devMsg = ServerBlockDevMode ? "服务器已禁止普通玩家使用开发者模式。" : "服务器已允许玩家使用开发者模式。";
+                    string devMsg = ServerBlockDevMode
+                        ? (LocalRole >= PlayerRole.Admin ? "普通玩家的开发者模式已禁用，管理员不受此限制。" : "服务器已禁止普通玩家使用开发者模式。")
+                        : "服务器已允许玩家使用开发者模式。";
                     AddSystemChat($"[POLICY] {devMsg}");
                     Messages.Message(devMsg, MessageTypeDefOf.NeutralEvent, false);
                     break;

@@ -156,6 +156,16 @@ public static class ReplicaHostSampler
         IsSamplingAny && SessionsByMap.TryGetValue(map, out var stream) && stream.ViewerCount > stream.HostileFoggedViewers.Count
             ? stream.SettlementKey : null;
 
+    internal static void NotifyNeedChanged(Map map, int pawnId, Need need)
+    {
+        if (SessionsByMap.TryGetValue(map, out var session))
+            session.PendingEvents.Add(new MapDeltaEvent
+            {
+                Kind = MapDeltaEventKind.NeedLevel, ThingId = pawnId, DefName = need.def.defName,
+                IntValue = (int)Math.Round(Math.Clamp(need.CurLevelPercentage, 0f, 1f) * 10000)
+            });
+    }
+
     public static void RequestPanelRefresh(Map map)
     {
         // Coalesce drags and multiple tab openings into at most four extra captures per second.

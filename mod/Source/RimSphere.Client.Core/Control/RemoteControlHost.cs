@@ -64,6 +64,16 @@ public static partial class RemoteControlHost
             using var remote = new UI.CoopAccess.RemoteScope();
             switch (cmd.Kind)
             {
+                case RemoteCommandKind.DeveloperBuild:
+                case RemoteCommandKind.DeveloperSpawn:
+                case RemoteCommandKind.DeveloperNeed:
+                case RemoteCommandKind.GodHandMove:
+                    string? denied = DeveloperOrders.Execute(map, cmd,
+                        UI.CoopAccess.TryGetMemberPermissions(cmd.SenderPlayerId, cmd.SettlementKey, out var grant)
+                        && grant.HasFlag(ColonyPermissionFlags.DeveloperTools));
+                    if (denied == null) ReplicaHostSampler.RequestPanelRefresh(map);
+                    SendReply(cmd, denied == null, denied ?? string.Empty);
+                    break;
                 case RemoteCommandKind.EditTravel:
                     string? rejection = World.TravelSync.Execute(map, cmd);
                     SendReply(cmd, rejection == null, rejection ?? string.Empty);

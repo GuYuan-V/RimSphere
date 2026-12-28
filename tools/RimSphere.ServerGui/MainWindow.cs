@@ -56,6 +56,11 @@ internal sealed class MainWindow : Window
     private readonly ObservableCollection<string> _blockedMods = new();
     private readonly ObservableCollection<string> _allowMods = new();
     private readonly ObservableCollection<string> _adminIds = new();
+    private sealed record AdminRow(string Id, string Name)
+    {
+        public override string ToString() => $"{(Name.Length == 0 ? "尚未登录" : Name)}    ·    {Id}";
+    }
+    private readonly ObservableCollection<AdminRow> _adminRows = new();
     private readonly ListBox _blockedList = new() { Height = 150 };
     private readonly ListBox _allowList = new() { Height = 130 };
     private readonly ListBox _adminList = new() { Height = 110 };
@@ -83,7 +88,7 @@ internal sealed class MainWindow : Window
 
     public MainWindow()
     {
-        Title = "星环共境服务端管理器 v6.32 (RimSphere Server GUI)";
+        Title = "星环共境服务端管理器 v6.33 (RimSphere Server GUI)";
         Width = 940;
         Height = 680;
         MinWidth = 780;
@@ -98,7 +103,11 @@ internal sealed class MainWindow : Window
 
         _blockedList.ItemsSource = _blockedMods;
         _allowList.ItemsSource = _allowMods;
-        _adminList.ItemsSource = _adminIds;
+        _adminList.ItemsSource = _adminRows;
+        _adminIds.CollectionChanged += (_, _) =>
+        {
+            if (_host == null) RefreshAdminLabels();
+        };
         _playerList.ItemsSource = _players;
         _monitorPlayerList.ItemsSource = _monitorPlayers;
         _monitorColonyList.ItemsSource = _monitorColonies;
@@ -145,7 +154,7 @@ internal sealed class MainWindow : Window
                         Spacing = 2,
                         Children =
                         {
-                            new TextBlock { Text = "星环共境服务端管理器 v6.32", FontSize = 18, FontWeight = FontWeight.Bold },
+                            new TextBlock { Text = "星环共境服务端管理器 v6.33", FontSize = 18, FontWeight = FontWeight.Bold },
                             _statusBadge
                         }
                     }
@@ -437,7 +446,8 @@ internal sealed class MainWindow : Window
         var admRemBtn = new Button { Content = "移除选中", Width = 86 };
         admRemBtn.Click += (_, _) =>
         {
-            if (_adminList.SelectedItem is not string s) return;
+            if (_adminList.SelectedItem is not AdminRow selected) return;
+            string s = selected.Id;
             if (_host != null)
             {
                 var (_, msg) = _host.SetPlayerAdminRole(s, isAdmin: false, "GUI");
@@ -659,10 +669,27 @@ internal sealed class MainWindow : Window
     private void SyncAdminsFromConfig()
     {
         var desired = _config.AdminPlayerIds.OrderBy(x => x, StringComparer.OrdinalIgnoreCase).ToList();
-        if (desired.Count == _adminIds.Count && desired.SequenceEqual(_adminIds, StringComparer.Ordinal))
-            return;
-        _adminIds.Clear();
-        foreach (var id in desired) _adminIds.Add(id);
+        if (!desired.SequenceEqual(_adminIds, StringComparer.Ordinal))
+        {
+            _adminIds.Clear();
+            foreach (var id in desired) _adminIds.Add(id);
+        }
+        RefreshAdminLabels();
+    }
+
+    private void RefreshAdminLabels()
+    {
+        // Display database roles without writing a formatted name or upgrading
+        // a database-only Admin to a configured SuperAdmin on save.
+        var names = _host?.GetAdministratorNames() ??
+            _adminIds.ToDictionary(id => id, id => _adminRows.FirstOrDefault(r => r.Id == id)?.Name ?? "");
+        var next = names.OrderBy(p => p.Key, StringComparer.OrdinalIgnoreCase)
+            .Select(p => new AdminRow(p.Key, p.Value)).ToList();
+        if (_adminRows.SequenceEqual(next)) return;
+        string? selected = (_adminList.SelectedItem as AdminRow)?.Id;
+        _adminRows.Clear();
+        foreach (var row in next) _adminRows.Add(row);
+        _adminList.SelectedItem = next.FirstOrDefault(r => r.Id == selected);
     }
 
     private List<PickablePlayer> GetPickablePlayers()
@@ -995,7 +1022,8 @@ internal sealed class MainWindow : Window
         _config.WebPanelPort = webPort;
         _config.WebPanelUsername = string.IsNullOrWhiteSpace(_webPanelUserBox.Text) ? "admin" : _webPanelUserBox.Text.Trim();
         _config.WebPanelPassword = _webPanelPassBox.Text ?? "";
-        _config.AdminPlayerIds = new HashSet<string>(_adminIds.Where(s => !string.IsNullOrWhiteSpace(s)), StringComparer.OrdinalIgnoreCase);
+        if (_host == null)
+            _config.AdminPlayerIds = new HashSet<string>(_adminIds.Where(s => !string.IsNullOrWhiteSpace(s)), StringComparer.OrdinalIgnoreCase);
 
         var (globalBans, scopedBans) = ParseBlockedEntries(_blockedMods);
         var dto = new ServerLiveConfigDto

@@ -95,6 +95,18 @@ public sealed class PlayerInfoDto
 
 public sealed class SettlementInfoDto
 {
+    // The server also stores historic colonies for diplomacy. Joining is only
+    // meaningful for the exact colony its connected owner is hosting now.
+    public static List<SettlementInfoDto> ActiveHomes(IEnumerable<SettlementInfoDto> rows,
+        IEnumerable<PlayerInfoDto> players, string self, bool joinOnly)
+    {
+        var keys = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        return rows.Where(s => s.SettlementKey.Length > 0 && (!joinOnly || s.CoopOpen &&
+                !string.Equals(s.OwnerPlayerId, self, StringComparison.OrdinalIgnoreCase)) &&
+            players.Any(p => p.Online && p.PlayerId == s.OwnerPlayerId &&
+                string.Equals(p.ActiveColonyKey, s.SettlementKey, StringComparison.OrdinalIgnoreCase)) &&
+            keys.Add(s.SettlementKey)).OrderBy(s => s.SettlementName).ThenBy(s => s.OwnerName).ToList();
+    }
     public string SettlementKey { get; set; } = string.Empty;
     public string OwnerPlayerId { get; set; } = string.Empty;
     public string OwnerName { get; set; } = string.Empty;

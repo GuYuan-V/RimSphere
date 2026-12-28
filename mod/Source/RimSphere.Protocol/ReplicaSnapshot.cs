@@ -487,7 +487,8 @@ public enum MapDeltaEventKind : byte
     AlertTarget = 13,
     MiningPage = 14,
     PowerDevice = 15,
-    PowerCircuit = 16
+    PowerCircuit = 16,
+    NeedLevel = 17
 }
 
 public sealed class MapDeltaEvent

@@ -84,6 +84,15 @@ internal static partial class Trial
         void Receive(MapDeltaEvent e) => AccessTools.Method(typeof(Viewer), "ApplyDeltaEvent")
             .Invoke(null, [map, MapDeltaEvent.DecodeList(MapDeltaEvent.EncodeList([e])).Single()]);
         var cell = new IntVec3(12, 0, 13);
+        int before = map.listerThings.AllThings.Count;
+        DebugThingPlaceHelper.DebugSpawn(ThingDefOf.Steel, cell, 1, direct: true);
+        SingleAssert("MIRROR_DEV_NO_LOCAL_SPAWN", map.listerThings.AllThings.Count == before);
+        if (colonist.needs?.food is { } food)
+        {
+            Receive(new() { Kind = MapDeltaEventKind.NeedLevel, ThingId = remote, DefName = food.def.defName, IntValue = 3200 });
+            AccessTools.Method(typeof(Need), "OffsetDebugPercent").Invoke(food, [.1f]);
+            SingleAssert("MIRROR_DEV_NEED_AUTHORITY", Math.Abs(food.CurLevelPercentage - .32f) < .001f);
+        }
         var bp = GenConstruct.PlaceBlueprintForBuild(DefDatabase<ThingDef>.GetNamed("Wall"), cell, map,
             Rot4.North, Faction.OfPlayer, ThingDefOf.WoodLog);
         new Designator_Cancel().DesignateThing(bp);

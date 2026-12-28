@@ -28,9 +28,11 @@ public sealed class AdminCommandProcessor
         string cmd = parts[0].ToLowerInvariant();
         return cmd switch
         {
-            "help" => (true, "Commands: /status, /players, /kick <id>, /ban <id> [mins] [reason], /unban <id>, /mute <id> [mins], /role <id> <player|mod|admin|superadmin>, /reset-token <id>, /reset-world confirm, /audit [n], /prune <days>, /transfer-abort <txId>, /announce <msg>, /config get|set <json>, /modban list|add|remove [pkgId], /modallow list|add|remove [pkgId], /devmode on|off"),
+            "help" => (true, "Commands: /status, /players, /admins, /kick <id>, /ban <id> [mins] [reason], /unban <id>, /mute <id> [mins], /role <id> <player|mod|admin|superadmin>, /reset-token <id>, /reset-world confirm, /audit [n], /prune <days>, /transfer-abort <txId>, /announce <msg>, /config get|set <json>, /modban list|add|remove [pkgId], /modallow list|add|remove [pkgId], /devmode on|off"),
             "status" => (true, _host.FormatStatusSummary()),
             "players" => HandlePlayers(),
+            "admins" => Require(callerRole, PlayerRole.Admin, () => (true, string.Join("\n",
+                _host.GetAdministratorNames().Select(p => $"{p.Key} | {(p.Value.Length == 0 ? "尚未登录" : p.Value)}")))),
             "kick" => Require(callerRole, PlayerRole.Moderator, () => HandleKick(parts, callerId)),
             "ban" => Require(callerRole, PlayerRole.Admin, () => HandleBan(parts)),
             "unban" => Require(callerRole, PlayerRole.Admin, () => HandleUnban(parts)),
@@ -115,7 +117,7 @@ public sealed class AdminCommandProcessor
             _ => null
         };
         if (role == null) return (false, "Invalid role.");
-        bool ok = _host.Database.SetRole(parts[1], role.Value);
+        bool ok = _host.SetAccountRole(parts[1], role.Value);
         return ok ? (true, $"Updated {parts[1]} to {role.Value}.") : (false, $"Player '{parts[1]}' not found.");
     }
 
@@ -293,7 +295,7 @@ public sealed class AdminCommandProcessor
         _host.Config.BlockDevMode = block;
         _host.Config.SaveIfBound();
         _host.Database.WriteAudit("INFO", "DEVMODE_POLICY", callerId, $"BlockDevMode={block}");
-        _host.BroadcastSystemNotice("DEVMODE_POLICY", block ? "1" : "0", isWarning: false);
+        _host.BroadcastDeveloperPolicy();
         return (true, block ? "已禁止普通玩家使用开发者模式（已实时同步给所有在线玩家）。" : "已允许玩家使用开发者模式（已实时同步给所有在线玩家）。");
     }
 }

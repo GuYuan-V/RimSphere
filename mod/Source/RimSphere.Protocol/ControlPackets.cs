@@ -188,7 +188,11 @@ public enum RemoteCommandKind : byte
     QueryComponents = 20,
     EditComponent = 21,
     EditTravel = 22,
-    EditQuest = 23
+    EditQuest = 23,
+    DeveloperSpawn = 24,
+    DeveloperNeed = 25,
+    DeveloperBuild = 26,
+    GodHandMove = 27
 }
 
 public sealed class RemoteMenuOptionDto
@@ -577,6 +581,26 @@ public sealed class RemoteCommandPacket : IPacket
     public ReplicaPawnEdit? PawnEdit { get; set; }
 
     public static int PackCell(int x, int z) => (x & 0xFFFF) | ((z & 0xFFFF) << 16);
+    public bool IsDeveloperAction => Kind is RemoteCommandKind.DeveloperSpawn or RemoteCommandKind.DeveloperNeed
+        or RemoteCommandKind.DeveloperBuild or RemoteCommandKind.GodHandMove;
+
+    // Only concrete, bounded actions. Never accept debug action names or delegates.
+    public bool ValidDeveloperAction()
+    {
+        if (!IsDeveloperAction || DefName.Length is 0 or > 200 || StuffDefName.Length > 200 ||
+            Label.Length != 0 || Rotation > 3 || PawnIds.Count != 0) return false;
+        return Kind switch
+        {
+            RemoteCommandKind.DeveloperNeed => ClickedThingIds.Count == 1 && ClickedThingIds[0] > 0 &&
+                PackedCells.Count == 0 && IntValue is -1 or 1,
+            RemoteCommandKind.DeveloperSpawn => ClickedThingIds.Count == 0 && PackedCells.Count == 1 &&
+                (IntValue == -1 || IntValue is >= 1 and <= 10000),
+            RemoteCommandKind.DeveloperBuild => ClickedThingIds.Count == 0 && PackedCells.Count is >= 1 and <= 512,
+            RemoteCommandKind.GodHandMove => ClickedThingIds.Count == 1 && ClickedThingIds[0] > 0 &&
+                PackedCells.Count == 1,
+            _ => false
+        };
+    }
     public static void UnpackCell(int packed, out int x, out int z)
     {
         x = packed & 0xFFFF;

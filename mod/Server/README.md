@@ -4,6 +4,38 @@
 
 选用与你系统匹配的 **x64 独立服务端包**。这两个包已带上 .NET 运行环境和 SQLite，服务器无需安装游戏、模组或 Steam。玩家仍需安装相同版本的星环共境和适用的游戏模组。
 
+## Linux 托管安装
+
+适用于使用 systemd 的 glibc x86-64 Linux，需要 Bash 和 Python 3.9+。从可信来源取得 Linux CLI 包，核对 SHA-256。只传一个压缩包就可以从包中运行安装脚本。
+
+```sh
+pkg=RimSphere-Server-CLI-v6.33-linux-x64.tar.gz
+tar -xOzf "$pkg" RimSphere-Server/rimsphere.sh | sudo bash -s -- install --file "$pkg"
+```
+
+也可以将独立的 `rimsphere.sh`、Linux CLI 压缩包、对应的 `.tar.gz.sha256` 放在同一个目录。只放一个版本时可直接执行 `sudo bash rimsphere.sh`，也可指定文件。
+
+```sh
+sudo bash rimsphere.sh install --file ./RimSphere-Server-CLI-v6.33-linux-x64.tar.gz
+sudo rimsphere
+```
+
+安装新服务时，脚本创建专用系统用户、开机启动的 `rimsphere.service` 和全局命令。程序在 `/opt/rimsphere`。配置在 `/var/lib/rimsphere/server.json`，默认数据库在同目录下的 `server_data`。初次只监听本机 25670，网页面板和公开展示关闭。先按下文通过 SSH 转发完成管理员首登，再设置密码、监听地址或反代，执行 `sudo rimsphere restart` 生效。已有手动服务请勿重复启动或直接覆盖。托管模式可从游戏内管理，命令行交互需使用下文的前台启动方式。
+
+| 操作 | 命令 |
+| --- | --- |
+| 管理菜单 | `sudo rimsphere` |
+| 查看状态、日志、版本、配置路径 | `sudo rimsphere status`、`logs`、`version`、`config` |
+| 启动、停止、重启 | `sudo rimsphere start`、`stop`、`restart` |
+| 离线更新 | `sudo rimsphere update --file ./RimSphere-Server-CLI-v6.33-linux-x64.tar.gz` |
+| 选择官方直连、默认加速或自定义前缀 | `sudo rimsphere source direct`、`sudo rimsphere source fast`、`sudo rimsphere source https://mirror.example/` |
+| 从 GitHub 正式发行包更新 | `sudo rimsphere update` |
+| 回退到上次程序 | `sudo rimsphere rollback` |
+
+当前仅提供私有源码，未发布 GitHub Release，请使用离线包。在线安装及更新需要可访问的正式发行版及 GitHub 提供的 SHA-256。版本信息始终从 GitHub 获取，默认加速使用 gh-proxy.com，自定义加速服务需支持在前缀后拼接完整 GitHub 下载链接。私有资源请用直连，脚本不会把 GitHub 令牌转给加速站。加速只影响发行包下载。
+
+更新和回退前会备份数据目录到 `/opt/rimsphere/backup-*`。运行中的服务会短暂停止，新程序未通过启动检查时恢复原程序，已停止的服务保持停止。回退不覆盖当前数据库。自定义在数据目录外的文件需另行备份。程序和备份会保留，请留意磁盘空间。
+
 ## 首次启动
 
 **Windows** 解压 `win-x64.zip`，进入 `RimSphere-Server` 文件夹，双击 `start-server.cmd`。请完整解压并保留目录中的其他文件。
@@ -11,7 +43,7 @@
 **Linux** 使用常见的 glibc x86-64 系统。用普通用户在可写目录中解压，以下命令中的文件名以实际下载的版本为准。
 
 ```sh
-tar -xzf RimSphere-Server-CLI-v6.32-linux-x64.tar.gz
+tar -xzf RimSphere-Server-CLI-v6.33-linux-x64.tar.gz
 cd RimSphere-Server
 ./start-server.sh
 ```
@@ -29,7 +61,7 @@ cd RimSphere-Server
 
 ## 域名与快传
 
-房主、共管玩家与独立服务端均建议用 v6.32。直连仍用 `IP:25670` 或 `域名:端口`。服务端在游戏 TCP 端口上同时接受普通数据和 WebSocket 升级请求。公网 WSS 需要前置 TLS 终端，管理面板与公网目录端口不能代替游戏端口。
+房主、共管玩家与独立服务端均建议用 v6.33。直连仍用 `IP:25670` 或 `域名:端口`。服务端在游戏 TCP 端口上同时接受普通数据和 WebSocket 升级请求。公网 WSS 需要前置 TLS 终端，管理面板与公网目录端口不能代替游戏端口。
 
 ### 保留 Cloudflare 橙云
 
@@ -101,7 +133,11 @@ stream {
 
 ## 共管权限
 
-拥有殖民地的玩家可在批准时选择「仅观看」或分别开放小人、建造和后勤。玩家加入后，点在线列表中该玩家旁边的「权限」可随时调整。开发者工具需要单独允许，再次加入后需重新授权。若希望整个服务器拒绝已开启开发者模式的玩家登录并禁止授权，可在停服后把 `BlockDevMode` 改为 `true`。客户端工具控制适用于正常使用本模组的玩家，游戏内远程操作另由服务端检查权限。
+拥有殖民地的玩家可在批准时选择「仅观看」或分别开放小人、建造和后勤。玩家加入后，点在线列表中该玩家旁边的「权限」可随时调整。
+
+- `BlockDevMode=true` 时普通玩家须关闭开发者模式。管理员和超级管理员可打开开发者模式登录。显式禁用的模组仍受服务器模组规则限制。
+- 要让普通队友使用工具，先关闭服务器的开发者限制，再由殖民地房主勾选「本次共管允许开发者工具和神之手」。管理员操作其他人的存档也需要房主授权，重新加入需重新授权。
+- 支持生成物品、即时建造、需求栏增减，以及双方安装并启用神之手后单个小人或物品的抓放。房主锁定的人物受保护。其他模组的任意开发者操作不会自动同步。控制台可用 `/admins` 查看管理员 ID 和已知名称。
 
 ## 管理和更新（CLI 与 GUI 版本说明）
 
