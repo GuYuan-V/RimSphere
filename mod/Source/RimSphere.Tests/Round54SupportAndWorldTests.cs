@@ -564,6 +564,90 @@ public sealed class Round54SupportAndWorldTests
         Assert.DoesNotContain("76561198000000999", server.Config.AdminPlayerIds);
     }
 
+    [Fact]
+    public void ScribeXmlScrubber_PawnPayload_StripsCrossSaveRefsAndPreservesModData()
+    {
+        const string rawXml = """
+            <RimSphereTransfer>
+              <items>
+                <li Class="Pawn">
+                  <def>Human</def>
+                  <id>Human100</id>
+                  <faction>Faction_1</faction>
+                  <records><vals /></records>
+                  <thinker><cached /></thinker>
+                  <guest><hostFaction>Faction_1</hostFaction></guest>
+                  <ideo><ideo>Ideo_2</ideo></ideo>
+                  <connections><connectedThings /></connections>
+                  <caller><ticksToNextCall>120</ticksToNextCall></caller>
+                  <roping><ropees /></roping>
+                  <social><directRelations /></social>
+                  <treeSightings><sightings /></treeSightings>
+                  <genes>
+                    <xenogenes><li>CustomModGene_Alpha</li></xenogenes>
+                  </genes>
+                  <health>
+                    <hediffSet>
+                      <hediffs>
+                        <li>
+                          <def>CustomModHediff_Beta</def>
+                          <sourceFaction>Faction_1</sourceFaction>
+                        </li>
+                      </hediffs>
+                    </hediffSet>
+                  </health>
+                  <abilities>
+                    <abilities>
+                      <li>
+                        <def>CustomModAbility_Gamma</def>
+                        <verbTracker>
+                          <verbs>
+                            <li><currentTarget>Thing_999</currentTarget></li>
+                          </verbs>
+                        </verbTracker>
+                      </li>
+                    </abilities>
+                  </abilities>
+                  <equipment>
+                    <innerList><li><def>CustomModWeapon_Delta</def></li></innerList>
+                  </equipment>
+                  <comps>
+                    <li><compClass>CustomMod.CompExample</compClass><linkedIdeo>Ideo_2</linkedIdeo></li>
+                  </comps>
+                </li>
+              </items>
+            </RimSphereTransfer>
+            """;
+
+        string scrubbed = ScribeXmlScrubber.Scrub(
+            rawXml,
+            isPawnPayload: true,
+            extraScrubNodes: new[] { "social", "treeSightings", "currentTarget" });
+
+        var doc = System.Xml.Linq.XDocument.Parse(scrubbed);
+        var pawn = doc.Root!.Element("items")!.Element("li")!;
+
+        foreach (string removed in new[]
+                 {
+                     "faction", "records", "thinker", "guest", "ideo",
+                     "connections", "caller", "roping", "social", "treeSightings"
+                 })
+        {
+            Assert.Null(pawn.Element(removed));
+        }
+
+        Assert.Empty(pawn.Descendants("currentTarget"));
+        Assert.Equal("null", pawn.Element("health")!.Descendants("sourceFaction").Single().Value);
+        Assert.Equal("null", pawn.Element("comps")!.Descendants("linkedIdeo").Single().Value);
+
+        // Modded genes, hediffs, abilities, equipment, and comps must remain intact.
+        Assert.Contains("CustomModGene_Alpha", scrubbed);
+        Assert.Contains("CustomModHediff_Beta", scrubbed);
+        Assert.Contains("CustomModAbility_Gamma", scrubbed);
+        Assert.Contains("CustomModWeapon_Delta", scrubbed);
+        Assert.Contains("CustomMod.CompExample", scrubbed);
+    }
+
     private static async Task WaitUntilAsync(Func<bool> predicate, int timeoutMs)
     {
         long deadline = Environment.TickCount64 + timeoutMs;

@@ -469,20 +469,31 @@ public static class PawnTransferService
             if (pkt.Kind is TransferKind.VisitSupportPawns or TransferKind.RaidReinforcePawns)
             {
                 List<Pawn> guests = ScribeTransferPacker.UnpackPawns(pkt.PayloadBlob, Faction.OfPlayer);
-                DropPodUtility.DropThingsNear(dropSpot, home, guests.Cast<Thing>(), openDelay: 45, leaveSlag: false, canRoofPunch: false, forbid: false);
-
                 var hostList = GetHostedGuests();
+                var addedRecords = new List<HostedGuestRecord>(guests.Count);
                 for (int i = 0; i < guests.Count; i++)
                 {
                     string uid = i < pkt.PawnUids.Count ? pkt.PawnUids[i] : $"{pkt.FromPlayerId}_guest_{guests[i].thingIDNumber}";
-                    hostList.Add(new HostedGuestRecord
+                    var rec = new HostedGuestRecord
                     {
                         PawnUid = uid,
                         OwnerPlayerId = pkt.FromPlayerId,
                         OwnerName = pkt.FromPlayerName,
                         LocalThingId = guests[i].thingIDNumber,
                         HostCanControl = pkt.HostCanControl
-                    });
+                    };
+                    hostList.Add(rec);
+                    addedRecords.Add(rec);
+                }
+
+                try
+                {
+                    DropPodUtility.DropThingsNear(dropSpot, home, guests.Cast<Thing>(), openDelay: 45, leaveSlag: false, canRoofPunch: false, forbid: false);
+                }
+                catch
+                {
+                    hostList.RemoveAll(r => addedRecords.Contains(r));
+                    throw;
                 }
                 Find.ColonistBar?.MarkColonistsDirty();
 

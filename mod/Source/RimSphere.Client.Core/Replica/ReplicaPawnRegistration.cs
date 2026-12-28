@@ -11,6 +11,19 @@ namespace RimSphere.Client.Replica;
 internal static class ReplicaPawnRegistration
 {
     [ThreadStatic] private static Pawn? loadingColonist;
+    [ThreadStatic] private static Pawn? suppressingAdultLoadPawn;
+
+    private sealed class AdultLoadSuppressionScope(Pawn? previous) : IDisposable
+    {
+        public void Dispose() => suppressingAdultLoadPawn = previous;
+    }
+
+    internal static IDisposable SuppressInitialAdultLoad(Pawn pawn)
+    {
+        var previous = suppressingAdultLoadPawn;
+        suppressingAdultLoadPawn = pawn;
+        return new AdultLoadSuppressionScope(previous);
+    }
 
     internal static bool ReadyForSpawn(Pawn pawn) =>
         pawn.def?.race?.Humanlike == true && pawn.kindDef != null &&
@@ -89,8 +102,10 @@ internal static class ReplicaPawnRegistration
     internal static bool IsInitialAdultLoad(Pawn pawn, LifeStageDef? previous) =>
         previous == null && pawn != null &&
         ((loadingColonist != null && ReferenceEquals(pawn, loadingColonist)) ||
+         (suppressingAdultLoadPawn != null && ReferenceEquals(pawn, suppressingAdultLoadPawn)) ||
          ReplicaClientManager.IsReplicaMap(pawn.Map) ||
-         ReplicaClientManager.TryGetPuppetState(pawn, out _));
+         ReplicaClientManager.TryGetPuppetState(pawn, out _) ||
+         Transfer.PawnTransferService.TryGetGuestOwner(pawn.thingIDNumber, out _));
 
     [HarmonyPatch(typeof(LifeStageWorker_HumanlikeAdult), nameof(LifeStageWorker_HumanlikeAdult.Notify_LifeStageStarted))]
     private static class Patch_InitialAdultLoad

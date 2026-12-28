@@ -32,7 +32,7 @@ public static class ScribeTransferPacker
         // Each list slot corresponds to one remote ThingId. Never shift a later colonist
         // into a missing slot if a mod couldn't deserialize a pawn.
         string xml = Encoding.UTF8.GetString(DecompressBrotli(compressedPayload));
-        xml = AssignReplicaPawnIds(xml, out var localPawnIds);
+        xml = AssignFreshPawnIds(xml, out var localPawnIds);
         List<Pawn> pawns = DeserializeFromXml<Pawn>(xml, preserveSlots: true);
         for (int i = 0; i < pawns.Count; i++)
         {
@@ -60,7 +60,7 @@ public static class ScribeTransferPacker
                 continue;
             }
 
-            RestoreReplicaTrackers(pawn);
+            RestorePawnTrackers(pawn, "REPLICA");
             // Initialize the renderer and portraits only after the replica has a map,
             // a position, and the spawn-only trackers required by modded race drawers.
         }
@@ -70,7 +70,7 @@ public static class ScribeTransferPacker
     // Thing.GetHashCode() uses thingIDNumber. Loading a pawn can already put it
     // in the game's portrait atlas, before Scribe.loader.FinalizeLoading returns.
     // Set its final ID before loading, never re-key an existing pawn in place.
-    private static string AssignReplicaPawnIds(string xml, out int[] localIds)
+    private static string AssignFreshPawnIds(string xml, out int[] localIds)
     {
         var doc = XDocument.Parse(xml, LoadOptions.PreserveWhitespace);
         var slots = doc.Root?.Element("items")?.Elements("li").ToArray()
@@ -113,7 +113,7 @@ public static class ScribeTransferPacker
         return doc.ToString(SaveOptions.DisableFormatting);
     }
 
-    private static void RestoreReplicaTrackers(Pawn pawn)
+    private static void RestorePawnTrackers(Pawn pawn, string logTag)
     {
         // CreateInitialComponents also re-evaluates needs and dynamic components.
         // On an unspawned Scribe pawn, mod hooks in that pass can fail before the map
@@ -125,10 +125,11 @@ public static class ScribeTransferPacker
             try { tracker = create(pawn); }
             catch (Exception ex)
             {
-                RimSphereLog.Warn("REPLICA", $"镜像人物 {pawn.thingIDNumber} 补齐 {typeof(T).Name} 失败，保留原人物：{ex}");
+                RimSphereLog.Warn(logTag, $"人物 {pawn.thingIDNumber} 补齐 {typeof(T).Name} 失败，保留原人物：{ex}");
             }
         }
 
+        // Core trackers shared by all pawns (humanlikes, animals, mechanoids).
         Ensure(ref pawn.records, static p => new Pawn_RecordsTracker(p));
         Ensure(ref pawn.carryTracker, static p => new Pawn_CarryTracker(p));
         Ensure(ref pawn.mindState, static p => new Pawn_MindState(p));
@@ -138,27 +139,44 @@ public static class ScribeTransferPacker
         Ensure(ref pawn.stances, static p => new Pawn_StanceTracker(p));
         Ensure(ref pawn.pather, static p => new Pawn_PathFollower(p));
         Ensure(ref pawn.rotationTracker, static p => new Pawn_RotationTracker(p));
-
-        // Only player-owned humanlikes are included in the full co-op payload.
-        Ensure(ref pawn.guest, static p => new Pawn_GuestTracker(p));
-        Ensure(ref pawn.guilt, static p => new Pawn_GuiltTracker(p));
-        Ensure(ref pawn.royalty, static p => new Pawn_RoyaltyTracker(p));
-        Ensure(ref pawn.ideo, static p => new Pawn_IdeoTracker(p));
-        Ensure(ref pawn.surroundings, static p => new Pawn_SurroundingsTracker(p));
         Ensure(ref pawn.relations, static p => new Pawn_RelationsTracker(p));
         Ensure(ref pawn.inventory, static p => new Pawn_InventoryTracker(p));
-        Ensure(ref pawn.inventoryStock, static p => new Pawn_InventoryStockTracker(p));
-        Ensure(ref pawn.apparel, static p => new Pawn_ApparelTracker(p));
-        Ensure(ref pawn.equipment, static p => new Pawn_EquipmentTracker(p));
-        Ensure(ref pawn.skills, static p => new Pawn_SkillTracker(p));
-        Ensure(ref pawn.workSettings, static p => new Pawn_WorkSettings(p));
-        Ensure(ref pawn.drafter, static p => new Pawn_DraftController(p));
         Ensure(ref pawn.playerSettings, static p => new Pawn_PlayerSettings(p));
-        Ensure(ref pawn.foodRestriction, static p => new Pawn_FoodRestrictionTracker(p));
-        Ensure(ref pawn.outfits, static p => new Pawn_OutfitTracker(p));
-        Ensure(ref pawn.drugs, static p => new Pawn_DrugPolicyTracker(p));
-        Ensure(ref pawn.timetable, static p => new Pawn_TimetableTracker(p));
-        Ensure(ref pawn.reading, static p => new Pawn_ReadingTracker(p));
+        Ensure(ref pawn.caller, static p => new Pawn_CallTracker(p));
+        Ensure(ref pawn.roping, static p => new Pawn_RopeTracker(p));
+        Ensure(ref pawn.filth, static p => new Pawn_FilthTracker(p));
+        Ensure(ref pawn.needs, static p => new Pawn_NeedsTracker(p));
+
+        // Humanlike-only trackers (avoid attaching humanlike components to animals/mechs).
+        if (pawn.RaceProps?.Humanlike == true)
+        {
+            Ensure(ref pawn.guest, static p => new Pawn_GuestTracker(p));
+            Ensure(ref pawn.guilt, static p => new Pawn_GuiltTracker(p));
+            Ensure(ref pawn.royalty, static p => new Pawn_RoyaltyTracker(p));
+            Ensure(ref pawn.ideo, static p => new Pawn_IdeoTracker(p));
+            Ensure(ref pawn.surroundings, static p => new Pawn_SurroundingsTracker(p));
+            Ensure(ref pawn.inventoryStock, static p => new Pawn_InventoryStockTracker(p));
+            Ensure(ref pawn.apparel, static p => new Pawn_ApparelTracker(p));
+            Ensure(ref pawn.equipment, static p => new Pawn_EquipmentTracker(p));
+            Ensure(ref pawn.skills, static p => new Pawn_SkillTracker(p));
+            Ensure(ref pawn.workSettings, static p => new Pawn_WorkSettings(p));
+            Ensure(ref pawn.drafter, static p => new Pawn_DraftController(p));
+            Ensure(ref pawn.foodRestriction, static p => new Pawn_FoodRestrictionTracker(p));
+            Ensure(ref pawn.outfits, static p => new Pawn_OutfitTracker(p));
+            Ensure(ref pawn.drugs, static p => new Pawn_DrugPolicyTracker(p));
+            Ensure(ref pawn.timetable, static p => new Pawn_TimetableTracker(p));
+            Ensure(ref pawn.reading, static p => new Pawn_ReadingTracker(p));
+            Ensure(ref pawn.connections, static p => new Pawn_ConnectionsTracker(p));
+            Ensure(ref pawn.interactions, static p => new Pawn_InteractionsTracker(p));
+            Ensure(ref pawn.style, static p => new Pawn_StyleTracker(p));
+            Ensure(ref pawn.styleObserver, static p => new Pawn_StyleObserverTracker(p));
+        }
+
+        if (pawn.needs?.AllNeeds is { } allNeeds && allNeeds.RemoveAll(static n => n == null) > 0)
+        {
+            try { pawn.needs.BindDirectNeedFields(); }
+            catch (Exception ex) { RimSphereLog.Warn(logTag, $"人物 {pawn.thingIDNumber} 清理空需求后重绑失败：{ex.Message}"); }
+        }
     }
 
     public static byte[] PackPawns(List<Pawn> pawns, out int totalMarketValue, out string summary)
@@ -181,29 +199,73 @@ public static class ScribeTransferPacker
 
     public static List<Pawn> UnpackPawns(byte[] compressedPayload, Faction assignFaction)
     {
-        string xml = Encoding.UTF8.GetString(DecompressBrotli(compressedPayload));
-        List<Pawn> pawns = DeserializeFromXml<Pawn>(xml);
+        if (compressedPayload == null || compressedPayload.Length == 0)
+            return new List<Pawn>();
+        if (Scribe.mode != LoadSaveMode.Inactive)
+            throw new InvalidOperationException("Scribe is currently busy.");
 
-        foreach (var pawn in pawns)
+        string xml = Encoding.UTF8.GetString(DecompressBrotli(compressedPayload));
+        xml = AssignFreshPawnIds(xml, out int[] localPawnIds);
+        List<Pawn> rawPawns = DeserializeFromXml<Pawn>(xml, preserveSlots: true);
+        var pawns = new List<Pawn>(rawPawns.Count);
+        var ids = Find.UniqueIDsManager;
+
+        for (int i = 0; i < rawPawns.Count; i++)
         {
+            Pawn pawn = rawPawns[i];
             if (pawn == null) continue;
+            pawns.Add(pawn);
+
             try
             {
-                pawn.thingIDNumber = Find.UniqueIDsManager.GetNextThingID();
+                if (i >= localPawnIds.Length || pawn.thingIDNumber != localPawnIds[i])
+                    pawn.thingIDNumber = ids.GetNextThingID();
                 if (assignFaction != null && pawn.Faction != assignFaction)
                     pawn.SetFactionDirect(assignFaction);
-                pawn.drafter ??= new Pawn_DraftController(pawn);
-                pawn.jobs ??= new Verse.AI.Pawn_JobTracker(pawn);
-                pawn.pather ??= new Verse.AI.Pawn_PathFollower(pawn);
-                pawn.stances ??= new Pawn_StanceTracker(pawn);
-                pawn.mindState ??= new Verse.AI.Pawn_MindState(pawn);
-                pawn.playerSettings ??= new Pawn_PlayerSettings(pawn);
-                pawn.equipment?.AllEquipmentListForReading?.ForEach(eq => eq.thingIDNumber = Find.UniqueIDsManager.GetNextThingID());
-                pawn.apparel?.WornApparel?.ForEach(ap => ap.thingIDNumber = Find.UniqueIDsManager.GetNextThingID());
+                pawn.equipment?.AllEquipmentListForReading?.ForEach(eq => eq.thingIDNumber = ids.GetNextThingID());
+                pawn.apparel?.WornApparel?.ForEach(ap => ap.thingIDNumber = ids.GetNextThingID());
+                if (pawn.inventory?.innerContainer != null)
+                    foreach (Thing item in pawn.inventory.innerContainer)
+                        item.thingIDNumber = ids.GetNextThingID();
             }
             catch (Exception ex)
             {
-                Log.Warning($"[RimSphere.Transfer] Post-unpack pawn normalization warning for {pawn.LabelShortCap}: {ex.Message}");
+                RimSphereLog.Warn("TRANSFER", $"传输人物 {pawn.LabelShortCap} 分配本地编号或派系警告：{ex.Message}");
+            }
+
+            RestorePawnTrackers(pawn, "TRANSFER");
+
+            using (Replica.ReplicaPawnRegistration.SuppressInitialAdultLoad(pawn))
+            {
+                try
+                {
+                    if (ModsConfig.IdeologyActive && pawn.RaceProps?.Humanlike == true && pawn.ideo != null && pawn.ideo.Ideo == null)
+                    {
+                        Ideo? targetIdeo = assignFaction?.ideos?.PrimaryIdeo
+                            ?? Find.IdeoManager?.IdeosListForReading?.FirstOrDefault();
+                        if (targetIdeo != null) pawn.ideo.SetIdeo(targetIdeo);
+                    }
+                }
+                catch (Exception ex)
+                {
+                    RimSphereLog.Warn("TRANSFER", $"传输人物 {pawn.LabelShortCap} 初始化文化失败：{ex.Message}");
+                }
+
+                try { _ = pawn.ageTracker?.CurLifeStageIndex; }
+                catch (Exception ex) { RimSphereLog.Warn("TRANSFER", $"传输人物 {pawn.LabelShortCap} 预热年龄阶段失败：{ex.Message}"); }
+
+                try
+                {
+                    if (assignFaction == Faction.OfPlayer && pawn.RaceProps?.Humanlike == true)
+                        pawn.workSettings?.EnableAndInitializeIfNotAlreadyInitialized();
+                }
+                catch (Exception ex) { RimSphereLog.Warn("TRANSFER", $"传输人物 {pawn.LabelShortCap} 初始化工作设置失败：{ex.Message}"); }
+
+                try { pawn.needs?.AddOrRemoveNeedsAsAppropriate(); }
+                catch (Exception ex) { RimSphereLog.Warn("TRANSFER", $"传输人物 {pawn.LabelShortCap} 刷新需求列表失败：{ex.Message}"); }
+
+                try { pawn.Drawer?.renderer?.SetAllGraphicsDirty(); }
+                catch (Exception ex) { RimSphereLog.Warn("TRANSFER", $"传输人物 {pawn.LabelShortCap} 刷新渲染状态失败：{ex.Message}"); }
             }
         }
 
@@ -288,7 +350,7 @@ public static class ScribeTransferPacker
 
             string rawXml = File.ReadAllText(tempPath, Encoding.UTF8);
             IEnumerable<string>? scrubNodes = RimSphereMod.Compat?.PawnTransferScrubNodes;
-            if (replica)
+            if (isPawnPayload)
             {
                 // 1.7 saves relations/surroundings under these names. Verb targets can
                 // point at a host-only corpse or other thing missing from the payload.
