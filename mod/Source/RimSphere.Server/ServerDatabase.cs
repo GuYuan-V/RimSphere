@@ -966,6 +966,82 @@ public sealed partial class ServerDatabase : IDisposable
         }
     }
 
+    public bool HasFriendlySupportPawnsAtSettlement(string ownerPlayerId, string settlementKey)
+    {
+        lock (_dbLock)
+        {
+            var activeUids = new List<string>();
+            using (var cmd = _conn.CreateCommand())
+            {
+                cmd.CommandText = """
+                    SELECT pawn_uid FROM pawn_registry
+                    WHERE owner_player_id = $owner AND host_settlement_key = $stl AND location_state = $atHost
+                    """;
+                cmd.Parameters.AddWithValue("$owner", ownerPlayerId);
+                cmd.Parameters.AddWithValue("$stl", settlementKey);
+                cmd.Parameters.AddWithValue("$atHost", (int)PawnLocationState.AtRemoteHost);
+                using var r = cmd.ExecuteReader();
+                while (r.Read()) activeUids.Add(r.GetString(0));
+            }
+            if (activeUids.Count == 0) return false;
+
+            var activeSet = new HashSet<string>(activeUids, StringComparer.OrdinalIgnoreCase);
+            using var txCmd = _conn.CreateCommand();
+            txCmd.CommandText = """
+                SELECT kind, pawn_uids_json FROM escrow_transfers
+                WHERE from_player_id = $owner AND target_settlement_key = $stl
+                  AND state = $committed
+                ORDER BY updated_at DESC
+                """;
+            txCmd.Parameters.AddWithValue("$owner", ownerPlayerId);
+            txCmd.Parameters.AddWithValue("$stl", settlementKey);
+            txCmd.Parameters.AddWithValue("$committed", (int)TransferState.Committed);
+
+            var seen = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+            using var tr = txCmd.ExecuteReader();
+            while (tr.Read())
+            {
+                var kind = (TransferKind)tr.GetInt32(0);
+                var uids = JsonSerializer.Deserialize<List<string>>(tr.GetString(1)) ?? new List<string>();
+                foreach (string uid in uids)
+                {
+                    if (!activeSet.Contains(uid) || !seen.Add(uid)) continue;
+                    if (kind is TransferKind.VisitSupportPawns or TransferKind.RaidReinforcePawns)
+                        return true;
+                }
+            }
+            return false;
+        }
+    }
+
+    public int ReleaseSettledWarPawns(string ownerPlayerId, IEnumerable<string> deadPawnUids)
+    {
+        long now = DateTimeOffset.UtcNow.ToUnixTimeSeconds();
+        int released = 0;
+        lock (_dbLock)
+        {
+            using var tx = _conn.BeginTransaction();
+            foreach (string uid in deadPawnUids)
+            {
+                if (string.IsNullOrWhiteSpace(uid)) continue;
+                using var upd = _conn.CreateCommand();
+                upd.Transaction = tx;
+                upd.CommandText = """
+                    UPDATE pawn_registry
+                    SET location_state = $home, host_settlement_key = '', active_transfer_id = '', updated_at = $now
+                    WHERE pawn_uid = $uid AND owner_player_id = $owner
+                    """;
+                upd.Parameters.AddWithValue("$home", (int)PawnLocationState.Home);
+                upd.Parameters.AddWithValue("$now", now);
+                upd.Parameters.AddWithValue("$uid", uid);
+                upd.Parameters.AddWithValue("$owner", ownerPlayerId);
+                released += upd.ExecuteNonQuery();
+            }
+            tx.Commit();
+        }
+        return released;
+    }
+
     public List<string> EmergencyRecallAndQueueRevocations(
         string ownerPlayerId,
         string hostPlayerId,

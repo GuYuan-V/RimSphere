@@ -304,6 +304,47 @@ public static class PawnTransferService
         }
     }
 
+    public static bool RestoreAwayPawnsFromBackupLocally(string targetSettlementKey, string message)
+    {
+        var away = GetAwayPawns()
+            .Where(a => string.Equals(a.TargetSettlementKey, targetSettlementKey, StringComparison.OrdinalIgnoreCase))
+            .ToList();
+        if (away.Count == 0) return false;
+
+        Map? home = Find.Maps?.FirstOrDefault(m => m.IsPlayerHome && !ReplicaClientManager.IsReplicaMap(m));
+        if (home == null) return false;
+
+        var uniqueBlobs = away
+            .Select(a => a.BackupPayloadBase64)
+            .Where(b => !string.IsNullOrEmpty(b))
+            .Distinct(StringComparer.Ordinal)
+            .ToList();
+        var restoredThings = new List<Thing>();
+        foreach (string b64 in uniqueBlobs)
+        {
+            try
+            {
+                byte[] blob = Convert.FromBase64String(b64);
+                var unpacked = ScribeTransferPacker.UnpackPawns(blob, Faction.OfPlayer);
+                restoredThings.AddRange(unpacked.Cast<Thing>());
+            }
+            catch (Exception ex)
+            {
+                Log.Warning($"[RimSphere.Transfer] Backup unpack failed: {ex.Message}");
+            }
+        }
+        if (restoredThings.Count > 0)
+        {
+            IntVec3 dropSpot = DropCellFinder.TradeDropSpot(home);
+            DropPodUtility.DropThingsNear(dropSpot, home, restoredThings, openDelay: 60, leaveSlag: false, canRoofPunch: false, forbid: false);
+        }
+        GetAwayPawns().RemoveAll(a => string.Equals(a.TargetSettlementKey, targetSettlementKey, StringComparison.OrdinalIgnoreCase));
+        Find.ColonistBar?.MarkColonistsDirty();
+        if (!string.IsNullOrEmpty(message))
+            Messages.Message(message, MessageTypeDefOf.NeutralEvent, false);
+        return restoredThings.Count > 0;
+    }
+
     public static void RequestRecallAwayPawns(string targetSettlementKey, bool emergencyOffline = false)
     {
         if (RimSphereRuntime.WaitingForSave || !RimSphereRuntime.IsConnected) return;
@@ -320,24 +361,9 @@ public static class PawnTransferService
 
         if (emergencyOffline)
         {
-            // Restore from departure backup locally while server queues remote revocation on offline host.
-            Map? home = Find.Maps?.FirstOrDefault(m => m.IsPlayerHome && !ReplicaClientManager.IsReplicaMap(m));
-            if (home != null && !string.IsNullOrEmpty(away[0].BackupPayloadBase64))
-            {
-                try
-                {
-                    byte[] blob = Convert.FromBase64String(away[0].BackupPayloadBase64);
-                    var restored = ScribeTransferPacker.UnpackPawns(blob, Faction.OfPlayer);
-                    IntVec3 dropSpot = DropCellFinder.TradeDropSpot(home);
-                    DropPodUtility.DropThingsNear(dropSpot, home, restored.Cast<Thing>(), openDelay: 60, leaveSlag: false, canRoofPunch: false, forbid: false);
-                    GetAwayPawns().RemoveAll(a => string.Equals(a.TargetSettlementKey, targetSettlementKey, StringComparison.OrdinalIgnoreCase));
-                    Messages.Message("已执行离线紧急召回：小人按出发快照返回，对方上线后旧副本将自动销毁。", MessageTypeDefOf.NeutralEvent, false);
-                }
-                catch (Exception ex)
-                {
-                    Log.Warning($"[RimSphere.Transfer] Emergency recall unpack failed: {ex.Message}");
-                }
-            }
+            RestoreAwayPawnsFromBackupLocally(
+                targetSettlementKey,
+                "已执行离线紧急召回：小人按出发快照返回，对方上线后旧副本将自动销毁。");
         }
         else
         {
@@ -568,8 +594,10 @@ public static class PawnTransferService
             guests.Remove(rec);
         }
 
-        if (vanished > 0)
-            Messages.Message($"[防复制清理] 已移除 {vanished} 名已被原主人离线强制召回的访客副本。", MessageTypeDefOf.NeutralEvent, false);
+        int revokedInvaders = Combat.WarClientManager.RevokeInvaders(pkt.PawnUids);
+        int totalRemoved = vanished + revokedInvaders;
+        if (totalRemoved > 0)
+            Messages.Message($"[防复制清理] 已移除 {totalRemoved} 名已被原主人召回或判负释放的远程副本。", MessageTypeDefOf.NeutralEvent, false);
     }
 
     public static bool PostExchangeOfferFromBeacon(List<Thing> selectedThings, int priceSilver)

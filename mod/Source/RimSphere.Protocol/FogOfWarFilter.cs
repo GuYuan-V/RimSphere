@@ -7,7 +7,7 @@ namespace RimSphere.Protocol;
 /// </summary>
 public static class FogOfWarFilter
 {
-    public const float DefaultAttackerSightRadius = 18.5f;
+    public const float DefaultAttackerSightRadius = 24.0f;
 
     public readonly record struct ObserverPos(float X, float Z);
 
@@ -78,7 +78,8 @@ public static class FogOfWarFilter
         ISet<int> attackerOwnedThingIds,
         IReadOnlyList<ObserverPos> attackerPositions,
         float sightRadius = DefaultAttackerSightRadius,
-        Func<int, int, bool>? isOpaqueCell = null)
+        Func<int, int, bool>? isOpaqueCell = null,
+        ISet<int>? defenderColonistThingIds = null)
     {
         var clipped = new ReplicaDeltaBatchPacket
         {
@@ -96,10 +97,48 @@ public static class FogOfWarFilter
 
         foreach (var pd in source.PawnDeltas)
         {
-            if (attackerOwnedThingIds.Contains(pd.ThingId) ||
+            bool isOwned = attackerOwnedThingIds.Contains(pd.ThingId);
+            if (isOwned ||
                 IsPointVisible(pd.X, pd.Z, attackerPositions, sightRadius, isOpaqueCell))
             {
-                clipped.PawnDeltas.Add(pd);
+                if (isOwned)
+                {
+                    clipped.PawnDeltas.Add(new CompactPawnDelta
+                    {
+                        ThingId = pd.ThingId,
+                        X = pd.X,
+                        Z = pd.Z,
+                        Rotation = pd.Rotation,
+                        HealthPercent = pd.HealthPercent,
+                        MoodPercent = pd.MoodPercent,
+                        Flags = (byte)(pd.Flags & ~ReplicaHostilityFlags.Hostile),
+                        PathSignature = pd.PathSignature,
+                        WalkRoute = pd.WalkRoute,
+                        DestX = pd.DestX,
+                        DestZ = pd.DestZ
+                    });
+                }
+                else if (defenderColonistThingIds != null && defenderColonistThingIds.Contains(pd.ThingId))
+                {
+                    clipped.PawnDeltas.Add(new CompactPawnDelta
+                    {
+                        ThingId = pd.ThingId,
+                        X = pd.X,
+                        Z = pd.Z,
+                        Rotation = pd.Rotation,
+                        HealthPercent = pd.HealthPercent,
+                        MoodPercent = pd.MoodPercent,
+                        Flags = (byte)(pd.Flags | ReplicaHostilityFlags.Hostile),
+                        PathSignature = pd.PathSignature,
+                        WalkRoute = pd.WalkRoute,
+                        DestX = pd.DestX,
+                        DestZ = pd.DestZ
+                    });
+                }
+                else
+                {
+                    clipped.PawnDeltas.Add(pd);
+                }
             }
         }
 
@@ -185,8 +224,12 @@ public static class FogOfWarFilter
             HostTileLat = fullSnap.HostTileLat,
             HostOutdoorTemp = fullSnap.HostOutdoorTemp,
             HostWeatherDefName = fullSnap.HostWeatherDefName,
+            HostTileId = fullSnap.HostTileId,
+            HostLayerId = fullSnap.HostLayerId,
+            HostRenderWorld = fullSnap.HostRenderWorld,
             DefTable = new List<string>(fullSnap.DefTable),
             TerrainGrid = (ushort[])fullSnap.TerrainGrid.Clone(),
+            FoundationGrid = fullSnap.FoundationGrid.Length > 0 ? (ushort[])fullSnap.FoundationGrid.Clone() : Array.Empty<ushort>(),
             RoofGrid = (ushort[])fullSnap.RoofGrid.Clone(),
             FogGrid = new byte[fullSnap.FogGrid.Length]
         };
@@ -206,18 +249,120 @@ public static class FogOfWarFilter
         foreach (var t in fullSnap.Things)
         {
             if (IsPointVisible(t.CellX + 0.5f, t.CellZ + 0.5f, attackerPositions, sightRadius, isOpaqueCell))
-                clipped.Things.Add(t);
+            {
+                if (t.FactionTag == 1)
+                {
+                    clipped.Things.Add(new CompactThingRecord
+                    {
+                        ThingId = t.ThingId,
+                        DefIdx = t.DefIdx,
+                        StuffIdx = t.StuffIdx,
+                        CellX = t.CellX,
+                        CellZ = t.CellZ,
+                        Rotation = t.Rotation,
+                        StackCount = t.StackCount,
+                        HitPoints = t.HitPoints,
+                        Flags = t.Flags,
+                        FactionTag = 3,
+                        AuthorName = t.AuthorName
+                    });
+                }
+                else
+                {
+                    clipped.Things.Add(t);
+                }
+            }
         }
 
         for (int i = 0; i < fullSnap.Pawns.Count && i < fullSnap.PawnStates.Count; i++)
         {
             var look = fullSnap.Pawns[i];
             var st = fullSnap.PawnStates[i];
-            if (attackerOwnedThingIds.Contains(look.ThingId) ||
+            bool isOwned = attackerOwnedThingIds.Contains(look.ThingId);
+            if (isOwned ||
                 IsPointVisible(st.X, st.Z, attackerPositions, sightRadius, isOpaqueCell))
             {
-                clipped.Pawns.Add(look);
-                clipped.PawnStates.Add(st);
+                if (isOwned)
+                {
+                    clipped.Pawns.Add(new CompactPawnLook
+                    {
+                        ThingId = look.ThingId,
+                        KindDefIdx = look.KindDefIdx,
+                        RaceDefIdx = look.RaceDefIdx,
+                        DisplayName = look.DisplayName,
+                        Gender = look.Gender,
+                        FactionTag = 1,
+                        OwnerPlayerId = look.OwnerPlayerId,
+                        LockedToHost = look.LockedToHost,
+                        ApparelDefIdxs = new List<ushort>(look.ApparelDefIdxs),
+                        WeaponDefIdx = look.WeaponDefIdx,
+                        DisplayOrder = look.DisplayOrder,
+                        HairDefIdx = look.HairDefIdx,
+                        HeadTypeDefIdx = look.HeadTypeDefIdx,
+                        BodyTypeDefIdx = look.BodyTypeDefIdx,
+                        HairColorRgba = look.HairColorRgba,
+                        SkinColorRgba = look.SkinColorRgba,
+                        XenotypeDefIdx = look.XenotypeDefIdx,
+                        MoodPercent = look.MoodPercent
+                    });
+                    clipped.PawnStates.Add(new CompactPawnDelta
+                    {
+                        ThingId = st.ThingId,
+                        X = st.X,
+                        Z = st.Z,
+                        Rotation = st.Rotation,
+                        HealthPercent = st.HealthPercent,
+                        MoodPercent = st.MoodPercent,
+                        Flags = (byte)(st.Flags & ~ReplicaHostilityFlags.Hostile),
+                        PathSignature = st.PathSignature,
+                        WalkRoute = st.WalkRoute,
+                        DestX = st.DestX,
+                        DestZ = st.DestZ
+                    });
+                }
+                else if (look.FactionTag == 1)
+                {
+                    clipped.Pawns.Add(new CompactPawnLook
+                    {
+                        ThingId = look.ThingId,
+                        KindDefIdx = look.KindDefIdx,
+                        RaceDefIdx = look.RaceDefIdx,
+                        DisplayName = look.DisplayName,
+                        Gender = look.Gender,
+                        FactionTag = 3,
+                        OwnerPlayerId = look.OwnerPlayerId,
+                        LockedToHost = look.LockedToHost,
+                        ApparelDefIdxs = new List<ushort>(look.ApparelDefIdxs),
+                        WeaponDefIdx = look.WeaponDefIdx,
+                        DisplayOrder = look.DisplayOrder,
+                        HairDefIdx = look.HairDefIdx,
+                        HeadTypeDefIdx = look.HeadTypeDefIdx,
+                        BodyTypeDefIdx = look.BodyTypeDefIdx,
+                        HairColorRgba = look.HairColorRgba,
+                        SkinColorRgba = look.SkinColorRgba,
+                        XenotypeDefIdx = look.XenotypeDefIdx,
+                        MoodPercent = look.MoodPercent
+                    });
+                    clipped.PawnStates.Add(new CompactPawnDelta
+                    {
+                        ThingId = st.ThingId,
+                        X = st.X,
+                        Z = st.Z,
+                        Rotation = st.Rotation,
+                        HealthPercent = st.HealthPercent,
+                        MoodPercent = st.MoodPercent,
+                        Flags = (byte)(st.Flags | ReplicaHostilityFlags.Hostile),
+                        PathSignature = st.PathSignature,
+                        WalkRoute = st.WalkRoute,
+                        DestX = st.DestX,
+                        DestZ = st.DestZ
+                    });
+                }
+                else
+                {
+                    clipped.Pawns.Add(look);
+                    clipped.PawnStates.Add(st);
+                }
             }
         }
 

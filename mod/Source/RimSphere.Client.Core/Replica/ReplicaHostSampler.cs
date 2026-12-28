@@ -45,6 +45,16 @@ public static class ReplicaHostSampler
         public float NextFireSyncRealtime;
         public readonly HashSet<string> FriendlyViewers = new(StringComparer.OrdinalIgnoreCase);
         public readonly HashSet<string> HostileFoggedViewers = new(StringComparer.OrdinalIgnoreCase);
+        internal sealed class AttackerVisionState
+        {
+            public int SizeX;
+            public int SizeZ;
+            public byte[] FogMask = Array.Empty<byte>();
+            public readonly HashSet<int> RevealedThingIds = new();
+            public readonly HashSet<int> RevealedPawnIds = new();
+            public float NextScanAt;
+        }
+        public readonly Dictionary<string, AttackerVisionState> AttackerVision = new(StringComparer.OrdinalIgnoreCase);
         public int ViewerCount;
         public float NextEnvSyncRealtime;
         public float LastPanelCapture;
@@ -103,6 +113,7 @@ public static class ReplicaHostSampler
             Letters.Clear();
             SentExactColonistIds.Clear();
             LastSentFactionName = string.Empty;
+            AttackerVision.Clear();
         }
     }
 
@@ -266,6 +277,7 @@ public static class ReplicaHostSampler
             else
             {
                 session.HostileFoggedViewers.Remove(pkt.TargetViewerId);
+                session.AttackerVision.Remove(pkt.TargetViewerId);
                 if (pkt.RequestSnapshot) session.FriendlyViewers.Add(pkt.TargetViewerId);
                 else session.FriendlyViewers.Remove(pkt.TargetViewerId);
             }
@@ -284,6 +296,18 @@ public static class ReplicaHostSampler
         if (map.listerThings?.ThingsInGroup(ThingRequestGroup.Projectile) is { Count: > 0 } existingShots)
             foreach (Thing shot in existingShots)
                 session.Shots.Track(shot, Find.TickManager.TicksGame, existing: true);
+    }
+
+    public static void RefreshHostileSnapshotFor(string attackerPlayerId)
+    {
+        if (string.IsNullOrEmpty(attackerPlayerId)) return;
+        foreach (var session in SessionsByKey.Values)
+        {
+            if (session.Map is not { Disposed: false } || !session.HostileFoggedViewers.Contains(attackerPlayerId))
+                continue;
+            if (!session.AttackerVision.TryGetValue(attackerPlayerId, out var vis) || vis.RevealedPawnIds.Count == 0)
+                SendInitialSnapshot(session, attackerPlayerId, isHostileFogged: true);
+        }
     }
 
     public static void ClearAll()
@@ -850,8 +874,7 @@ public static class ReplicaHostSampler
             batch.WorkProgress = ReplicaWorkProgress.CaptureChanged(sessionMap, ref session.LastProgress, batch.HasEnvSync);
             // A quiet map still needs occasional time anchors, not an entire
             // colony refresh to keep native visuals moving. No idle traffic on pause.
-            bool clockDue = batch.HostTimeSpeed != 0 && now - session.LastClock >= .20f &&
-                session.ViewerCount > session.HostileFoggedViewers.Count;
+            bool clockDue = batch.HostTimeSpeed != 0 && now - session.LastClock >= .20f;
             if (!clockDue && !batch.HasEnvSync && !batch.HasRightPanelSync && batch.ColonyStatus == null && batch.Turrets == null && batch.Suppression == null && batch.WorkProgress == null && batch.PawnDeltas.Count == 0 && batch.CombatVisuals.Count == 0 && batch.CustomDeltaBlob.Length == 0)
             {
                 RecordSample(session, batch, started);
@@ -873,20 +896,38 @@ public static class ReplicaHostSampler
                 }
             }
 
-            // 2. For each active PvP attacker, run TRUE host-side Fog-of-War LOS clipping (Anti-MapHack).
-            foreach (string attackerId in session.HostileFoggedViewers)
+            // 2. For each active PvP attacker, run TRUE host-side Fog-of-War LOS clipping + dynamic exploration (Anti-MapHack).
+            if (session.HostileFoggedViewers.Count > 0)
             {
-                var (ownedIds, observers) = Combat.WarClientManager.GetInvaderObservers(sessionMap, attackerId);
-                var clipped = FogOfWarFilter.ClipDeltaBatch(
-                    batch,
-                    ownedIds,
-                    observers,
-                    FogOfWarFilter.DefaultAttackerSightRadius,
-                    (x, z) => IsCellOpaqueForLos(sessionMap, x, z));
-                clipped.TargetViewerId = attackerId;
+                var defenderColonistIds = new HashSet<int>();
+                var allSpawned = sessionMap.mapPawns?.AllPawnsSpawned;
+                if (allSpawned != null)
+                {
+                    for (int pi = 0; pi < allSpawned.Count; pi++)
+                    {
+                        Pawn dp = allSpawned[pi];
+                        if (dp != null && dp.Faction == Faction.OfPlayer)
+                            defenderColonistIds.Add(dp.thingIDNumber);
+                    }
+                }
+                foreach (string attackerId in session.HostileFoggedViewers)
+                {
+                    var (ownedIds, observers) = Combat.WarClientManager.GetInvaderObservers(sessionMap, attackerId);
+                    var clipped = FogOfWarFilter.ClipDeltaBatch(
+                        batch,
+                        ownedIds,
+                        observers,
+                        FogOfWarFilter.DefaultAttackerSightRadius,
+                        (x, z) => IsCellOpaqueForLos(sessionMap, x, z),
+                        defenderColonistIds);
+                    clipped.TargetViewerId = attackerId;
 
-                if (clipped.HasEnvSync || clipped.PawnDeltas.Count > 0 || clipped.CombatVisuals.Count > 0 || clipped.CustomDeltaBlob.Length > 0)
-                    RimSphereRuntime.Transport.Send(clipped);
+                    ExpandHostileVision(session, sessionMap, attackerId, ownedIds, observers, clipped, now);
+
+                    if (clipped.HasEnvSync || clipped.ColonyStatus != null || clipped.PawnDeltas.Count > 0 ||
+                        clipped.CombatVisuals.Count > 0 || clipped.CustomDeltaBlob.Length > 0)
+                        RimSphereRuntime.Transport.Send(clipped);
+                }
             }
             RecordSample(session, batch, started);
         }
@@ -1101,6 +1142,43 @@ public static class ReplicaHostSampler
                 observers,
                 FogOfWarFilter.DefaultAttackerSightRadius,
                 (x, z) => IsCellOpaqueForLos(map, x, z));
+
+            // Pack ONLY the attacker's own invading pawns so they keep exact mod race/hair/apparel/weapons.
+            var ownInvaders = map.mapPawns.AllPawnsSpawned
+                .Where(p => p != null && ownedIds.Contains(p.thingIDNumber))
+                .ToList();
+            if (ownInvaders.Count > 0)
+            {
+                try
+                {
+                    byte[] invBlob = Transfer.ScribeTransferPacker.PackReplicaPawns(ownInvaders);
+                    if (invBlob.Length > 0)
+                    {
+                        outboundSnap.ColonistScribeBlob = invBlob;
+                        outboundSnap.ColonistScribeThingIds = ownInvaders.Select(p => p.thingIDNumber).ToList();
+                    }
+                }
+                catch (Exception ex)
+                {
+                    RimSphereLog.Warn("REPLICA", $"打包进攻方自有小人外观失败，回退轻量外观：{ex.Message}");
+                }
+            }
+
+            // Initialize per-attacker dynamic exploration state.
+            int cellTotal = outboundSnap.FogGrid.Length;
+            var fogMask = new byte[(cellTotal + 7) / 8];
+            for (int fi = 0; fi < cellTotal; fi++)
+                if (outboundSnap.FogGrid[fi] != 0) fogMask[fi >> 3] |= (byte)(1 << (fi & 7));
+            var vis = new StreamSession.AttackerVisionState
+            {
+                SizeX = map.Size.x,
+                SizeZ = map.Size.z,
+                FogMask = fogMask,
+                NextScanAt = Time.realtimeSinceStartup + 0.25f
+            };
+            foreach (var t in outboundSnap.Things) vis.RevealedThingIds.Add(t.ThingId);
+            foreach (var p in outboundSnap.Pawns) vis.RevealedPawnIds.Add(p.ThingId);
+            session.AttackerVision[targetViewerId] = vis;
         }
 
             ReplicaSnapshotPolicy.SortThingsForCompression(outboundSnap.Things);
@@ -1130,6 +1208,158 @@ public static class ReplicaHostSampler
         {
             RimSphereLog.Error("REPLICA", $"生成/发送基地快照失败 ({session.SettlementKey})", ex);
         }
+    }
+
+    private static void ExpandHostileVision(
+        StreamSession session,
+        Map map,
+        string attackerId,
+        HashSet<int> ownedIds,
+        List<FogOfWarFilter.ObserverPos> observers,
+        ReplicaDeltaBatchPacket clipped,
+        float now)
+    {
+        if (!session.AttackerVision.TryGetValue(attackerId, out var vis))
+            return;
+
+        List<MapDeltaEvent>? extraEvents = null;
+        void AddEvent(MapDeltaEvent ev)
+        {
+            extraEvents ??= clipped.CustomDeltaBlob.Length > 0
+                ? MapDeltaEvent.DecodeList(clipped.CustomDeltaBlob)
+                : new List<MapDeltaEvent>();
+            extraEvents.Add(ev);
+        }
+
+        bool fogChanged = false;
+        if (observers.Count > 0 && now >= vis.NextScanAt && vis.FogMask.Length > 0)
+        {
+            vis.NextScanAt = now + 0.25f;
+            float r = FogOfWarFilter.DefaultAttackerSightRadius;
+            float rSq = r * r;
+            int ri = (int)MathF.Ceiling(r);
+            for (int oi = 0; oi < observers.Count; oi++)
+            {
+                var obs = observers[oi];
+                int ox = (int)MathF.Floor(obs.X);
+                int oz = (int)MathF.Floor(obs.Z);
+                int minX = Math.Max(0, ox - ri);
+                int maxX = Math.Min(vis.SizeX - 1, ox + ri);
+                int minZ = Math.Max(0, oz - ri);
+                int maxZ = Math.Min(vis.SizeZ - 1, oz + ri);
+                for (int z = minZ; z <= maxZ; z++)
+                {
+                    int rowBase = z * vis.SizeX;
+                    for (int x = minX; x <= maxX; x++)
+                    {
+                        int idx = rowBase + x;
+                        int byteIdx = idx >> 3;
+                        if (byteIdx >= vis.FogMask.Length) continue;
+                        int bit = 1 << (idx & 7);
+                        if ((vis.FogMask[byteIdx] & bit) == 0) continue;
+                        float dx = (x + 0.5f) - obs.X;
+                        float dz = (z + 0.5f) - obs.Z;
+                        if (dx * dx + dz * dz > rSq) continue;
+                        if (!FogOfWarFilter.HasLineOfSight(ox, oz, x, z, (lx, lz) => IsCellOpaqueForLos(map, lx, lz)))
+                            continue;
+
+                        vis.FogMask[byteIdx] &= (byte)~bit;
+                        fogChanged = true;
+
+                        var cell = new IntVec3(x, 0, z);
+                        var list = cell.GetThingList(map);
+                        for (int ti = 0; ti < list.Count; ti++)
+                        {
+                            Thing t = list[ti];
+                            if (t == null || !t.Spawned || t is Pawn || ShouldSkipThing(t) || IsFilteredDecorativeGroundcover(t, map))
+                                continue;
+                            if (!vis.RevealedThingIds.Add(t.thingIDNumber)) continue;
+
+                            byte flags = BuildThingFlags(t);
+                            int intVal = t is Fire sf ? EncodeFireSize(sf)
+                                : t is Building && t.def.stackLimit == 1 && t.Faction != null && t.Faction != Faction.OfPlayer
+                                    ? (ComputeFactionTag(t.Faction) == 3 ? -3 : -2)
+                                    : session.WildPlants.SpawnValue(t);
+                            if (t.Faction == Faction.OfPlayer)
+                            {
+                                flags = (byte)(flags & ~0x08);
+                                if (t is Building && t.def.stackLimit == 1)
+                                    intVal = -3;
+                            }
+                            AddEvent(new MapDeltaEvent
+                            {
+                                Kind = MapDeltaEventKind.ThingSpawned,
+                                ThingId = t.thingIDNumber,
+                                DefName = t.def.defName,
+                                StuffDefName = GetThingStuffDefName(t),
+                                CellX = (ushort)Math.Clamp(t.Position.x, 0, 65535),
+                                CellZ = (ushort)Math.Clamp(t.Position.z, 0, 65535),
+                                Rotation = t.Rotation.AsByte,
+                                IntValue = intVal,
+                                Flags = flags
+                            });
+                        }
+                    }
+                }
+            }
+        }
+
+        // Reconcile pawns entering/leaving attacker line-of-sight every tick.
+        var visibleNow = new HashSet<int>();
+        for (int i = 0; i < clipped.PawnDeltas.Count; i++)
+        {
+            int pid = clipped.PawnDeltas[i].ThingId;
+            visibleNow.Add(pid);
+            if (!vis.RevealedPawnIds.Add(pid)) continue;
+            Pawn? p = map.mapPawns.AllPawnsSpawned.FirstOrDefault(x => x.thingIDNumber == pid);
+            if (p == null) continue;
+            int devBits = p.RaceProps.Humanlike ? ((int)p.DevelopmentalStage & 0xF) : 0;
+            byte spawnFlags = ownedIds.Contains(pid)
+                ? ReplicaHostilityFlags.PackSpawn(1, false)
+                : p.Faction == Faction.OfPlayer
+                    ? ReplicaHostilityFlags.PackSpawn(3, true)
+                    : ReplicaHostility.SpawnFlags(ComputeFactionTag(p.Faction), p);
+            AddEvent(new MapDeltaEvent
+            {
+                Kind = MapDeltaEventKind.PawnSpawned,
+                ThingId = pid,
+                DefName = p.kindDef?.defName ?? p.def.defName,
+                StuffDefName = p.def.defName,
+                IntValue = ((int)p.gender & 0x3) | (devBits << 2),
+                CellX = (ushort)Math.Clamp(p.Position.x, 0, 65535),
+                CellZ = (ushort)Math.Clamp(p.Position.z, 0, 65535),
+                Rotation = p.Rotation.AsByte,
+                Flags = spawnFlags,
+                Label = p.LabelShortCap ?? p.LabelCap ?? "Pawn"
+            });
+        }
+
+        // Hide enemy pawns that step back out of LOS or despawn (true Anti-MapHack).
+        List<int>? toHide = null;
+        foreach (int id in vis.RevealedPawnIds)
+        {
+            if (ownedIds.Contains(id) || visibleNow.Contains(id)) continue;
+            toHide ??= new List<int>();
+            toHide.Add(id);
+        }
+        if (toHide != null)
+        {
+            for (int i = 0; i < toHide.Count; i++)
+            {
+                int hid = toHide[i];
+                vis.RevealedPawnIds.Remove(hid);
+                AddEvent(new MapDeltaEvent
+                {
+                    Kind = MapDeltaEventKind.PawnDespawned,
+                    ThingId = hid
+                });
+            }
+        }
+
+        if (extraEvents != null)
+            clipped.CustomDeltaBlob = MapDeltaEvent.EncodeList(extraEvents);
+        if (fogChanged)
+            clipped.ColonyStatus = new ReplicaColonyStatus { FogMask = (byte[])vis.FogMask.Clone() };
     }
 
     internal static uint ColorToRgba(Color c) =>

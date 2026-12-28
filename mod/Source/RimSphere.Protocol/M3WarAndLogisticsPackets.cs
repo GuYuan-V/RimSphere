@@ -82,6 +82,8 @@ public sealed class WarBattleStatusPacket : IPacket
     public string TargetSettlementKey { get; set; } = string.Empty;
     public int GraceSecondsRemaining { get; set; }
     public string Summary { get; set; } = string.Empty;
+    public List<string> DeadPawnUids { get; set; } = new();
+    public List<string> CapturedPawnUids { get; set; } = new();
 
     public void Write(BinaryPackWriter w)
     {
@@ -94,20 +96,39 @@ public sealed class WarBattleStatusPacket : IPacket
         w.WriteString(TargetSettlementKey);
         w.WriteVarInt32(GraceSecondsRemaining);
         w.WriteString(Summary);
+        if (DeadPawnUids.Count > 0 || CapturedPawnUids.Count > 0)
+        {
+            w.WriteList(DeadPawnUids, static (bw, s) => bw.WriteString(s));
+            w.WriteList(CapturedPawnUids, static (bw, s) => bw.WriteString(s));
+        }
     }
 
-    public static WarBattleStatusPacket Read(ref BinaryPackReader r) => new()
+    public static WarBattleStatusPacket Read(ref BinaryPackReader r)
     {
-        BattleId = r.ReadString(),
-        Phase = (WarBattlePhase)r.ReadByte(),
-        AttackerPlayerId = r.ReadString(),
-        AttackerName = r.ReadString(),
-        DefenderPlayerId = r.ReadString(),
-        DefenderName = r.ReadString(),
-        TargetSettlementKey = r.ReadString(),
-        GraceSecondsRemaining = r.ReadVarInt32(),
-        Summary = r.ReadString()
-    };
+        var p = new WarBattleStatusPacket
+        {
+            BattleId = r.ReadString(),
+            Phase = (WarBattlePhase)r.ReadByte(),
+            AttackerPlayerId = r.ReadString(),
+            AttackerName = r.ReadString(),
+            DefenderPlayerId = r.ReadString(),
+            DefenderName = r.ReadString(),
+            TargetSettlementKey = r.ReadString(),
+            GraceSecondsRemaining = r.ReadVarInt32(),
+            Summary = r.ReadString()
+        };
+        if (r.Remaining > 0)
+        {
+            int cDead = r.ReadListCount();
+            for (int i = 0; i < cDead; i++) p.DeadPawnUids.Add(r.ReadString());
+        }
+        if (r.Remaining > 0)
+        {
+            int cCap = r.ReadListCount();
+            for (int i = 0; i < cCap; i++) p.CapturedPawnUids.Add(r.ReadString());
+        }
+        return p;
+    }
 }
 
 public sealed class WarRetreatRequestPacket : IPacket

@@ -1396,6 +1396,7 @@ public sealed class RimSphereGameComponent : GameComponent
     public bool CoopOpen = RimSphereMod.Settings?.AllowCoopJoinDefault ?? false;
     public List<Transfer.AwayPawnRecord> AwayPawns = new();
     public List<Transfer.HostedGuestRecord> HostedGuests = new();
+    public List<Combat.ActiveInvaderRecord> HostedInvaders = new();
 
     public RimSphereGameComponent(Game game)
     {
@@ -1450,8 +1451,10 @@ public sealed class RimSphereGameComponent : GameComponent
         Scribe_Values.Look(ref CoopOpen, "rimsphere_coopOpen", false);
         Scribe_Collections.Look(ref AwayPawns, "rimsphere_awayPawns", LookMode.Deep);
         Scribe_Collections.Look(ref HostedGuests, "rimsphere_hostedGuests", LookMode.Deep);
+        Scribe_Collections.Look(ref HostedInvaders, "rimsphere_hostedInvaders", LookMode.Deep);
         AwayPawns ??= new List<Transfer.AwayPawnRecord>();
         HostedGuests ??= new List<Transfer.HostedGuestRecord>();
+        HostedInvaders ??= new List<Combat.ActiveInvaderRecord>();
         if (string.IsNullOrEmpty(SaveGuid))
             SaveGuid = Guid.NewGuid().ToString("N")[..16];
     }

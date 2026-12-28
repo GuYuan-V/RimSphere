@@ -375,6 +375,222 @@ public sealed class M3WarFogAndLogisticsTests
         Assert.Equal("Builder1", coopGotSnap.WorkRows[0].PawnName);
     }
 
+    [Fact]
+    public void FogOfWarFilter_FlipsAttackerPerspectiveAndCopiesMapMetadata_WithoutLeakingDefenderIntel()
+    {
+        var full = new MapSnapshotData
+        {
+            SettlementKey = "stl_def",
+            SettlementName = "DefBase",
+            SizeX = 20,
+            SizeZ = 20,
+            HostTileId = 123,
+            HostLayerId = 1,
+            HostRenderWorld = true,
+            TerrainGrid = new ushort[400],
+            FoundationGrid = new ushort[400],
+            RoofGrid = new ushort[400],
+            FogGrid = new byte[400],
+            ColonyStatus = new ReplicaColonyStatus(),
+            WorkProgress = new List<ReplicaWorkProgressDto> { new() },
+            ColonistScribeBlob = new byte[] { 9, 9 },
+            ColonistScribeThingIds = new List<int> { 2001 },
+            Things = new List<CompactThingRecord>
+            {
+                new() { ThingId = 50, CellX = 12, CellZ = 10, FactionTag = 1 }, // visible defender turret
+                new() { ThingId = 51, CellX = 19, CellZ = 19, FactionTag = 1 }  // out of LOS
+            },
+            Pawns = new List<CompactPawnLook>
+            {
+                new() { ThingId = 1001, FactionTag = 3, DisplayName = "Invader" },
+                new() { ThingId = 2001, FactionTag = 1, DisplayName = "Defender" },
+                new() { ThingId = 2002, FactionTag = 1, DisplayName = "Hidden" }
+            },
+            PawnStates = new List<CompactPawnDelta>
+            {
+                new() { ThingId = 1001, X = 10.5f, Z = 10.5f, Flags = ReplicaHostilityFlags.Hostile },
+                new() { ThingId = 2001, X = 13.5f, Z = 10.5f, Flags = 0 },
+                new() { ThingId = 2002, X = 19.5f, Z = 19.5f, Flags = 0 }
+            }
+        };
+        full.FoundationGrid[5] = 2;
+
+        var owned = new HashSet<int> { 1001 };
+        var obs = new List<FogOfWarFilter.ObserverPos> { new(10.5f, 10.5f) };
+        var clipped = FogOfWarFilter.ClipSnapshotForAttacker(full, owned, obs, sightRadius: 6f);
+
+        Assert.Equal(123, clipped.HostTileId);
+        Assert.Equal(1, clipped.HostLayerId);
+        Assert.True(clipped.HostRenderWorld);
+        Assert.Equal((ushort)2, clipped.FoundationGrid[5]);
+        Assert.Null(clipped.ColonyStatus);
+        Assert.Null(clipped.WorkProgress);
+        Assert.Empty(clipped.ColonistScribeBlob);
+
+        var turret = Assert.Single(clipped.Things);
+        Assert.Equal(50, turret.ThingId);
+        Assert.Equal((byte)3, turret.FactionTag);
+        Assert.Equal((byte)1, full.Things[0].FactionTag); // original snapshot not mutated
+
+        Assert.Equal(2, clipped.Pawns.Count);
+        var invLook = clipped.Pawns.Single(p => p.ThingId == 1001);
+        var defLook = clipped.Pawns.Single(p => p.ThingId == 2001);
+        Assert.Equal((byte)1, invLook.FactionTag);
+        Assert.Equal((byte)3, defLook.FactionTag);
+        Assert.False(ReplicaHostilityFlags.IsHostile(clipped.PawnStates.Single(s => s.ThingId == 1001).Flags));
+        Assert.True(ReplicaHostilityFlags.IsHostile(clipped.PawnStates.Single(s => s.ThingId == 2001).Flags));
+
+        // Live delta batch also flips perspective without mutating source.
+        var batch = new ReplicaDeltaBatchPacket
+        {
+            SettlementKey = "stl_def",
+            PawnDeltas = new List<CompactPawnDelta>
+            {
+                new() { ThingId = 1001, X = 10.5f, Z = 10.5f, Flags = ReplicaHostilityFlags.Hostile },
+                new() { ThingId = 2001, X = 13.5f, Z = 10.5f, Flags = 0 }
+            }
+        };
+        var clippedBatch = FogOfWarFilter.ClipDeltaBatch(
+            batch, owned, obs, sightRadius: 6f, defenderColonistThingIds: new HashSet<int> { 2001 });
+        Assert.False(ReplicaHostilityFlags.IsHostile(clippedBatch.PawnDeltas.Single(p => p.ThingId == 1001).Flags));
+        Assert.True(ReplicaHostilityFlags.IsHostile(clippedBatch.PawnDeltas.Single(p => p.ThingId == 2001).Flags));
+        Assert.True(ReplicaHostilityFlags.IsHostile(batch.PawnDeltas[0].Flags));
+    }
+
+    [Fact]
+    public async Task WarSettlementReport_ReleasesDeadPawns_AndFriendlySupportStillBlocksAttack()
+    {
+        var emptyStatus = new WarBattleStatusPacket { BattleId = "b0", Phase = WarBattlePhase.Active, Summary = "ok" };
+        var emptyDecoded = Assert.IsType<WarBattleStatusPacket>(
+            PacketRegistry.DeserializePayload(emptyStatus.Type, PacketRegistry.SerializePayload(emptyStatus)));
+        Assert.Empty(emptyDecoded.DeadPawnUids);
+        Assert.Empty(emptyDecoded.CapturedPawnUids);
+
+        var statusWithSettled = new WarBattleStatusPacket
+        {
+            BattleId = "b1",
+            Phase = WarBattlePhase.EndedAttackerDefeated,
+            Summary = "settled",
+            DeadPawnUids = new List<string> { "p_dead" },
+            CapturedPawnUids = new List<string> { "p_cap" }
+        };
+        var decodedSettled = Assert.IsType<WarBattleStatusPacket>(
+            PacketRegistry.DeserializePayload(statusWithSettled.Type, PacketRegistry.SerializePayload(statusWithSettled)));
+        Assert.Equal(new[] { "p_dead" }, decodedSettled.DeadPawnUids);
+        Assert.Equal(new[] { "p_cap" }, decodedSettled.CapturedPawnUids);
+
+        var cfg = new ServerConfig
+        {
+            ServerName = "War Reattack Test",
+            BindAddress = "127.0.0.1",
+            Port = 0,
+            DatabasePath = ":memory:",
+            EnforceModPolicy = false,
+            AllowPvpWar = true,
+            NewColonyProtectionHours = 0,
+            PostBattleProtectionHours = 0,
+            WarPrepMinutes = 0
+        };
+        await using var server = new RimSphereServerHost(cfg, _ => { });
+        server.Start();
+
+        using var def = new RimSphereClientTransport();
+        using var atk = new RimSphereClientTransport();
+        WelcomePacket? wDef = null, wAtk = null;
+        TransferDeliverPacket? defDel = null;
+        var atkStatuses = new List<WarBattleStatusPacket>();
+        var atkNotices = new List<ServerNoticePacket>();
+
+        void Drain()
+        {
+            def.DrainEvents(ev =>
+            {
+                if (ev.PacketData is WelcomePacket w) wDef = w;
+                else if (ev.PacketData is TransferDeliverPacket d) defDel = d;
+            });
+            atk.DrainEvents(ev =>
+            {
+                if (ev.PacketData is WelcomePacket w) wAtk = w;
+                else if (ev.PacketData is WarBattleStatusPacket ws) atkStatuses.Add(ws);
+                else if (ev.PacketData is ServerNoticePacket n) atkNotices.Add(n);
+            });
+        }
+
+        def.Connect("127.0.0.1", server.BoundPort, new HelloPacket { GameVersion = "1.7.5041", DisplayName = "Def" });
+        atk.Connect("127.0.0.1", server.BoundPort, new HelloPacket { GameVersion = "1.7.5041", DisplayName = "Atk" });
+        await WaitUntilAsync(() => { Drain(); return wDef != null && wAtk != null; }, 4000);
+
+        def.Send(new SettlementRegisterPacket { SettlementKey = "stl_def2", SettlementName = "Fort", TileId = 555 });
+        await WaitUntilAsync(() => server.Database.GetAllSettlements().Any(s => s.SettlementKey == "stl_def2"), 3000);
+
+        string pawnUid = $"{wAtk!.AssignedPlayerId}_p_9";
+        atk.Send(new WarAttackRequestPacket
+        {
+            ClientNonce = "war_r1",
+            TargetPlayerId = wDef!.AssignedPlayerId,
+            TargetSettlementKey = "stl_def2",
+            PawnUids = new List<string> { pawnUid },
+            PayloadBlob = new byte[] { 1 }
+        });
+        await WaitUntilAsync(() => { Drain(); return defDel != null && atkStatuses.Any(s => s.Phase == WarBattlePhase.Active); }, 4000);
+        def.Send(new TransferAckPacket { TransferId = defDel!.TransferId, Accepted = true });
+        await WaitUntilAsync(() => server.Database.GetPawnLocation(pawnUid) == PawnLocationState.AtRemoteHost, 3000);
+
+        // Defender reports pawn dead -> server releases pawnUid back to Home and echoes DeadPawnUids!
+        string battleId = atkStatuses.First(s => s.Phase == WarBattlePhase.Active).BattleId;
+        def.Send(new WarSettlementReportPacket
+        {
+            BattleId = battleId,
+            FinalPhase = WarBattlePhase.EndedAttackerDefeated,
+            DeadPawnUids = new List<string> { pawnUid },
+            Summary = "defeated"
+        });
+        await WaitUntilAsync(() => { Drain(); return atkStatuses.Any(s => s.Phase == WarBattlePhase.EndedAttackerDefeated); }, 3000);
+        Assert.Equal(PawnLocationState.Home, server.Database.GetPawnLocation(pawnUid));
+        Assert.Contains(pawnUid, atkStatuses.First(s => s.Phase == WarBattlePhase.EndedAttackerDefeated).DeadPawnUids);
+
+        // Immediate re-attack succeeds cleanly!
+        atkStatuses.Clear();
+        defDel = null;
+        atk.Send(new WarAttackRequestPacket
+        {
+            ClientNonce = "war_r2",
+            TargetPlayerId = wDef.AssignedPlayerId,
+            TargetSettlementKey = "stl_def2",
+            PawnUids = new List<string> { pawnUid },
+            PayloadBlob = new byte[] { 2 }
+        });
+        await WaitUntilAsync(() => { Drain(); return defDel != null && atkStatuses.Any(s => s.Phase == WarBattlePhase.Active); }, 4000);
+        Assert.Contains(atkStatuses, s => s.Phase == WarBattlePhase.Active);
+
+        // Friendly support pawn MUST still block attacking.
+        string supportUid = $"{wAtk.AssignedPlayerId}_p_sup";
+        var prep = server.Database.TryPrepareTransfer(wAtk.AssignedPlayerId, "Atk", new TransferPreparePacket
+        {
+            ClientNonce = "sup_block_1",
+            Kind = TransferKind.VisitSupportPawns,
+            TargetPlayerId = wDef.AssignedPlayerId,
+            TargetSettlementKey = "stl_def2",
+            PawnUids = new List<string> { supportUid },
+            PayloadBlob = new byte[] { 3 }
+        }, 100000);
+        Assert.True(prep.Ok);
+        server.Database.AckTransfer(prep.TransferId, wDef.AssignedPlayerId, accepted: true);
+        Assert.True(server.Database.HasFriendlySupportPawnsAtSettlement(wAtk.AssignedPlayerId, "stl_def2"));
+
+        atkNotices.Clear();
+        atk.Send(new WarAttackRequestPacket
+        {
+            ClientNonce = "war_blocked_by_sup",
+            TargetPlayerId = wDef.AssignedPlayerId,
+            TargetSettlementKey = "stl_def2",
+            PawnUids = new List<string> { $"{wAtk.AssignedPlayerId}_p_other" },
+            PayloadBlob = new byte[] { 4 }
+        });
+        await WaitUntilAsync(() => { Drain(); return atkNotices.Any(n => n.Code == "WAR_DENIED"); }, 3000);
+        Assert.Contains(atkNotices, n => n.Code == "WAR_DENIED");
+    }
+
     private static async Task WaitUntilAsync(Func<bool> predicate, int timeoutMs)
     {
         long deadline = Environment.TickCount64 + timeoutMs;

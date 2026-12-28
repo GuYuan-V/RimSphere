@@ -155,7 +155,8 @@ public partial class MainWindow : Window
                 AllowPvpWar = true,
                 NewColonyProtectionHours = 0,
                 WarPrepMinutes = 0,
-                PostBattleProtectionHours = 0
+                PostBattleProtectionHours = 0,
+                CombatLogGraceSeconds = 15
             }, msg => { if (msg.Contains("快传不可用")) _motionUnavailable = true; }, sessionOnlySettlements: true);
             _server.Start();
             if (_motionUnavailable) throw new InvalidOperationException("房主的快传端口已被占用。");

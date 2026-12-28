@@ -53,7 +53,7 @@ public sealed class ServerConfig
     public int WarPrepMinutes { get; set; } = 15;
     public int PostWarTruceHours { get; set; } = 12;
     public bool AllowPvpWar { get; set; } = true;
-    public int CombatLogGraceSeconds { get; set; } = 180;
+    public int CombatLogGraceSeconds { get; set; } = 60;
     public int CombatLogReputationPenalty { get; set; } = 25;
     public int PostBattleProtectionHours { get; set; } = 24;
     public int MaxRansomSilver { get; set; } = 25000;

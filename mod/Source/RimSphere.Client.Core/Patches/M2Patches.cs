@@ -168,3 +168,83 @@ public static class Patch_BlockExclusiveGuestDraft
         return false;
     }
 }
+
+[HarmonyPatch(typeof(Pawn), nameof(Pawn.ExitMap))]
+public static class Patch_InvaderPreventAutoExit
+{
+    public static bool Prefix(Pawn __instance) =>
+        __instance == null || !WarClientManager.TryGetInvader(__instance.thingIDNumber, out _);
+}
+
+internal static class PvpNoPauseNotice
+{
+    private static float _lastWarnAt;
+
+    public static void Warn()
+    {
+        if (Time.realtimeSinceStartup - _lastWarnAt > 1.5f)
+        {
+            _lastWarnAt = Time.realtimeSinceStartup;
+            Messages.Message("玩家交战期间禁止暂停游戏！", MessageTypeDefOf.RejectInput, false);
+        }
+    }
+}
+
+[HarmonyPatch(typeof(TickManager), nameof(TickManager.CurTimeSpeed), MethodType.Setter)]
+public static class Patch_PvpDefenderNoPause_SetSpeed
+{
+    public static void Prefix(ref TimeSpeed value)
+    {
+        if (WarClientManager.IsLocalDefenderInActiveBattle && value == TimeSpeed.Paused)
+        {
+            value = TimeSpeed.Normal;
+            PvpNoPauseNotice.Warn();
+        }
+    }
+}
+
+[HarmonyPatch(typeof(TickManager), nameof(TickManager.Pause))]
+public static class Patch_PvpDefenderNoPause_Pause
+{
+    public static bool Prefix()
+    {
+        if (!WarClientManager.IsLocalDefenderInActiveBattle) return true;
+        PvpNoPauseNotice.Warn();
+        return false;
+    }
+}
+
+[HarmonyPatch(typeof(TickManager), nameof(TickManager.TogglePaused))]
+public static class Patch_PvpDefenderNoPause_TogglePaused
+{
+    public static bool Prefix(TickManager __instance)
+    {
+        if (!WarClientManager.IsLocalDefenderInActiveBattle) return true;
+        if (__instance.CurTimeSpeed != TimeSpeed.Paused)
+        {
+            PvpNoPauseNotice.Warn();
+            return false;
+        }
+        return true;
+    }
+}
+
+[HarmonyPatch(typeof(TickManager), nameof(TickManager.Paused), MethodType.Getter)]
+public static class Patch_PvpDefenderNoPause_PausedGetter
+{
+    public static void Postfix(ref bool __result)
+    {
+        if (__result && WarClientManager.IsLocalDefenderInActiveBattle && !LongEventHandler.ForcePause)
+            __result = false;
+    }
+}
+
+[HarmonyPatch(typeof(TickManager), nameof(TickManager.TickManagerUpdate))]
+public static class Patch_PvpDefenderNoPause_Update
+{
+    public static void Prefix(ref TimeSpeed ___curTimeSpeed)
+    {
+        if (WarClientManager.IsLocalDefenderInActiveBattle && ___curTimeSpeed == TimeSpeed.Paused)
+            ___curTimeSpeed = TimeSpeed.Normal;
+    }
+}

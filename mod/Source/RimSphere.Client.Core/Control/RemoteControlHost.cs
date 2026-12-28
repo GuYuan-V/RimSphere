@@ -297,6 +297,11 @@ public static partial class RemoteControlHost
             SendReply(cmd, false, "所选小人不可操控或已被房主锁定。");
             return;
         }
+        if (pawns.All(p => Combat.WarClientManager.TryGetInvader(p.thingIDNumber, out _)))
+        {
+            HandleInvaderFloatMenuQuery(map, pawns, cmd);
+            return;
+        }
 
         using var selection = SelectForRemote(pawns);
         var pos = new Vector3(cmd.ClickX, 0f, cmd.ClickZ);
@@ -343,6 +348,11 @@ public static partial class RemoteControlHost
         if (pawns.Count == 0)
         {
             SendReply(cmd, false, "所选小人不可操控。");
+            return;
+        }
+        if (pawns.All(p => Combat.WarClientManager.TryGetInvader(p.thingIDNumber, out _)))
+        {
+            HandleInvaderFloatMenuInvoke(map, pawns, cmd);
             return;
         }
 
@@ -741,11 +751,18 @@ public static partial class RemoteControlHost
         };
         if (reply.Success)
         {
-            bool canAssign = CanAssignLoadout(map, cmd);
-            reply.Gizmos = ProjectCommands(pawns[0]).Select(x => x.Descriptor)
-                .Where(d => canAssign || !SmartCombatTray.Matches(d.GizmoKey)).ToList();
-            if (canAssign && CombatExtendedLoadouts.Describe(pawns[0]) is { } loadout)
-                reply.Gizmos.Add(loadout);
+            if (Combat.WarClientManager.TryGetInvader(pawns[0].thingIDNumber, out _))
+            {
+                reply.Gizmos = BuildInvaderGizmos(pawns[0]);
+            }
+            else
+            {
+                bool canAssign = CanAssignLoadout(map, cmd);
+                reply.Gizmos = ProjectCommands(pawns[0]).Select(x => x.Descriptor)
+                    .Where(d => canAssign || !SmartCombatTray.Matches(d.GizmoKey)).ToList();
+                if (canAssign && CombatExtendedLoadouts.Describe(pawns[0]) is { } loadout)
+                    reply.Gizmos.Add(loadout);
+            }
         }
         RimSphereRuntime.Transport.Send(reply);
     }
@@ -760,6 +777,11 @@ public static partial class RemoteControlHost
         }
 
         Pawn pawn = pawns[0];
+        if (Combat.WarClientManager.TryGetInvader(pawn.thingIDNumber, out _))
+        {
+            ExecuteInvaderTriggerGizmo(map, pawn, cmd);
+            return;
+        }
         if (cmd.Label.StartsWith("ce:loadout:", StringComparison.Ordinal))
         {
             string? reason = CanAssignLoadout(map, cmd)
@@ -844,6 +866,232 @@ public static partial class RemoteControlHost
             return;
         }
         SendReply(cmd, false, "按钮已变化，请刷新后再试。");
+    }
+
+    private static void HandleInvaderFloatMenuQuery(Map map, List<Pawn> pawns, RemoteCommandPacket cmd)
+    {
+        var cell = new IntVec3((int)cmd.ClickX, 0, (int)cmd.ClickZ);
+        Thing? target = null;
+        if (cmd.ClickedThingIds.Count == 1)
+        {
+            int tid = cmd.ClickedThingIds[0];
+            target = map.mapPawns.AllPawnsSpawned.FirstOrDefault(p => p.thingIDNumber == tid)
+                ?? map.listerThings.AllThings.FirstOrDefault(t => t.thingIDNumber == tid);
+        }
+        else if (cell.InBounds(map) && !cell.Fogged(map))
+        {
+            target = cell.GetThingList(map).FirstOrDefault(t =>
+                t is Pawn or Building && !Combat.WarClientManager.TryGetInvader(t.thingIDNumber, out _));
+        }
+        if (target != null && Combat.WarClientManager.TryGetInvader(target.thingIDNumber, out _))
+            target = null;
+
+        if (cmd.ClickedThingIds.Count == 0 && target == null && cell.InBounds(map) && cell.Standable(map))
+        {
+            OrderGoto(map, pawns, cmd);
+            return;
+        }
+
+        var reply = new RemoteReplyPacket
+        {
+            RequestId = cmd.RequestId,
+            SettlementKey = cmd.SettlementKey,
+            TargetPlayerId = cmd.SenderPlayerId,
+            Success = true,
+            FloatMenuTitle = pawns.Count == 1 ? pawns[0].LabelShortCap : $"{pawns.Count} 名出征小人"
+        };
+
+        if (target != null && target.Spawned && !target.Position.Fogged(map))
+        {
+            bool hasRanged = pawns.Any(p => p.equipment?.PrimaryEq?.PrimaryVerb is { IsMeleeAttack: false });
+            if (hasRanged)
+            {
+                reply.MenuOptions.Add(new RemoteMenuOptionDto
+                {
+                    Label = $"射击 {target.LabelShortCap}",
+                    TargetId = target.thingIDNumber
+                });
+            }
+            reply.MenuOptions.Add(new RemoteMenuOptionDto
+            {
+                Label = $"近战攻击 {target.LabelShortCap}",
+                TargetId = target.thingIDNumber
+            });
+        }
+        if (cell.InBounds(map) && cell.Standable(map))
+        {
+            reply.MenuOptions.Add(new RemoteMenuOptionDto { Label = "移动到此处" });
+        }
+        RimSphereRuntime.Transport.Send(reply);
+    }
+
+    private static void HandleInvaderFloatMenuInvoke(Map map, List<Pawn> pawns, RemoteCommandPacket cmd)
+    {
+        if (cmd.Label == "移动到此处")
+        {
+            OrderGoto(map, pawns, cmd);
+            return;
+        }
+        Thing? target = null;
+        if (cmd.ClickedThingIds.Count == 1)
+        {
+            int tid = cmd.ClickedThingIds[0];
+            target = map.mapPawns.AllPawnsSpawned.FirstOrDefault(p => p.thingIDNumber == tid)
+                ?? map.listerThings.AllThings.FirstOrDefault(t => t.thingIDNumber == tid);
+        }
+        else
+        {
+            var cell = new IntVec3((int)cmd.ClickX, 0, (int)cmd.ClickZ);
+            if (cell.InBounds(map))
+                target = cell.GetThingList(map).FirstOrDefault(t =>
+                    t is Pawn or Building && !Combat.WarClientManager.TryGetInvader(t.thingIDNumber, out _));
+        }
+        if (target == null || !target.Spawned || target.Position.Fogged(map))
+        {
+            SendReply(cmd, false, "目标已离开视野或不可攻击。");
+            return;
+        }
+        bool wantRanged = cmd.Label.StartsWith("射击 ", StringComparison.Ordinal);
+        int ordered = 0;
+        foreach (var p in pawns)
+        {
+            if (!p.Spawned || p.Dead || p.Downed) continue;
+            bool canRanged = p.equipment?.PrimaryEq?.PrimaryVerb is { IsMeleeAttack: false };
+            var job = wantRanged && canRanged
+                ? JobMaker.MakeJob(JobDefOf.AttackStatic, target)
+                : JobMaker.MakeJob(JobDefOf.AttackMelee, target);
+            job.playerForced = true;
+            if (job.def == JobDefOf.AttackMelee)
+                job.locomotionUrgency = Verse.AI.LocomotionUrgency.Sprint;
+            p.jobs?.TryTakeOrderedJob(job, Verse.AI.JobTag.DraftedOrder);
+            ordered++;
+        }
+        SendReply(cmd, ordered > 0, ordered > 0 ? string.Empty : "没有可发起攻击的小人。");
+    }
+
+    private static List<RemoteGizmoDescriptor> BuildInvaderGizmos(Pawn pawn)
+    {
+        var list = new List<RemoteGizmoDescriptor>
+        {
+            new()
+            {
+                GizmoKey = "invader:attack",
+                Label = "攻击目标",
+                Description = "命令该出征小人射击或近战攻击指定目标。",
+                IconPath = RemoteGizmoIcons.Identify(TexCommand.Attack),
+                TargetMode = GizmoTargetMode.TargetThing,
+                Order = -20f
+            },
+            new()
+            {
+                GizmoKey = "invader:move",
+                Label = "移动到",
+                Description = "命令该出征小人快速移动到目标位置。",
+                IconPath = RemoteGizmoIcons.Identify(TexCommand.Draft),
+                TargetMode = GizmoTargetMode.TargetCell,
+                Order = -19f
+            }
+        };
+        if (pawn.abilities?.AllAbilitiesForReading is { Count: > 0 } abilities)
+        {
+            foreach (var ab in abilities)
+            {
+                if (ab?.def == null || ab.def.targetWorldCell) continue;
+                var targets = ab.def.verbProperties?.targetParams;
+                var mode = !ab.def.targetRequired
+                    ? GizmoTargetMode.Immediate
+                    : targets?.canTargetLocations != false
+                        ? GizmoTargetMode.TargetCell
+                        : targets.canTargetPawns && !targets.canTargetBuildings && !targets.canTargetItems
+                            ? GizmoTargetMode.TargetPawn
+                            : GizmoTargetMode.TargetThing;
+                list.Add(new RemoteGizmoDescriptor
+                {
+                    GizmoKey = "ability:" + ab.def.defName,
+                    Label = ab.def.LabelCap,
+                    Description = LimitText(ab.Tooltip, 1200),
+                    IconPath = ab.def.iconPath ?? string.Empty,
+                    TargetMode = mode,
+                    Disabled = !ab.CanCast,
+                    CooldownRemainingPct = ab.CooldownTicksTotal > 0
+                        ? Math.Clamp((float)ab.CooldownTicksRemaining / ab.CooldownTicksTotal, 0f, 1f) : 0f
+                });
+            }
+        }
+        return list;
+    }
+
+    private static void ExecuteInvaderTriggerGizmo(Map map, Pawn pawn, RemoteCommandPacket cmd)
+    {
+        if (cmd.Label == "invader:move")
+        {
+            OrderGoto(map, new List<Pawn> { pawn }, cmd);
+            return;
+        }
+        if (cmd.Label == "invader:attack")
+        {
+            Thing? target = cmd.ClickedThingIds.Count > 0
+                ? (map.mapPawns.AllPawnsSpawned.FirstOrDefault(p => p.thingIDNumber == cmd.ClickedThingIds[0])
+                   ?? map.listerThings.AllThings.FirstOrDefault(t => t.thingIDNumber == cmd.ClickedThingIds[0]))
+                : null;
+            if (target == null || !target.Spawned || target.Position.Fogged(map))
+            {
+                SendReply(cmd, false, "请指定视野内的有效敌对目标。");
+                return;
+            }
+            bool canRanged = pawn.equipment?.PrimaryEq?.PrimaryVerb is { IsMeleeAttack: false };
+            var job = canRanged
+                ? JobMaker.MakeJob(JobDefOf.AttackStatic, target)
+                : JobMaker.MakeJob(JobDefOf.AttackMelee, target);
+            job.playerForced = true;
+            if (!canRanged) job.locomotionUrgency = Verse.AI.LocomotionUrgency.Sprint;
+            pawn.jobs?.TryTakeOrderedJob(job, Verse.AI.JobTag.DraftedOrder);
+            SendReply(cmd, true, string.Empty);
+            return;
+        }
+        if (cmd.Label.StartsWith("ability:", StringComparison.Ordinal))
+        {
+            string defName = cmd.Label["ability:".Length..];
+            var ab = pawn.abilities?.AllAbilitiesForReading?.FirstOrDefault(a => a?.def?.defName == defName);
+            if (ab == null)
+            {
+                SendReply(cmd, false, "技能不存在或不可用。");
+                return;
+            }
+            LocalTargetInfo target = new(pawn);
+            if (ab.def.targetRequired)
+            {
+                if (cmd.ClickedThingIds.Count > 0)
+                {
+                    Thing? thing = map.listerThings.AllThings.FirstOrDefault(t => t.thingIDNumber == cmd.ClickedThingIds[0]);
+                    if (thing == null || !thing.Spawned || thing.Map != map)
+                    {
+                        SendReply(cmd, false, "目标已离开地图。");
+                        return;
+                    }
+                    target = new LocalTargetInfo(thing);
+                }
+                else
+                {
+                    var cell = new IntVec3((int)cmd.ClickX, 0, (int)cmd.ClickZ);
+                    if (!cell.InBounds(map))
+                    {
+                        SendReply(cmd, false, "请重新选择有效目标。");
+                        return;
+                    }
+                    target = new LocalTargetInfo(cell);
+                }
+            }
+            if (!ab.CanQueueCast || !ab.CanApplyOn(target))
+            {
+                SendReply(cmd, false, "技能或目标当前不可用。");
+                return;
+            }
+            ab.QueueCastingJob(target, LocalTargetInfo.Invalid);
+            SendReply(cmd, true, string.Empty);
+            return;
+        }
+        SendReply(cmd, false, "不支持的出征指令。");
     }
 
     private static void SendReply(RemoteCommandPacket cmd, bool success, string message)

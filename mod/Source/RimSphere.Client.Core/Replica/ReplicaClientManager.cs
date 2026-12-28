@@ -925,9 +925,8 @@ public static partial class ReplicaClientManager
             }
             RoofDef? rf = roofCache[Math.Min(snap.RoofGrid[i], (ushort)(roofCache.Length - 1))];
             if (map.roofGrid.RoofAt(c) != rf) map.roofGrid.SetRoof(c, rf);
-            if (i < snap.FogGrid.Length && snap.FogGrid[i] != 0)
-                map.fogGrid?.Refog(CellRect.SingleCell(c));
         }
+        ReplicaFogSync.ApplySnapshotFog(map, snap.FogGrid);
         if (ModsConfig.OdysseyActive && snap.HostRenderWorld && map.Biome?.inVacuum == true)
         {
             try { map.GetComponent<VacuumComponent>()?.RebuildData(); }
@@ -1378,6 +1377,16 @@ public static partial class ReplicaClientManager
             sumX += snap.PawnStates[i].X;
             sumZ += snap.PawnStates[i].Z;
             count++;
+        }
+
+        if (count == 0 && snap.PawnStates.Count > 0)
+        {
+            for (int i = 0; i < snap.PawnStates.Count; i++)
+            {
+                sumX += snap.PawnStates[i].X;
+                sumZ += snap.PawnStates[i].Z;
+                count++;
+            }
         }
 
         if (count == 0) return map.Center;

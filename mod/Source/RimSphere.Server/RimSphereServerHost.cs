@@ -2626,8 +2626,8 @@ public sealed partial class RimSphereServerHost : IAsyncDisposable
                 Code = "EMERGENCY_RECALL_OK",
                 Message = recalled.Count > 0
                     ? $"Emergency recall succeeded for {recalled.Count} pawn(s); remote host copies marked for automatic revocation."
-                    : "No eligible away pawns found for recall.",
-                IsWarning = recalled.Count == 0
+                    : "小人状态已解锁，可安全在本地恢复归队。",
+                IsWarning = false
             });
             return;
         }
@@ -2791,7 +2791,7 @@ public sealed partial class RimSphereServerHost : IAsyncDisposable
             return;
         }
 
-        if (Database.HasActivePawnsAtSettlement(attacker.PlayerId, req.TargetSettlementKey))
+        if (Database.HasFriendlySupportPawnsAtSettlement(attacker.PlayerId, req.TargetSettlementKey))
         {
             SendWarRejected(attacker, req.ClientNonce, "你仍有支援小人在对方基地，请先召回后再发起进攻。");
             return;
@@ -2905,10 +2905,13 @@ public sealed partial class RimSphereServerHost : IAsyncDisposable
             battle.Phase = report.FinalPhase;
         }
 
+        if (report.DeadPawnUids.Count > 0)
+            Database.ReleaseSettledWarPawns(battle.AttackerPlayerId, report.DeadPawnUids);
+
         // Apply post-battle shield to prevent chain-raiding the defender.
         Database.SetSettlementProtection(battle.SettlementKey, Config.PostBattleProtectionHours);
 
-        BroadcastBattleStatus(battle, report.Summary);
+        BroadcastBattleStatus(battle, report.Summary, deadPawnUids: report.DeadPawnUids, capturedPawnUids: report.CapturedPawnUids);
         BroadcastSettlementList();
     }
 
@@ -3009,7 +3012,8 @@ public sealed partial class RimSphereServerHost : IAsyncDisposable
         }
     }
 
-    private void BroadcastBattleStatus(ActiveWarBattle battle, string summary, int graceSec = 0)
+    private void BroadcastBattleStatus(ActiveWarBattle battle, string summary, int graceSec = 0,
+        List<string>? deadPawnUids = null, List<string>? capturedPawnUids = null)
     {
         var pkt = new WarBattleStatusPacket
         {
@@ -3021,7 +3025,9 @@ public sealed partial class RimSphereServerHost : IAsyncDisposable
             DefenderName = battle.DefenderName,
             TargetSettlementKey = battle.SettlementKey,
             GraceSecondsRemaining = graceSec,
-            Summary = summary
+            Summary = summary,
+            DeadPawnUids = deadPawnUids ?? new List<string>(),
+            CapturedPawnUids = capturedPawnUids ?? new List<string>()
         };
 
         if (_sessionsByPlayerId.TryGetValue(battle.AttackerPlayerId, out var a)) a.Connection.TryEnqueue(pkt);

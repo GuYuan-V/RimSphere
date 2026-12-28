@@ -17,6 +17,12 @@ public static partial class RemoteControlHost
         bool ground = cell.InBounds(map) && cell.Standable(map) && !cell.GetThingList(map).Any(t =>
             t is Pawn or Building or Blueprint or Frame || t.def.category == ThingCategory.Item ||
             t is Plant plant && plant.def.plant?.IsTree == true);
+        if (pawns.Count > 0 && pawns.All(p => Combat.WarClientManager.TryGetInvader(p.thingIDNumber, out _)) &&
+            cmd.ClickedThingIds.Count == 0 && ground)
+        {
+            OrderGoto(map, pawns, cmd);
+            return true;
+        }
         if (!RemoteGotoInput.ShouldMove(cmd.IntValue, pawns.Count, pawns.Any(p => p.Drafted),
                 opts.Where(o => o != null).Select(o => (o.Disabled, o.isGoto, o.autoTakeable)), ground)) return false;
 
@@ -53,7 +59,18 @@ public static partial class RemoteControlHost
         var orders = new List<(Pawn Pawn, IntVec3 Cell)>();
         foreach (var pawn in pawns.OrderBy(p => cmd.PawnIds.IndexOf(p.thingIDNumber)))
         {
-            if (!pawn.Spawned || pawn.Map != map || !pawn.Drafted || pawn.Downed || pawn.Dead ||
+            bool isInvader = Combat.WarClientManager.TryGetInvader(pawn.thingIDNumber, out _);
+            if (!pawn.Spawned || pawn.Map != map || pawn.Downed || pawn.Dead) continue;
+            if (isInvader)
+            {
+                if (!pawn.CanReach(root, Verse.AI.PathEndMode.OnCell, Danger.Deadly)) continue;
+                var invDest = CellFinder.StandableCellNear(root, map, 4f);
+                if (!invDest.IsValid || used.Contains(invDest)) invDest = root;
+                used.Add(invDest);
+                orders.Add((pawn, invDest));
+                continue;
+            }
+            if (!pawn.Drafted ||
                 !FloatMenuMakerMap.ShouldGenerateFloatMenuForPawn(pawn).Accepted ||
                 !FloatMenuOptionProvider_DraftedMove.PawnCanGoto(pawn, root).Accepted) continue;
             bool Available(IntVec3 c) => !used.Contains(c) && (!ModsConfig.BiotechActive ||
@@ -66,11 +83,19 @@ public static partial class RemoteControlHost
         }
         if (orders.Count == 0)
         {
-            SendReply(cmd, false, "没有能到达该位置的已征召角色。");
+            SendReply(cmd, false, "没有能到达该位置的可操控角色。");
             return;
         }
         foreach (var (pawn, dest) in orders)
         {
+            if (Combat.WarClientManager.TryGetInvader(pawn.thingIDNumber, out _))
+            {
+                var job = JobMaker.MakeJob(JobDefOf.Goto, dest);
+                job.playerForced = true;
+                job.locomotionUrgency = Verse.AI.LocomotionUrgency.Sprint;
+                pawn.jobs?.TryTakeOrderedJob(job, Verse.AI.JobTag.DraftedOrder);
+                continue;
+            }
             var previous = QueueGotoFor;
             try
             {
