@@ -31,6 +31,7 @@ public sealed partial class RimSphereSettings : ModSettings
     public bool ShowPlayerSelections = true;
     public bool ShareWorldPointers = true;
     public bool ShowChatPopups = true;
+    public bool VerboseDiagnosticLogs = false;
     public float OnlineHudPosX = -1f;
     public float OnlineHudPosY = -1f;
     public List<string> BlockedCoopPlayers = new();
@@ -64,6 +65,7 @@ public sealed partial class RimSphereSettings : ModSettings
         Scribe_Values.Look(ref ShowPlayerSelections, "showPlayerSelections", true);
         Scribe_Values.Look(ref ShareWorldPointers, "shareWorldPointers", true);
         Scribe_Values.Look(ref ShowChatPopups, "showChatPopups", true);
+        Scribe_Values.Look(ref VerboseDiagnosticLogs, "verboseDiagnosticLogs", false);
         Scribe_Values.Look(ref OnlineHudPosX, "onlineHudPosX", -1f);
         Scribe_Values.Look(ref OnlineHudPosY, "onlineHudPosY", -1f);
         Scribe_Collections.Look(ref BlockedCoopPlayers, "blockedCoopPlayers", LookMode.Value);
@@ -166,7 +168,7 @@ public sealed class RimSphereMod : Mod
         LongEventHandler.ExecuteWhenFinished(Client.Compat.ModContentIndex.Begin);
         LongEventHandler.ExecuteWhenFinished(() => Settings.SyncSteamDefaults(writeIfChanged: true));
         AppDomain.CurrentDomain.ProcessExit += (_, _) => RimSphereRuntime.StopLocalDedicatedServer();
-        RimSphereLog.Info("CLIENT", $"星环共境 v0.1.3 loaded (RimWorld {VersionControl.CurrentVersionStringWithRev}, Protocol v{RimSphere.Protocol.ProtocolConstants.ProtocolVersion})");
+        RimSphereLog.Info("CLIENT", $"星环共境 v0.1.3.1 loaded (RimWorld {VersionControl.CurrentVersionStringWithRev}, Protocol v{RimSphere.Protocol.ProtocolConstants.ProtocolVersion})");
     }
 
     private static void DiscoverExternalCompatModules()
@@ -271,6 +273,7 @@ public sealed class RimSphereMod : Mod
         list.CheckboxLabeled(en ? "Show other players’ selections" : "显示队友的选中框和名字", ref Settings.ShowPlayerSelections);
         list.CheckboxLabeled(en ? "Share world map pointers with other players" : "与同服玩家互相显示世界地图指针", ref Settings.ShareWorldPointers);
         list.CheckboxLabeled(en ? "Show chat notifications" : "收到聊天消息时弹出提示", ref Settings.ShowChatPopups);
+        list.CheckboxLabeled(en ? "Verbose network diagnostic logs" : "输出详细联机诊断日志", ref Settings.VerboseDiagnosticLogs);
         _settingsHeight = list.CurHeight + 8f;
         list.End();
         Widgets.EndScrollView();

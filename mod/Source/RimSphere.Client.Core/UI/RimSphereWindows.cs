@@ -1604,9 +1604,18 @@ public sealed class RimSphereMainTabWindow : MainTabWindow
 
         Rect topBar = new Rect(inner.x, inner.y, inner.width, 30f);
         Text.Anchor = TextAnchor.MiddleLeft;
-        Widgets.Label(new Rect(topBar.x, topBar.y, topBar.width - 246f, topBar.height),
+        Widgets.Label(new Rect(topBar.x, topBar.y, Math.Max(80f, topBar.width - 344f), topBar.height),
             $"共 {snapshot.Count} 条记录（错误 {errCount} 条）｜ 包含客户端与内嵌服务端日志");
         Text.Anchor = TextAnchor.UpperLeft;
+
+        bool verbose = RimSphereMod.Settings.VerboseDiagnosticLogs;
+        bool nextVerbose = verbose;
+        Widgets.CheckboxLabeled(new Rect(topBar.xMax - 336f, topBar.y + 3f, 90f, 24f), "详细日志", ref nextVerbose);
+        if (nextVerbose != verbose)
+        {
+            RimSphereMod.Settings.VerboseDiagnosticLogs = nextVerbose;
+            RimSphereMod.Settings.Write();
+        }
 
         if (Widgets.ButtonText(new Rect(topBar.xMax - 238f, topBar.y + 1f, 134f, 26f), "复制全部日志"))
         {
@@ -1640,7 +1649,8 @@ public sealed class RimSphereMainTabWindow : MainTabWindow
             float totalH = 6f;
             foreach (var e in snapshot)
             {
-                string line = $"[{e.Timestamp}] [{e.Level}] [{e.Source}] {e.Message}";
+                string msg = e.Count > 1 ? $"{e.Message}（×{e.Count}）" : e.Message;
+                string line = $"[{e.Timestamp}] [{e.Level}] [{e.Source}] {msg}";
                 float h = Math.Max(18f, Text.CalcHeight(line, textWidth) + 2f);
                 Color color = e.Level == "ERR" ? new Color(1f, 0.55f, 0.52f)
                             : e.Level == "WARN" ? new Color(1f, 0.85f, 0.45f)

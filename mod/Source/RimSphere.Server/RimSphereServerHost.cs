@@ -104,6 +104,7 @@ public sealed partial class RimSphereServerHost : IAsyncDisposable
     private int _lastAdvertisedPort;
     private string _lastAdvertisedUrl = string.Empty;
     private bool _lastDirectoryWarned;
+    private string _lastDirectoryHeartbeatError = string.Empty;
     private readonly DateTimeOffset _startedAtUtc = DateTimeOffset.UtcNow;
     private long _historicalWireSent;
     private long _historicalWireRecv;
@@ -112,6 +113,8 @@ public sealed partial class RimSphereServerHost : IAsyncDisposable
     private long _chatSeq;
     private readonly object _logLock = new();
     private readonly List<string> _logRing = new();
+    private string _lastLogRaw = string.Empty;
+    private int _lastLogCount;
 
     public ServerConfig Config { get; }
     public ServerDatabase Database { get; }
@@ -130,13 +133,25 @@ public sealed partial class RimSphereServerHost : IAsyncDisposable
         Action<string> sink = log ?? Console.WriteLine;
         _log = msg =>
         {
-            string line = $"[{DateTime.Now:HH:mm:ss}] {msg}";
+            string normalized = msg ?? string.Empty;
+            bool folded = false;
             lock (_logLock)
             {
-                _logRing.Add(line);
-                if (_logRing.Count > 300) _logRing.RemoveAt(0);
+                if (_logRing.Count > 0 && string.Equals(_lastLogRaw, normalized, StringComparison.Ordinal))
+                {
+                    _lastLogCount++;
+                    _logRing[^1] = $"[{DateTime.Now:HH:mm:ss}] {normalized} (×{_lastLogCount})";
+                    folded = true;
+                }
+                else
+                {
+                    _lastLogRaw = normalized;
+                    _lastLogCount = 1;
+                    _logRing.Add($"[{DateTime.Now:HH:mm:ss}] {normalized}");
+                    if (_logRing.Count > 300) _logRing.RemoveAt(0);
+                }
             }
-            sink(msg);
+            if (!folded) sink(normalized);
         };
         Database = new ServerDatabase(config.DatabasePath);
         config.SaveQuotaMiB = Math.Clamp(config.SaveQuotaMiB,0,131072);
@@ -467,7 +482,15 @@ public sealed partial class RimSphereServerHost : IAsyncDisposable
             if (normUrl.Length > 0 && !PointsToLocalDirectory(normUrl, req.PublicHost))
             {
                 var (ok, detail) = await PublicDirectoryClient.SendHeartbeatAsync(normUrl, req, _cts.Token).ConfigureAwait(false);
-                if (!ok) _log($"[RimSphere.Directory] Heartbeat to {normUrl} failed: {detail}");
+                if (ok)
+                {
+                    _lastDirectoryHeartbeatError = string.Empty;
+                }
+                else if (!string.Equals(_lastDirectoryHeartbeatError, detail, StringComparison.Ordinal))
+                {
+                    _lastDirectoryHeartbeatError = detail;
+                    _log($"[RimSphere.Directory] Heartbeat to {normUrl} failed: {detail}");
+                }
             }
             return;
         }
@@ -978,7 +1001,8 @@ public sealed partial class RimSphereServerHost : IAsyncDisposable
                     RateLimiter = new TokenBucketRateLimiter(Config.MaxPacketsPerSecond, Config.MaxBurstPackets)
                 };
                 _allConnections[session.Connection.ConnectionId] = session;
-                _log($"[RimSphere.Server] Incoming TCP connection from {session.Connection.RemoteEndpoint}");
+                if (Config.VerboseLogs)
+                    _log($"[RimSphere.Server] Incoming TCP connection from {session.Connection.RemoteEndpoint}");
                 // Always enter the cleanup path even if shutdown races the accept.
                 session.Handler = Task.Run(async () =>
                 {
@@ -1007,8 +1031,8 @@ public sealed partial class RimSphereServerHost : IAsyncDisposable
         {
             var stats = session.Connection.Telemetry.GetSnapshot();
             var (queue, write, pending) = session.Connection.ReadSendPeaks();
-            if (queue >= 125 || write >= 125 || pending >= 125 || peakPing >= 250 ||
-                stats.DroppedStaleReplicaFrames != dropped || stats.CoalescedReplicaFrames != combined)
+            if (Config.VerboseLogs && (queue >= 125 || write >= 125 || pending >= 125 || peakPing >= 250 ||
+                stats.DroppedStaleReplicaFrames != dropped || stats.CoalescedReplicaFrames != combined))
                 _log($"[RimSphere.Server] 转发 {session.Connection.ConnectionId} 本段往返最高 {peakPing} ms，地图排队最长 {queue} ms，写入最长 {write} ms，当前写入已等待 {pending} ms，合并 {stats.CoalescedReplicaFrames - combined}，跳过 {stats.DroppedStaleReplicaFrames - dropped}。");
             dropped = stats.DroppedStaleReplicaFrames;
             combined = stats.CoalescedReplicaFrames;
@@ -1075,7 +1099,15 @@ public sealed partial class RimSphereServerHost : IAsyncDisposable
         }
         catch (Exception ex)
         {
-            _log($"[RimSphere.Server] Client error ({session.Connection.RemoteEndpoint}): {ex.Message}");
+            if (ex is IOException or System.Net.Sockets.SocketException or System.Net.WebSockets.WebSocketException)
+            {
+                if (Config.VerboseLogs)
+                    _log($"[RimSphere.Server] Client disconnect ({session.Connection.RemoteEndpoint}): {ex.Message}");
+            }
+            else
+            {
+                _log($"[RimSphere.Server] Client error ({session.Connection.RemoteEndpoint}): {ex.Message}");
+            }
         }
         finally
         {
@@ -1092,7 +1124,7 @@ public sealed partial class RimSphereServerHost : IAsyncDisposable
                         DropSessionViews(session);
                 }
                 BroadcastPlayerList();
-                _log($"[RimSphere.Server] Player '{session.DisplayName}' ({session.PlayerId}) disconnected.");
+                _log($"[RimSphere.Server] 玩家「{session.DisplayName}」已断开。");
             }
             var endStats = session.Connection.Telemetry.GetSnapshot();
             Interlocked.Add(ref _historicalWireSent, endStats.TotalWireSent);
@@ -1239,7 +1271,7 @@ public sealed partial class RimSphereServerHost : IAsyncDisposable
             }
             _sessionsByPlayerId[session.PlayerId] = session;
         }
-        _log($"[RimSphere.Server] Player '{session.DisplayName}' ({session.PlayerId}, mode={session.Mode}) connected from {session.Connection.RemoteEndpoint}");
+        _log($"[RimSphere.Server] 玩家「{session.DisplayName}」已连接（{session.Mode}，{session.Connection.RemoteEndpoint}）");
 
         byte[] ticket = [];
         if (_motion != null && hello.SupportsMotionPreview)

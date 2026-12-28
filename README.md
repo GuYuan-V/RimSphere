@@ -2,11 +2,11 @@
 
 RimWorld 1.7 联机模组。你可以和朋友一起经营一个殖民地，也可以在同一颗星球上各自建家。共管时，拥有存档的玩家负责运行殖民地，其他人通过游戏里的面板一起操作。
 
-[下载游戏模组](https://github.com/GuYuan-V/RimSphere/releases/download/v0.1.3/RimSphere_v0.1.3_RW1.7.zip) · [Windows 与 Linux 独立服务端](https://github.com/GuYuan-V/RimSphere/releases/tag/v0.1.3) · [部署与管理](mod/Server/README.md)
+[下载游戏模组](https://github.com/GuYuan-V/RimSphere/releases/download/v0.1.3.1/RimSphere_v0.1.3.1_RW1.7.zip) · [Windows 与 Linux 独立服务端](https://github.com/GuYuan-V/RimSphere/releases/tag/v0.1.3.1) · [部署与管理](mod/Server/README.md)
 
 ## Linux 一键安装
 
-适用于 Linux x86-64（glibc、systemd），需要 Bash、curl、tar、sha256sum 和 Python 3.9+。新服务器任选一条命令执行。脚本直接下载 v0.1.3 服务端，校验 SHA-256 后安装，无需查询 GitHub API。
+适用于 Linux x86-64（glibc、systemd），需要 Bash、curl、tar、sha256sum 和 Python 3.9+。新服务器任选一条命令执行。脚本直接下载 v0.1.3.1 服务端，校验 SHA-256 后安装，无需查询 GitHub API。
 
 **GitHub 直连**
 
@@ -17,7 +17,7 @@ curl -fsSL https://raw.githubusercontent.com/GuYuan-V/RimSphere/main/install.sh 
 **加速下载**
 
 ```bash
-curl -fsSL --retry 2 https://gh-proxy.com/https://raw.githubusercontent.com/GuYuan-V/RimSphere/v0.1.3/install.sh -o rimsphere-install.sh && echo "25dec8ad504e4415956d075a539d500b4080da3b3d69889a105bad84655b69c8  rimsphere-install.sh" | sha256sum -c - && sudo bash rimsphere-install.sh install fast
+curl -fsSL --retry 2 https://gh-proxy.com/https://raw.githubusercontent.com/GuYuan-V/RimSphere/v0.1.3.1/install.sh -o rimsphere-install.sh && echo "e68a97a181b882d1c133bd0993f3f3db97cc7f68a3ac9b94090f0dbb3fa40e87  rimsphere-install.sh" | sha256sum -c - && sudo bash rimsphere-install.sh install fast
 ```
 
 安装后输入 `sudo rimsphere` 打开全局菜单。选 **4** 管理游戏端口和上传人数，选 **5 → 1** 开启网页面板并设置用户名、密码和端口。日后用 `sudo rimsphere update` 检查更新。在线检查依赖 GitHub API，若遇限流可在菜单中选离线更新。
@@ -34,6 +34,8 @@ curl -fsSL --retry 2 https://gh-proxy.com/https://raw.githubusercontent.com/GuYu
 4. 房主在批准时选择权限，加入后可在「总览与聊天」的玩家名字旁调整。开发者工具需要房主单独授权。管理员可带着开发者模式登录受限服务器，操作他人存档仍需授权。具体范围见[共管权限](mod/Server/README.md#共管权限)。
 
 从主菜单重返自己建的殖民地，选择「我的殖民地（继续或新建）」并连接原服务器。自由模式会列出本服本地存档，点击「继续」即可。换过地址或旧档没有记录地址时，点「手动选择本地存档」。严格模式下如果已有批准版，确认载入服务器版本即可。
+
+**v0.1.3.1 更新亮点**：精简客户端、房主与服务端的冗余连接与周期诊断日志，新增连续重复日志自动折叠（`×N`）、日志页与模组设置中的「详细日志」开关，以及服务端 `/verboselog on|off` 指令（默认关闭，排查问题时按需开启）。
 
 **v0.1.3 更新亮点**：严格联机档新增本地校验缓存，重连时存档未变可免下载直接载入；共管模组不一致时支持备份并一键对齐房主模组顺序后重启；商队交易改为驱动原版交易窗口，兼容常见排序、搜索及交易辅助界面；补齐非玩家角色派系/敌对关系、购买/驯服动物阵营与训练状态、双向改名、局中新出生婴儿/新成员完整数据同步，以及定时激活器/机械集群等非玩家功能建筑的按需状态说明。同时包含地块独占、门的保持敞开、野生动物标记与短暂掉线 30 秒只读保留重连。详见[共管同步与重连](mod/Server/README.md#共管同步与重连)与[离线据点与攻防](mod/Server/README.md#离线据点与攻防)。
 

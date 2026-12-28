@@ -671,7 +671,7 @@ public static partial class ReplicaClientManager
                     catch { }
                 }
             }
-            RimSphereLog.Info("REPLICA", $"已清理镜像地图初始化残留物体 {strayThings.Count} 个，确保与房主画面完全一致。");
+            RimSphereLog.Diagnostic("REPLICA", $"已清理镜像地图初始化残留物体 {strayThings.Count} 个，确保与房主画面完全一致。");
         }
         map.fogGrid?.ClearAllFog();
 
@@ -779,7 +779,7 @@ public static partial class ReplicaClientManager
                     if (list[i] != null)
                         unpackedColonists[snap.ColonistScribeThingIds[i]] = list[i];
                 }
-                RimSphereLog.Info("REPLICA", $"已还原房主 {unpackedColonists.Count} 名殖民者完整外观与基因。");
+                RimSphereLog.Diagnostic("REPLICA", $"已还原房主 {unpackedColonists.Count} 名殖民者完整外观与基因。");
             }
             catch (Exception ex)
             {
@@ -812,7 +812,7 @@ public static partial class ReplicaClientManager
             _spawningPawns = false;
             int expected = snap.Pawns.Count(look => IsPlayerHumanlike(snap, look));
             int registered = map.mapPawns.FreeColonistsSpawned.Count(p => PuppetsByLocalPawn.ContainsKey(p));
-            RimSphereLog.Info("REPLICA", $"镜像人物就绪 {PuppetsByRemoteId.Count}/{snap.Pawns.Count}，殖民者在册 {registered}/{expected}，待同步 {LoadingDeltas.Count} 帧，房主速度 {HostSpeed}。");
+            RimSphereLog.Diagnostic("REPLICA", $"镜像人物就绪 {PuppetsByRemoteId.Count}/{snap.Pawns.Count}，殖民者在册 {registered}/{expected}，待同步 {LoadingDeltas.Count} 帧，房主速度 {HostSpeed}。");
             if (Find.UIRoot is UIRoot_Play play && play.mapUI != null)
             {
                 play.mapUI.colonistBar?.MarkColonistsDirty();
@@ -1001,8 +1001,8 @@ public static partial class ReplicaClientManager
         }
         if (Time.realtimeSinceStartup >= _nextReport)
         {
-            RimSphereLog.Info("REPLICA", $"本段处理 {_framesSinceReport} 帧（暂停 {_pausedFrames}），主连接收包最长间隔 {Inbox.PeakIntervalMs} ms，收件排队最长 {Inbox.PeakQueueMs} ms，运行中移动间隔 {_peakRunningGapMs:0} ms，房主帧时间差 {_peakHostGapMs:0} ms，客机主线程 {_peakViewerFrameMs:0} ms，往返 {RimSphereRuntime.Transport.PingMs} ms，移动快传 {UsingPreview}（累计 {PreviewCount}），抖动 {Playback.JitterMs:0} ms，目标缓冲 {Playback.BufferMs:0} ms，主连接序号间隔累计 {SkippedFrames}，本机合并 {Inbox.Coalesced}，过期折叠 {Inbox.Retired}，敌对 {PuppetsByRemoteId.Values.Count(p => ReplicaHostilityFlags.IsHostile(p.Flags))}。");
-            RimSphereLog.Info("REPLICA", $"移动绘制 快传最长间隔 {_peakPreviewGap} ms，有路线的位置 {_routed} 次，屏内行走 {_draws} 人帧，其中相邻帧同位置 {_still}，沿路线续画 {_extending}，路线用尽或无速度 {_waiting}，坐标模式 {_coordinateDraws}，其中位置未变 {_coordinateStill}，已到末点 {_coordinateEmpty}，断档平滑恢复 {_recoveries} 次。");
+            RimSphereLog.Diagnostic("REPLICA", $"本段处理 {_framesSinceReport} 帧（暂停 {_pausedFrames}），主连接收包最长间隔 {Inbox.PeakIntervalMs} ms，收件排队最长 {Inbox.PeakQueueMs} ms，运行中移动间隔 {_peakRunningGapMs:0} ms，房主帧时间差 {_peakHostGapMs:0} ms，客机主线程 {_peakViewerFrameMs:0} ms，往返 {RimSphereRuntime.Transport.PingMs} ms，移动快传 {UsingPreview}（累计 {PreviewCount}），抖动 {Playback.JitterMs:0} ms，目标缓冲 {Playback.BufferMs:0} ms，主连接序号间隔累计 {SkippedFrames}，本机合并 {Inbox.Coalesced}，过期折叠 {Inbox.Retired}，敌对 {PuppetsByRemoteId.Values.Count(p => ReplicaHostilityFlags.IsHostile(p.Flags))}。");
+            RimSphereLog.Diagnostic("REPLICA", $"移动绘制 快传最长间隔 {_peakPreviewGap} ms，有路线的位置 {_routed} 次，屏内行走 {_draws} 人帧，其中相邻帧同位置 {_still}，沿路线续画 {_extending}，路线用尽或无速度 {_waiting}，坐标模式 {_coordinateDraws}，其中位置未变 {_coordinateStill}，已到末点 {_coordinateEmpty}，断档平滑恢复 {_recoveries} 次。");
             _coordinateDraws = _coordinateStill = _coordinateEmpty = _recoveries = 0;
             _peakPreviewGap = 0;
             _routed = _draws = _still = _extending = _waiting = 0;
@@ -1101,7 +1101,7 @@ public static partial class ReplicaClientManager
                     puppet.LocalPawn.Position != new IntVec3((int)pd.X, 0, (int)pd.Z))
                 {
                     _loggedMovement = true;
-                    RimSphereLog.Info("REPLICA", $"已应用房主人物移动，帧 {batch.Sequence}，tick {batch.HostTicksGame}。");
+                    RimSphereLog.Diagnostic("REPLICA", $"已应用房主人物移动，帧 {batch.Sequence}，tick {batch.HostTicksGame}。");
                 }
                 UpdatePuppet(map, puppet, pd, frameMs);
             }

@@ -909,9 +909,9 @@ public static class ReplicaHostSampler
         if (session.ReportAtMs == 0) session.ReportAtMs = now + 15000;
         if (now < session.ReportAtMs) return;
         var stats = RimSphereRuntime.Transport.Telemetry;
-        RimSphereLog.Info("REPLICA", $"房主本段采样 {session.Samples} 次，运行中最长间隔 {session.LongestIntervalMs} ms，最长采样及入队 {session.LongestWorkMs:0.0} ms，最新序号 {session.Sequence}，本机累计合并 {stats.CoalescedReplicaFrames}，跳过 {stats.DroppedStaleReplicaFrames}，路线校准 {session.Routed}，沿原路省去 {session.Deferred} 次位置更新。");
-        RimSphereLog.Info("REPLICA", $"移动自动切换 坐标更新 {session.Coordinates}，按流量回退 {session.SwitchedCost}，位置偏差 {session.SwitchedError}（最大 {session.MaxPredictionError:0.00} 格），方向或步速不稳 {session.SwitchedTurn}，无可用路线 {session.SwitchedBlock}，恢复路线 {session.Recovered}。");
-        RimSphereLog.Info("REPLICA", $"镜头缓冲 {(session.UsingViews ? "开启" : "全图更新")}，本段省去 {session.Reduced} 次远处位置更新，提高频率 {session.Promoted} 次。");
+        RimSphereLog.Diagnostic("REPLICA", $"房主本段采样 {session.Samples} 次，运行中最长间隔 {session.LongestIntervalMs} ms，最长采样及入队 {session.LongestWorkMs:0.0} ms，最新序号 {session.Sequence}，本机累计合并 {stats.CoalescedReplicaFrames}，跳过 {stats.DroppedStaleReplicaFrames}，路线校准 {session.Routed}，沿原路省去 {session.Deferred} 次位置更新。");
+        RimSphereLog.Diagnostic("REPLICA", $"移动自动切换 坐标更新 {session.Coordinates}，按流量回退 {session.SwitchedCost}，位置偏差 {session.SwitchedError}（最大 {session.MaxPredictionError:0.00} 格），方向或步速不稳 {session.SwitchedTurn}，无可用路线 {session.SwitchedBlock}，恢复路线 {session.Recovered}。");
+        RimSphereLog.Diagnostic("REPLICA", $"镜头缓冲 {(session.UsingViews ? "开启" : "全图更新")}，本段省去 {session.Reduced} 次远处位置更新，提高频率 {session.Promoted} 次。");
         session.Reduced = session.Promoted = 0;
         session.Deferred = session.Routed = session.Coordinates = 0;
         session.SwitchedCost = session.SwitchedError = session.SwitchedTurn = session.SwitchedBlock = session.Recovered = 0;
@@ -1124,7 +1124,7 @@ public static class ReplicaHostSampler
             }
 
             string targetDesc = string.IsNullOrEmpty(targetViewerId) ? "all-friendly" : targetViewerId;
-            RimSphereLog.Info("REPLICA", $"已发送基地快照 #{snapId}（{encoded.Length:N0} B 原始，迷雾={isHostileFogged}，{chunks.Count} 片，{outboundSnap.Things.Count} 物体，跳过装饰野草={skippedGroundcover}，{outboundSnap.Pawns.Count} 小人）-> {targetDesc}");
+            RimSphereLog.Diagnostic("REPLICA", $"已发送基地快照 #{snapId}（{encoded.Length:N0} B 原始，迷雾={isHostileFogged}，{chunks.Count} 片，{outboundSnap.Things.Count} 物体，跳过装饰野草={skippedGroundcover}，{outboundSnap.Pawns.Count} 小人）-> {targetDesc}");
         }
         catch (Exception ex)
         {

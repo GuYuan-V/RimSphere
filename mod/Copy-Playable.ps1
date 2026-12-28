@@ -1,9 +1,10 @@
-# Runtime manifest shared by local installs and player archives. Never enumerate
+﻿# Runtime manifest shared by local installs and player archives. Never enumerate
 # Server/ recursively: it may also contain a live database, operator settings and logs.
 function Get-RimSpherePlayableFiles {
     $files = @(
         'LoadFolders.xml'
         'About/About.xml'
+        'About/Preview.png'
         'Common/Defs/RimSphere_Defs.xml'
         'Common/Languages/ChineseSimplified (简体中文)/Keyed/RimSphere.xml'
         'Common/Languages/English/Keyed/RimSphere.xml'

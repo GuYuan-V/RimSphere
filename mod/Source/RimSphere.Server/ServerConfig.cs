@@ -41,6 +41,7 @@ public sealed class ServerConfig
         set { lock (SettingsGate) if (_panelPassword != value) { _panelPassword = value ?? ""; PanelAccountRevision++; } }
     }
     public bool EnableMotionPreview { get; set; } = true;
+    public bool VerboseLogs { get; set; } = false;
     public int LanDiscoveryPort { get; set; } = 25671;
     public bool StrictSaves { get; set; }
     public int SaveQuotaMiB { get; set; }

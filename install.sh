@@ -4,8 +4,8 @@ set -euo pipefail
 export PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin:$PATH
 action=${1:-install}
 source_mode=${2:-direct}
-version=0.1.3
-digest=c4b4a3d816253fb1f3d9d3b7d796df67985265aad38a12f03f61fbea23a21be8
+version=0.1.3.1
+digest=8495bba9c076c02dc9ea38e1735959427e55665cc95bdebd2c89a2493e4c9df0
 asset="RimSphere-Server-CLI-v$version-linux-x64.tar.gz"
 url="https://github.com/GuYuan-V/RimSphere/releases/download/v$version/$asset"
 
@@ -26,7 +26,7 @@ case "$action" in
             current=/opt/rimsphere/current/VERSION
             [[ -f $current ]] || { echo '未找到托管安装。' >&2; exit 1; }
             case "$(<"$current")" in
-                6.33|6.34|6.35|0.1.0|0.1.1|0.1.2) ;;
+                6.33|6.34|6.35|0.1.0|0.1.1|0.1.2|0.1.3) ;;
                 "$version") echo "已安装 v$version"; exit 0 ;;
                 *) echo '请使用 sudo rimsphere update 更新，避免意外降级。' >&2; exit 1 ;;
             esac

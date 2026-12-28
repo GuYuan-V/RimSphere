@@ -261,7 +261,7 @@ public static class RimSphereRuntime
                 ActiveMods = activeMods
             };
 
-            RimSphereLog.Info("CLIENT", $"正在连接 {host}:{port}（玩家={hello.DisplayName}，模式={mode}，Mod={activeMods.Count}，场景={Current.ProgramState}）");
+            RimSphereLog.Diagnostic("CLIENT", $"正在连接 {host}:{port}（玩家={hello.DisplayName}，模式={mode}，Mod={activeMods.Count}，场景={Current.ProgramState}）");
             Transport.Connect(host, port, hello, requirePublicAddress, resolved => RimSphereMod.Settings.AccountFor(resolved), secure);
         }
         catch (Exception ex)
@@ -455,7 +455,7 @@ public static class RimSphereRuntime
         {
             case ClientTransportEventKind.Connected:
                 LastStatusMessage = $"已建立连接 {FormatDisplayEndpoint(ev.Message)}，正在握手校验多 Mod 与身份...";
-                RimSphereLog.Info("CLIENT", $"已建立连接 {ev.Message}，正在握手校验多 Mod 与身份...");
+                RimSphereLog.Diagnostic("CLIENT", $"已建立连接 {ev.Message}，正在握手校验多 Mod 与身份...");
                 break;
 
             case ClientTransportEventKind.Disconnected:
@@ -472,7 +472,7 @@ public static class RimSphereRuntime
                     _localAutoConnectRetriesRemaining--;
                     _pendingLocalAutoConnectAt = UnityEngine.Time.realtimeSinceStartup + 1.0f;
                     LastStatusMessage = $"本机服务端初始化中，正在自动重试连接本机 ({GetHostLocalConnectAddress()})...";
-                    RimSphereLog.Warn("CLIENT", $"{LastStatusMessage} 原因：{ev.Message}");
+                    RimSphereLog.Diagnostic("CLIENT", $"{LastStatusMessage} 原因：{ev.Message}");
                     break;
                 }
 
@@ -562,7 +562,8 @@ public static class RimSphereRuntime
                 LastStatusMessage = $"已连接到「{ServerName}」";
                 World.LandClient.Connect(welcome.SupportsLand);
                 string roleName = FormatRoleName(LocalRole);
-                RimSphereLog.Info("CLIENT", $"握手成功：{ServerName}（角色={LocalRole}，放行纯客户端Mod={AllowedClientOptionalMods}，待创世={ServerWorldNeedsSetup}）");
+                RimSphereLog.Info("CLIENT", $"已连接「{ServerName}」（{FormatDisplayEndpoint(Transport.Endpoint)}，身份：{roleName}）");
+                RimSphereLog.Diagnostic("CLIENT", $"握手详情：{ServerName}（角色={LocalRole}，放行纯客户端Mod={AllowedClientOptionalMods}，待创世={ServerWorldNeedsSetup}）");
                 string devNote = ServerBlockDevMode && LocalRole >= PlayerRole.Admin
                     ? "，已禁止普通玩家使用开发者模式（你当前为管理员）"
                     : ServerBlockDevMode ? "，已禁止使用开发者模式" : "";

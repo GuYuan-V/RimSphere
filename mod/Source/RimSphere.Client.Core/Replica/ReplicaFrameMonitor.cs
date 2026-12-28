@@ -42,7 +42,7 @@ internal static class ReplicaFrameMonitor
             string phases = _drain >= _begin && _playback >= _drain && _end >= _playback
                 ? $"同步内 {Milliseconds(_begin, _end):0.0} ms（收件与应用 {Milliseconds(_begin, _drain):0.0}，地图与移动 {Milliseconds(_drain, _playback):0.0}，其余 {Milliseconds(_playback, _end):0.0}），回调外 {Milliseconds(_end, now):0.0} ms"
                 : "上一轮同步未完整结束";
-            RimSphereLog.Info("REPLICA", $"客机长帧 {gap:0} ms，{phases}，焦点 {_focused}→{focused}，后台运行 {Application.runInBackground}，{FocusHistory()}加载 {_loading}→{loading}，GC 暂停 {(paused - _paused).TotalMilliseconds:0.0} ms，二代回收 {gen2 - _gen2} 次。");
+            RimSphereLog.Diagnostic("REPLICA", $"客机长帧 {gap:0} ms，{phases}，焦点 {_focused}→{focused}，后台运行 {Application.runInBackground}，{FocusHistory()}加载 {_loading}→{loading}，GC 暂停 {(paused - _paused).TotalMilliseconds:0.0} ms，二代回收 {gen2 - _gen2} 次。");
             // Do not count optional engine diagnostics or the log's stack trace as packet work.
             now = Stopwatch.GetTimestamp();
         }

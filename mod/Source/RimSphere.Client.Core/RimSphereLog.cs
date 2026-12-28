@@ -7,7 +7,8 @@ public sealed record RimSphereLogEntry(
     string Timestamp,
     string Level,
     string Source,
-    string Message);
+    string Message,
+    int Count = 1);
 
 /// <summary>
 /// Thread-safe in-mod diagnostic ring buffer capturing client and embedded-server logs
@@ -30,28 +31,45 @@ public static class RimSphereLog
 
     public static void Info(string source, string message)
     {
-        Add("INFO", source, message);
-        try { Log.Message($"[RimSphere/{source}] {message}"); } catch { }
+        if (Add("INFO", source, message))
+            try { Log.Message($"[RimSphere/{source}] {message}"); } catch { }
+    }
+
+    public static void Diagnostic(string source, string message)
+    {
+        if (RimSphereMod.Settings?.VerboseDiagnosticLogs == true)
+            Info(source, message);
     }
 
     public static void Warn(string source, string message)
     {
-        Add("WARN", source, message);
-        try { Log.Warning($"[RimSphere/{source}] {message}"); } catch { }
+        if (Add("WARN", source, message))
+            try { Log.Warning($"[RimSphere/{source}] {message}"); } catch { }
     }
 
     public static void Error(string source, string message, Exception? ex = null)
     {
         string full = ex == null ? message : $"{message}\n{ex}";
-        Add("ERR", source, full);
-        try { Log.Error($"[RimSphere/{source}] {full}"); } catch { }
+        if (Add("ERR", source, full))
+            try { Log.Error($"[RimSphere/{source}] {full}"); } catch { }
     }
 
-    private static void Add(string level, string source, string message)
+    private static bool Add(string level, string source, string message)
     {
         string ts = DateTime.Now.ToString("HH:mm:ss.fff");
+        string normalized = message ?? string.Empty;
         lock (Sync)
         {
+            if (Entries.Count > 0)
+            {
+                var last = Entries[^1];
+                if (last.Level == level && last.Source == source && last.Message == normalized)
+                {
+                    Entries[^1] = last with { Timestamp = ts, Count = last.Count + 1 };
+                    return false;
+                }
+            }
+
             if (Entries.Count >= MaxEntries)
             {
                 if (Entries[0].Level == "ERR" && _errorCount > 0)
@@ -59,9 +77,10 @@ public static class RimSphereLog
                 Entries.RemoveAt(0);
             }
 
-            Entries.Add(new RimSphereLogEntry(ts, level, source, message ?? string.Empty));
+            Entries.Add(new RimSphereLogEntry(ts, level, source, normalized));
             if (level == "ERR")
                 _errorCount++;
+            return true;
         }
     }
 
@@ -77,7 +96,10 @@ public static class RimSphereLog
         lock (Sync)
         {
             foreach (var e in Entries)
-                sb.AppendLine($"[{e.Timestamp}] [{e.Level}] [{e.Source}] {e.Message}");
+            {
+                string suffix = e.Count > 1 ? $" (×{e.Count})" : string.Empty;
+                sb.AppendLine($"[{e.Timestamp}] [{e.Level}] [{e.Source}] {e.Message}{suffix}");
+            }
         }
         return sb.ToString();
     }
