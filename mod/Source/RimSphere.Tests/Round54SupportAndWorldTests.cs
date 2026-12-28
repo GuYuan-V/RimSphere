@@ -743,18 +743,27 @@ public sealed class Round54SupportAndWorldTests
     }
 
     [Fact]
-    public async Task Diplomacy_SetHostileAndSetPeace_TogglesImmediatelyAndRespectsAllowPvpWar()
+    public async Task GlobalPvpPolicy_SyncsViaWelcomeAndLiveToggle_BlocksPerColonyBypass()
     {
+        var peaceWelcome = new WelcomePacket { ServerAllowPvpWar = false };
+        var peaceRound = Assert.IsType<WelcomePacket>(RoundTrip(peaceWelcome));
+        Assert.False(peaceRound.ServerAllowPvpWar);
+
+        var hostileWelcome = new WelcomePacket { ServerAllowPvpWar = true };
+        var hostileRound = Assert.IsType<WelcomePacket>(RoundTrip(hostileWelcome));
+        Assert.True(hostileRound.ServerAllowPvpWar);
+
         var cfg = new ServerConfig
         {
-            ServerName = "PvP Toggle Test",
+            ServerName = "Global PvP Policy Test",
             BindAddress = "127.0.0.1",
             Port = 0,
             DatabasePath = ":memory:",
             EnforceModPolicy = false,
             AllowPvpWar = false,
             NewColonyProtectionHours = 0,
-            WarPrepMinutes = 0
+            WarPrepMinutes = 0,
+            AdminPlayerIds = new HashSet<string>(StringComparer.OrdinalIgnoreCase) { "admin_pvp_1" }
         };
 
         await using var server = new RimSphereServerHost(cfg, _ => { });
@@ -763,38 +772,48 @@ public sealed class Round54SupportAndWorldTests
         using var a = new RimSphereClientTransport();
         using var b = new RimSphereClientTransport();
         WelcomePacket? wa = null, wb = null;
-        ServerNoticePacket? aErr = null;
-        DiplomacyStatePacket? lastDip = null;
+        var aNotices = new List<ServerNoticePacket>();
+        var bNotices = new List<ServerNoticePacket>();
+        var aAdminRes = new List<AdminResponsePacket>();
         TransferResultPacket? warRes = null;
+        var warStatuses = new List<WarBattleStatusPacket>();
 
         void Drain()
         {
             a.DrainEvents(ev =>
             {
                 if (ev.PacketData is WelcomePacket w) wa = w;
-                else if (ev.PacketData is ServerNoticePacket n && n.Code == "DIPLOMACY_ERR") aErr = n;
-                else if (ev.PacketData is DiplomacyStatePacket d) lastDip = d;
+                else if (ev.PacketData is ServerNoticePacket n) aNotices.Add(n);
+                else if (ev.PacketData is AdminResponsePacket ar) aAdminRes.Add(ar);
                 else if (ev.PacketData is TransferResultPacket r) warRes = r;
+                else if (ev.PacketData is WarBattleStatusPacket ws) warStatuses.Add(ws);
             });
             b.DrainEvents(ev =>
             {
                 if (ev.PacketData is WelcomePacket w) wb = w;
+                else if (ev.PacketData is ServerNoticePacket n) bNotices.Add(n);
             });
         }
 
-        a.Connect("127.0.0.1", server.BoundPort, new HelloPacket { GameVersion = "1.7.5041", DisplayName = "Alpha" });
+        a.Connect("127.0.0.1", server.BoundPort, new HelloPacket { GameVersion = "1.7.5041", PlayerId = "admin_pvp_1", DisplayName = "AdminAlpha" });
         b.Connect("127.0.0.1", server.BoundPort, new HelloPacket { GameVersion = "1.7.5041", DisplayName = "Beta" });
         await WaitUntilAsync(() => { Drain(); return wa != null && wb != null; }, 4000);
+
+        Assert.False(wa!.ServerAllowPvpWar);
+        Assert.False(wb!.ServerAllowPvpWar);
 
         b.Send(new SettlementRegisterPacket { SettlementKey = "stl_beta", SettlementName = "BetaBase", TileId = 200 });
         await WaitUntilAsync(() => server.Database.GetAllSettlements().Any(s => s.SettlementKey == "stl_beta"), 3000);
 
-        // AllowPvpWar == false MUST reject SetHostile and WarAttackRequestPacket.
-        a.Send(new DiplomacyActionPacket { TargetPlayerId = wb!.AssignedPlayerId, Action = DiplomacyActionKind.SetHostile });
-        await WaitUntilAsync(() => { Drain(); return aErr != null; }, 3000);
-        Assert.NotNull(aErr);
-        Assert.NotEqual(DiplomacyRelation.Hostile, server.Database.GetRelationBetween(wa!.AssignedPlayerId, wb.AssignedPlayerId));
+        // Per-colony SetHostile / SetPeace MUST be rejected.
+        a.Send(new DiplomacyActionPacket { TargetPlayerId = wb.AssignedPlayerId, Action = DiplomacyActionKind.SetHostile });
+        await WaitUntilAsync(() => { Drain(); return aNotices.Any(n => n.Code == "DIPLOMACY_ERR"); }, 3000);
+        aNotices.Clear();
+        a.Send(new DiplomacyActionPacket { TargetPlayerId = wb.AssignedPlayerId, Action = DiplomacyActionKind.SetPeace });
+        await WaitUntilAsync(() => { Drain(); return aNotices.Any(n => n.Code == "DIPLOMACY_ERR"); }, 3000);
+        aNotices.Clear();
 
+        // Peace mode MUST reject WarAttackRequestPacket.
         a.Send(new WarAttackRequestPacket
         {
             ClientNonce = "atk_blocked_1",
@@ -804,26 +823,53 @@ public sealed class Round54SupportAndWorldTests
             Summary = "Squad",
             PayloadBlob = new byte[] { 1 }
         });
-        await WaitUntilAsync(() => { Drain(); return warRes != null; }, 3000);
+        await WaitUntilAsync(() => { Drain(); return warRes != null && aNotices.Any(n => n.Code == "WAR_DENIED"); }, 3000);
         Assert.Equal(TransferState.Rejected, warRes!.State);
 
-        // Enable AllowPvpWar -> SetHostile switches immediately, SetPeace switches back immediately.
-        server.Config.AllowPvpWar = true;
-        a.Send(new DiplomacyActionPacket { TargetPlayerId = wb.AssignedPlayerId, Action = DiplomacyActionKind.SetHostile });
-        await WaitUntilAsync(() =>
-        {
-            Drain();
-            return lastDip != null && lastDip.Pairs.Any(p => p.Relation == DiplomacyRelation.Hostile);
-        }, 3000);
-        Assert.Equal(DiplomacyRelation.Hostile, server.Database.GetRelationBetween(wa.AssignedPlayerId, wb.AssignedPlayerId));
+        // Regular player cannot run /pvp on.
+        var (deniedOk, _) = server.Admin.Execute(PlayerRole.Player, wb.AssignedPlayerId, "/pvp on");
+        Assert.False(deniedOk);
+        Assert.False(server.Config.AllowPvpWar);
 
-        a.Send(new DiplomacyActionPacket { TargetPlayerId = wb.AssignedPlayerId, Action = DiplomacyActionKind.SetPeace });
+        // Admin toggles /pvp on -> live PVP_POLICY="1" broadcast to all clients.
+        aNotices.Clear();
+        bNotices.Clear();
+        a.Send(new AdminCommandPacket { RequestId = "pvp_on_1", CommandLine = "/pvp on" });
         await WaitUntilAsync(() =>
         {
             Drain();
-            return lastDip != null && lastDip.Pairs.All(p => p.Relation != DiplomacyRelation.Hostile);
+            return aAdminRes.Any(r => r.RequestId == "pvp_on_1" && r.Ok)
+                && aNotices.Any(n => n.Code == "PVP_POLICY" && n.Message == "1")
+                && bNotices.Any(n => n.Code == "PVP_POLICY" && n.Message == "1");
         }, 3000);
-        Assert.Equal(DiplomacyRelation.Neutral, server.Database.GetRelationBetween(wa.AssignedPlayerId, wb.AssignedPlayerId));
+        Assert.True(server.Config.AllowPvpWar);
+
+        // Direct attack now succeeds WITHOUT any per-colony hostility toggle!
+        a.Send(new WarAttackRequestPacket
+        {
+            ClientNonce = "atk_global_ok",
+            TargetPlayerId = wb.AssignedPlayerId,
+            TargetSettlementKey = "stl_beta",
+            PawnUids = new List<string> { $"{wa.AssignedPlayerId}_p_2" },
+            Summary = "RaidSquad",
+            PayloadBlob = new byte[] { 2, 3 }
+        });
+        await WaitUntilAsync(() => { Drain(); return warStatuses.Any(s => s.Phase == WarBattlePhase.Active); }, 4000);
+
+        // ApplyLiveConfigUpdate turning AllowPvpWar back off broadcasts PVP_POLICY="0".
+        aNotices.Clear();
+        bNotices.Clear();
+        var liveDto = server.Config.ToLiveDto();
+        liveDto.AllowPvpWar = false;
+        var (okCfg, _) = server.ApplyLiveConfigUpdate(liveDto, "TEST");
+        Assert.True(okCfg);
+        await WaitUntilAsync(() =>
+        {
+            Drain();
+            return aNotices.Any(n => n.Code == "PVP_POLICY" && n.Message == "0")
+                && bNotices.Any(n => n.Code == "PVP_POLICY" && n.Message == "0");
+        }, 3000);
+        Assert.False(server.Config.AllowPvpWar);
     }
 
     [Fact]

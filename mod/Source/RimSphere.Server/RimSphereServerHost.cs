@@ -895,6 +895,7 @@ public sealed partial class RimSphereServerHost : IAsyncDisposable
             return (false, "目录服务端口不能与游戏端口相同。");
 
         bool prevBlockDev = Config.BlockDevMode;
+        bool prevAllowPvp = Config.AllowPvpWar;
         Config.ServerName = name;
         Config.ServerDescription = PublicRoomListing.Text(dto.ServerDescription ?? string.Empty, PublicRoomListing.DescriptionLimit);
         Config.MaxPlayers = dto.MaxPlayers;
@@ -939,6 +940,8 @@ public sealed partial class RimSphereServerHost : IAsyncDisposable
 
         if (prevBlockDev != Config.BlockDevMode)
             BroadcastDeveloperPolicy();
+        if (prevAllowPvp != Config.AllowPvpWar)
+            BroadcastPvpPolicy();
 
         EnsureDirectoryServerState();
         TriggerDirectoryRefresh();
@@ -1355,6 +1358,7 @@ public sealed partial class RimSphereServerHost : IAsyncDisposable
             SupportsLand = true,
             ManagedSaves = session.Saves.Required,
             ServerBlockDevMode = Config.BlockDevMode,
+            ServerAllowPvpWar = Config.AllowPvpWar,
             WorldNeedsSetup = worldNeedsSetup,
             AssignedPlayerId = auth.PlayerId,
             IssuedAuthToken = auth.IssuedToken,
@@ -2306,6 +2310,11 @@ public sealed partial class RimSphereServerHost : IAsyncDisposable
             foreach (var peer in _sessionsByPlayerId.Values) RecheckDeveloperGrant(peer);
     }
 
+    public void BroadcastPvpPolicy()
+    {
+        BroadcastSystemNotice("PVP_POLICY", Config.AllowPvpWar ? "1" : "0", isWarning: false);
+    }
+
     private void RecheckDeveloperGrant(ClientSession peer)
     {
         if (CanUseDeveloperTools(peer) || !peer.CoopPermissions.HasFlag(ColonyPermissionFlags.DeveloperTools)) return;
@@ -2484,38 +2493,15 @@ public sealed partial class RimSphereServerHost : IAsyncDisposable
             return;
         }
 
-        if (dip.Action == DiplomacyActionKind.SetHostile && !Config.AllowPvpWar)
+        if (dip.Action is DiplomacyActionKind.SetHostile or DiplomacyActionKind.SetPeace)
         {
             session.Connection.TryEnqueue(new ServerNoticePacket
             {
                 Code = "DIPLOMACY_ERR",
-                Message = "当前服务器处于和平模式，已关闭玩家间敌对进攻。",
+                Message = "敌对/和平模式由服务器全局统一控制，请由管理员在服务器设置或使用 /pvp on|off 切换。",
                 IsWarning = true
             });
             return;
-        }
-
-        if (dip.Action == DiplomacyActionKind.SetPeace)
-        {
-            bool inBattle;
-            lock (_streamChanges)
-            {
-                inBattle = _activeBattles.Values.Any(b =>
-                    (string.Equals(b.AttackerPlayerId, session.PlayerId, StringComparison.OrdinalIgnoreCase) &&
-                     string.Equals(b.DefenderPlayerId, dip.TargetPlayerId, StringComparison.OrdinalIgnoreCase)) ||
-                    (string.Equals(b.AttackerPlayerId, dip.TargetPlayerId, StringComparison.OrdinalIgnoreCase) &&
-                     string.Equals(b.DefenderPlayerId, session.PlayerId, StringComparison.OrdinalIgnoreCase)));
-            }
-            if (inBattle)
-            {
-                session.Connection.TryEnqueue(new ServerNoticePacket
-                {
-                    Code = "DIPLOMACY_ERR",
-                    Message = "当前正在交战中，请先撤离部队结束战斗后再切回和平。",
-                    IsWarning = true
-                });
-                return;
-            }
         }
 
         var outcome = Database.ApplyDiplomacyAction(
@@ -2798,19 +2784,16 @@ public sealed partial class RimSphereServerHost : IAsyncDisposable
             return;
         }
 
-        // 2. Validate active war & war-prep countdown elapsed.
-        var dip = Database.GetDiplomacyPair(attacker.PlayerId, defenderId);
-        long now = DateTimeOffset.UtcNow.ToUnixTimeSeconds();
-        if (dip == null || dip.Relation != DiplomacyRelation.Hostile)
+        // 2. Global PvP mode is the sole hostility gate; block co-managing or friendly support abuse.
+        if (attacker.IsManaging(req.TargetSettlementKey))
         {
-            SendWarRejected(attacker, req.ClientNonce, "You must declare war before attacking.");
+            SendWarRejected(attacker, req.ClientNonce, "正在共管对方殖民地，请先退出共管后再发起进攻。");
             return;
         }
 
-        if (dip.WarReadyAtUnix > now)
+        if (Database.HasActivePawnsAtSettlement(attacker.PlayerId, req.TargetSettlementKey))
         {
-            long minsLeft = Math.Max(1, (dip.WarReadyAtUnix - now + 59) / 60);
-            SendWarRejected(attacker, req.ClientNonce, $"War preparation countdown active ({minsLeft} min remaining).");
+            SendWarRejected(attacker, req.ClientNonce, "你仍有支援小人在对方基地，请先召回后再发起进攻。");
             return;
         }
 
@@ -2879,6 +2862,8 @@ public sealed partial class RimSphereServerHost : IAsyncDisposable
             _activeBattles[battleId] = battle;
             defender.Connection.TryEnqueueEncoded(delivery);
             if (attacker.IsManaging(req.TargetSettlementKey)) attacker.LeaveCoop();
+            if (ReplicaRouter.HasViewer(req.TargetSettlementKey, attacker.PlayerId))
+                StopViewing(req.TargetSettlementKey, attacker.PlayerId);
             StartViewing(req.TargetSettlementKey, attacker.PlayerId);
         }
 

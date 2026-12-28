@@ -67,22 +67,18 @@ public sealed class TransportersArrivalAction_RimSphereSupport : TransportersArr
             return FloatMenuAcceptanceReport.WithFailReason("不能向自己的殖民地发起跨服行动。");
 
         InspectPayload(pods, out int colonistCount, out int itemCount);
-        var pair = RimSphereRuntime.GetDiplomacyPairWith(TargetPlayerId);
-        bool hostile = pair?.Relation == DiplomacyRelation.Hostile;
+        bool pvpAllowed = RimSphereRuntime.ServerAllowPvpWar;
 
         if (IsAttack)
         {
-            if (!hostile)
-                return FloatMenuAcceptanceReport.WithFailReason("当前为和平状态，请先开启敌对后再进攻。");
+            if (!pvpAllowed)
+                return FloatMenuAcceptanceReport.WithFailReason("当前服务器处于和平模式，禁止玩家间进攻。");
             if (!IsTargetOnline(SettlementKey, TargetPlayerId))
                 return FloatMenuAcceptanceReport.WithFailReason("对方当前不在线，无法发起进攻。");
             if (colonistCount <= 0)
                 return FloatMenuAcceptanceReport.WithFailReason("舱内没有可出征的本方殖民者。");
             return true;
         }
-
-        if (hostile)
-            return FloatMenuAcceptanceReport.WithFailReason("与对方处于敌对状态，无法派遣支援。");
 
         if (colonistCount <= 0 && itemCount <= 0)
             return FloatMenuAcceptanceReport.WithFailReason("舱内没有可派遣的本方殖民者或支援物资。");
@@ -307,67 +303,59 @@ public sealed class TransportersArrivalAction_RimSphereSupport : TransportersArr
             yield break;
 
         string label = string.IsNullOrEmpty(colonyLabel) ? "对方殖民地" : colonyLabel;
-        var pair = RimSphereRuntime.GetDiplomacyPairWith(ownerPlayerId);
-        bool hostile = pair?.Relation == DiplomacyRelation.Hostile;
+        bool pvpAllowed = RimSphereRuntime.ServerAllowPvpWar;
         bool online = IsTargetOnline(settlementKey, ownerPlayerId);
         bool helpRequested = IsSupportRequested(settlementKey);
         InspectPayload(pods, out int colonistCount, out int itemCount);
         string prefix = isShuttle ? "穿梭机" : "空投";
 
-        if (hostile)
-        {
-            if (!online)
-            {
-                yield return new FloatMenuOption($"无法进攻「{label}」（对方离线）", null);
-                yield break;
-            }
-            if (colonistCount <= 0)
-            {
-                yield return new FloatMenuOption($"无法进攻「{label}」（舱内需搭载本方殖民者）", null);
-                yield break;
-            }
-
-            string attackLabel = $"{prefix}进攻「{label}」";
-            foreach (var opt in TransportersArrivalActionUtility.GetFloatMenuOptions(
-                         () => true,
-                         () => new TransportersArrivalAction_RimSphereSupport(settlementKey, ownerPlayerId, label, hostCanControl: false, isShuttle, isAttack: true),
-                         attackLabel,
-                         launchAction,
-                         tile))
-                yield return opt;
-            yield break;
-        }
-
         if (colonistCount > 0)
         {
             if (!online)
             {
-                yield return new FloatMenuOption($"无法派遣小人支援「{label}」（对方离线）", null);
+                yield return new FloatMenuOption(
+                    pvpAllowed ? $"无法进攻或支援「{label}」（对方离线）" : $"无法支援「{label}」（对方离线）",
+                    null);
                 yield break;
             }
-            if (!helpRequested)
+
+            if (helpRequested)
             {
-                yield return new FloatMenuOption($"无法支援「{label}」（对方未发起支援请求）", null);
-                yield break;
+                string exclusiveLabel = $"{prefix}支援「{label}」（仅我方操控）";
+                foreach (var opt in TransportersArrivalActionUtility.GetFloatMenuOptions(
+                             () => true,
+                             () => new TransportersArrivalAction_RimSphereSupport(settlementKey, ownerPlayerId, label, hostCanControl: false, isShuttle),
+                             exclusiveLabel,
+                             launchAction,
+                             tile))
+                    yield return opt;
+
+                string sharedLabel = $"{prefix}支援「{label}」（允许对方共同操控）";
+                foreach (var opt in TransportersArrivalActionUtility.GetFloatMenuOptions(
+                             () => true,
+                             () => new TransportersArrivalAction_RimSphereSupport(settlementKey, ownerPlayerId, label, hostCanControl: true, isShuttle),
+                             sharedLabel,
+                             launchAction,
+                             tile))
+                    yield return opt;
             }
 
-            string exclusiveLabel = $"{prefix}支援「{label}」（仅我方操控）";
-            foreach (var opt in TransportersArrivalActionUtility.GetFloatMenuOptions(
-                         () => true,
-                         () => new TransportersArrivalAction_RimSphereSupport(settlementKey, ownerPlayerId, label, hostCanControl: false, isShuttle),
-                         exclusiveLabel,
-                         launchAction,
-                         tile))
-                yield return opt;
+            if (pvpAllowed)
+            {
+                string attackLabel = $"{prefix}进攻「{label}」";
+                foreach (var opt in TransportersArrivalActionUtility.GetFloatMenuOptions(
+                             () => true,
+                             () => new TransportersArrivalAction_RimSphereSupport(settlementKey, ownerPlayerId, label, hostCanControl: false, isShuttle, isAttack: true),
+                             attackLabel,
+                             launchAction,
+                             tile))
+                    yield return opt;
+            }
 
-            string sharedLabel = $"{prefix}支援「{label}」（允许对方共同操控）";
-            foreach (var opt in TransportersArrivalActionUtility.GetFloatMenuOptions(
-                         () => true,
-                         () => new TransportersArrivalAction_RimSphereSupport(settlementKey, ownerPlayerId, label, hostCanControl: true, isShuttle),
-                         sharedLabel,
-                         launchAction,
-                         tile))
-                yield return opt;
+            if (!helpRequested && !pvpAllowed)
+            {
+                yield return new FloatMenuOption($"无法支援「{label}」（对方未发起支援请求，且当前服务器为和平模式）", null);
+            }
         }
         else if (itemCount > 0)
         {
@@ -382,7 +370,7 @@ public sealed class TransportersArrivalAction_RimSphereSupport : TransportersArr
         }
         else
         {
-            yield return new FloatMenuOption($"{prefix}支援「{label}」（舱内无本方人员或物资）", null);
+            yield return new FloatMenuOption($"{prefix}前往「{label}」（舱内无本方人员或物资）", null);
         }
     }
 }

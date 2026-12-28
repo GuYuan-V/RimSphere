@@ -16,7 +16,7 @@ internal sealed class RoomOptionsDialog : Window
     private readonly bool _autoConnect, _newWorld;
     private Tab _tab = Tab.Basic;
     private string _name, _description, _port, _maxPlayers, _password, _address = "";
-    private bool _lan, _steam, _blockDevMode, _enforceModPolicy, _exemptAdmins, _changePassword;
+    private bool _lan, _steam, _blockDevMode, _allowPvpWar = true, _enforceModPolicy, _exemptAdmins, _changePassword;
     private bool _advertisePublic, _enableDirHost;
     private string _publicAddress = "", _publicDirectoryUrl = "", _dirPort = ProtocolConstants.DefaultDirectoryPort.ToString();
     private Vector2 _basicScroll;
@@ -67,6 +67,7 @@ internal sealed class RoomOptionsDialog : Window
         _enableDirHost = options.EnablePublicDirectoryHost;
         _dirPort = (options.PublicDirectoryPort is >= 1 and <= 65535 ? options.PublicDirectoryPort : ProtocolConstants.DefaultDirectoryPort).ToString();
         _blockDevMode = options.BlockDevMode;
+        _allowPvpWar = options.AllowPvpWar;
         _enforceModPolicy = options.EnforceModPolicy;
         _exemptAdmins = options.ExemptAdminsFromBlockedMods;
         _blockedMods = new List<string>(options.BlockedModIds ?? []);
@@ -176,7 +177,8 @@ internal sealed class RoomOptionsDialog : Window
             _publicAddress.Trim(),
             _publicDirectoryUrl.Trim(),
             _enableDirHost,
-            dirPort);
+            dirPort,
+            _allowPvpWar);
         if (!RimSphereRuntime.LaunchConfigured(out string msg, _autoConnect, _newWorld, choice))
         { Reject(msg); return; }
         Close();
@@ -211,6 +213,7 @@ internal sealed class RoomOptionsDialog : Window
         _dirPort = list.TextEntryLabeled("目录服务端口", _dirPort);
         list.GapLine();
         list.CheckboxLabeled("禁止普通玩家使用开发者模式", ref _blockDevMode);
+        list.CheckboxLabeled("全局敌对模式（允许玩家间互相进攻）", ref _allowPvpWar);
         list.CheckboxLabeled("核对核心模组一致", ref _enforceModPolicy);
         if (_autoConnect) list.CheckboxLabeled("在 Steam 公开列表显示", ref _steam);
         list.Gap(8f);
@@ -302,6 +305,7 @@ internal sealed class RoomOptionsDialog : Window
             EnablePublicDirectoryHost = _enableDirHost,
             PublicDirectoryPort = int.TryParse(_dirPort, out int dp) && dp is >= 1 and <= 65535 ? dp : ProtocolConstants.DefaultDirectoryPort,
             BlockDevMode = _blockDevMode,
+            AllowPvpWar = _allowPvpWar,
             EnforceModPolicy = _enforceModPolicy,
             ModPolicy = new ModPolicyConfig
             {
@@ -331,6 +335,7 @@ internal sealed class RoomOptionsDialog : Window
         _enableDirHost = cfg.EnablePublicDirectoryHost;
         _dirPort = (cfg.PublicDirectoryPort is >= 1 and <= 65535 ? cfg.PublicDirectoryPort : ProtocolConstants.DefaultDirectoryPort).ToString();
         _blockDevMode = cfg.BlockDevMode;
+        _allowPvpWar = cfg.AllowPvpWar;
         _enforceModPolicy = cfg.EnforceModPolicy;
         _exemptAdmins = cfg.ModPolicy.ExemptAdminsFromBlockedMods;
         _blockedMods.Clear();

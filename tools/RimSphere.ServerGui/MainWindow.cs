@@ -42,6 +42,7 @@ internal sealed class MainWindow : Window
     private long _shownAccountRevision = -1;
     private readonly TextBox _webPanelPassBox = new() { PasswordChar = '*', PlaceholderText = "留空首次启动自动生成随机密码" };
     private readonly CheckBox _blockDevCheck = new() { Content = "禁止普通玩家使用开发者模式" };
+    private readonly CheckBox _allowPvpCheck = new() { Content = "全局敌对模式（允许玩家间互相进攻）" };
     private readonly CheckBox _enforceModsCheck = new() { Content = "核对核心模组（共管时与房主比对）" };
     private readonly CheckBox _orderCheck = new() { Content = "要求加载顺序一致" };
     private readonly CheckBox _autoOptCheck = new() { Content = "放行纯 UI / 汉化模组" };
@@ -317,6 +318,7 @@ internal sealed class MainWindow : Window
         panel.Children.Add(Row("管理员用户名", _webPanelUserBox));
         panel.Children.Add(Row("管理员密码", _webPanelPassBox));
         panel.Children.Add(_blockDevCheck);
+        panel.Children.Add(_allowPvpCheck);
         panel.Children.Add(_enforceModsCheck);
         panel.Children.Add(_orderCheck);
         panel.Children.Add(_autoOptCheck);
@@ -581,6 +583,7 @@ internal sealed class MainWindow : Window
         _webPanelPortBox.Text = (_config.WebPanelPort is >= 1 and <= 65535 ? _config.WebPanelPort : ProtocolConstants.DefaultWebPanelPort).ToString();
         RefreshPanelAccount(force: true);
         _blockDevCheck.IsChecked = _config.BlockDevMode;
+        _allowPvpCheck.IsChecked = _config.AllowPvpWar;
         _enforceModsCheck.IsChecked = _config.EnforceModPolicy;
         _orderCheck.IsChecked = _config.ModPolicy.RequireCoreLoadOrderMatch;
         _autoOptCheck.IsChecked = _config.ModPolicy.AutoAllowClientOptionalMods;
@@ -828,6 +831,7 @@ internal sealed class MainWindow : Window
             EnablePublicDirectoryHost = _hostDirectoryCheck.IsChecked == true,
             PublicDirectoryPort = dirPort is >= 1 and <= 65535 ? dirPort : ProtocolConstants.DefaultDirectoryPort,
             BlockDevMode = _blockDevCheck.IsChecked == true,
+            AllowPvpWar = _allowPvpCheck.IsChecked == true,
             EnforceModPolicy = _enforceModsCheck.IsChecked == true,
             RequireCoreLoadOrderMatch = _orderCheck.IsChecked == true,
             AutoAllowClientOptionalMods = _autoOptCheck.IsChecked == true,
@@ -870,6 +874,7 @@ internal sealed class MainWindow : Window
             EnableMotionPreview = _config.EnableMotionPreview,
             LanDiscoveryPort = _config.LanDiscoveryPort,
             BlockDevMode = _config.BlockDevMode,
+            AllowPvpWar = _config.AllowPvpWar,
             StrictSaves = _config.StrictSaves,
             SaveUploadSlots = _config.SaveUploadSlots,
             SaveQuotaMiB = _config.SaveQuotaMiB,
@@ -976,6 +981,7 @@ internal sealed class MainWindow : Window
         _config.WebPanelUsername = imported.WebPanelUsername;
         _config.WebPanelPassword = imported.WebPanelPassword;
         _config.BlockDevMode = imported.BlockDevMode;
+        _config.AllowPvpWar = imported.AllowPvpWar;
         if (_host == null)
         {
             _config.StrictSaves = imported.StrictSaves;
@@ -1070,6 +1076,7 @@ internal sealed class MainWindow : Window
             EnablePublicDirectoryHost = _hostDirectoryCheck.IsChecked == true,
             PublicDirectoryPort = dirPort,
             BlockDevMode = _blockDevCheck.IsChecked == true,
+            AllowPvpWar = _allowPvpCheck.IsChecked == true,
             EnforceModPolicy = _enforceModsCheck.IsChecked == true,
             RequireCoreLoadOrderMatch = _orderCheck.IsChecked == true,
             AutoAllowClientOptionalMods = _autoOptCheck.IsChecked == true,
@@ -1100,6 +1107,7 @@ internal sealed class MainWindow : Window
         _config.EnablePublicDirectoryHost = dto.EnablePublicDirectoryHost;
         _config.PublicDirectoryPort = dto.PublicDirectoryPort;
         _config.BlockDevMode = dto.BlockDevMode;
+        _config.AllowPvpWar = dto.AllowPvpWar;
         _config.EnforceModPolicy = dto.EnforceModPolicy;
         _config.ModPolicy.RequireCoreLoadOrderMatch = dto.RequireCoreLoadOrderMatch;
         _config.ModPolicy.AutoAllowClientOptionalMods = dto.AutoAllowClientOptionalMods;

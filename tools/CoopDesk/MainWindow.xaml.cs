@@ -317,8 +317,9 @@ public partial class MainWindow : Window
         if (_server == null) return;
         bool allow = AllowPvpCheck.IsChecked == true;
         _server.Config.AllowPvpWar = allow;
+        _server.BroadcastPvpPolicy();
         UpdatePolicyNote();
-        ShowHint(allow ? "已允许玩家开启敌对并互相进攻（PVP）。" : "已切换为和平模式（禁止开启敌对进攻）。");
+        ShowHint(allow ? "已切换为全局敌对模式（允许互相进攻，已实时同步）。" : "已切换为全局和平模式（禁止玩家间进攻，已实时同步）。");
     }
 
     private (PlayerInfoDto? Owner, PlayerInfoDto? Friend) ResolveDeskPlayers(PlayerInfoDto[] players)

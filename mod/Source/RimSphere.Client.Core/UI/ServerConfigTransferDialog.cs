@@ -178,6 +178,7 @@ internal sealed class ServerConfigTransferDialog : Window
             EnableMotionPreview = _exportBase.EnableMotionPreview,
             LanDiscoveryPort = _exportBase.LanDiscoveryPort,
             BlockDevMode = _exportBase.BlockDevMode,
+            AllowPvpWar = _exportBase.AllowPvpWar,
             EnforceModPolicy = _exportBase.EnforceModPolicy,
             NewColonyProtectionHours = _exportBase.NewColonyProtectionHours,
             WarPrepMinutes = _exportBase.WarPrepMinutes,

@@ -1394,22 +1394,55 @@ public sealed class RimSphereMainTabWindow : MainTabWindow
             GUI.color = Color.white;
             y += 28f;
         }
+        else
+        {
+            bool pvpOn = RimSphereRuntime.ServerAllowPvpWar;
+            Rect modeBar = new(0f, y, view.width, 28f);
+            Widgets.DrawBoxSolid(modeBar, pvpOn ? new Color(0.32f, 0.14f, 0.14f, 0.72f) : new Color(0.12f, 0.28f, 0.20f, 0.72f));
+            Color prevBarC = GUI.color;
+            GUI.color = pvpOn ? new Color(1f, 0.74f, 0.66f) : new Color(0.70f, 0.96f, 0.82f);
+            Text.Anchor = TextAnchor.MiddleLeft;
+            Widgets.Label(new Rect(8f, y, view.width - 156f, 28f),
+                pvpOn
+                    ? "当前服务器：敌对模式（允许空投/穿梭机互相进攻，求援殖民地仍可支援）"
+                    : "当前服务器：和平模式（禁止玩家间进攻，仅支持求援支援与物资运送）");
+            if (RimSphereRuntime.LocalRole >= PlayerRole.Admin)
+            {
+                Text.Anchor = TextAnchor.UpperLeft;
+                GUI.color = pvpOn ? new Color(0.78f, 1f, 0.86f) : new Color(1f, 0.76f, 0.68f);
+                if (Widgets.ButtonText(new Rect(view.width - 144f, y + 2f, 138f, 24f), pvpOn ? "切换为和平模式" : "开启敌对模式"))
+                {
+                    RimSphereRuntime.Transport.Send(new AdminCommandPacket
+                    {
+                        RequestId = "pvp_" + Guid.NewGuid().ToString("N")[..8],
+                        CommandLine = pvpOn ? "/pvp off" : "/pvp on"
+                    });
+                }
+            }
+            else
+            {
+                GUI.color = new Color(0.78f, 0.82f, 0.86f);
+                Text.Anchor = TextAnchor.MiddleRight;
+                Widgets.Label(new Rect(view.width - 148f, y, 140f, 28f), "由服务器全局控制");
+            }
+            Text.Anchor = TextAnchor.UpperLeft;
+            GUI.color = prevBarC;
+            y += 34f;
+        }
 
+        bool serverPvp = RimSphereRuntime.ServerAllowPvpWar;
         foreach (var s in RimSphereRuntime.Settlements)
         {
             if (string.Equals(s.OwnerPlayerId, RimSphereRuntime.LocalPlayerId, StringComparison.OrdinalIgnoreCase)) continue;
             bool coManaging = CoopAccess.IsManagingColony(s.SettlementKey) ||
                 string.Equals(Replica.ReplicaClientManager.ActiveSettlementKey, s.SettlementKey, StringComparison.OrdinalIgnoreCase);
-            var pair = RimSphereRuntime.GetDiplomacyPairWith(s.OwnerPlayerId);
-            DiplomacyRelation rel = pair?.Relation ?? DiplomacyRelation.Neutral;
-            bool hostile = rel == DiplomacyRelation.Hostile;
-            string relTag = hostile ? "[敌对]" : "[和平]";
-            string helpTag = s.UnderRaid ? " [求援中]" : "";
+            string helpTag = s.UnderRaid ? "[求援中] " : "";
 
             Rect row = new Rect(0f, y, view.width, 28f);
             Color prevRowColor = GUI.color;
-            if (hostile) GUI.color = new Color(1f, 0.65f, 0.60f);
-            Widgets.Label(row.LeftPart(0.38f), $"{relTag}{helpTag} {s.SettlementName} ({s.OwnerName}) · {s.ColonistCount}人");
+            if (s.UnderRaid) GUI.color = new Color(1f, 0.88f, 0.58f);
+            else if (serverPvp) GUI.color = new Color(1f, 0.78f, 0.72f);
+            Widgets.Label(row.LeftPart(0.38f), $"{helpTag}{s.SettlementName} ({s.OwnerName}) · {s.ColonistCount}人");
             GUI.color = prevRowColor;
 
             float bx = row.x + row.width * 0.40f;
@@ -1437,7 +1470,7 @@ public sealed class RimSphereMainTabWindow : MainTabWindow
                     bx += 94f;
                 }
                 GUI.color = new Color(0.65f, 0.92f, 0.82f);
-                Widgets.Label(new Rect(bx, y, Math.Max(80f, row.xMax - bx), 26f), "[共管中 · 不可切换敌对]");
+                Widgets.Label(new Rect(bx, y, Math.Max(80f, row.xMax - bx), 26f), "[共管中 · 不可进攻]");
                 GUI.color = Color.white;
                 y += 32f;
                 continue;
@@ -1445,37 +1478,35 @@ public sealed class RimSphereMainTabWindow : MainTabWindow
 
             if (Widgets.ButtonText(new Rect(bx, y, 92f, 26f), "定位基地"))
                 Dialog_RaidReinforce.TryLocateSettlementOnWorld(s.SettlementKey, s.SettlementName);
-            bx += 98f;
+            bx += 100f;
 
-            if (!hostile)
+            string statusText;
+            Color statusColor;
+            if (serverPvp && s.UnderRaid)
             {
-                Color oldC = GUI.color;
-                GUI.color = new Color(1f, 0.72f, 0.65f);
-                if (Widgets.ButtonText(new Rect(bx, y, 96f, 26f), "开启敌对"))
-                    RimSphereRuntime.SendDiplomacyAction(s.OwnerPlayerId, DiplomacyActionKind.SetHostile);
-                GUI.color = oldC;
-                bx += 104f;
-                GUI.color = s.UnderRaid ? new Color(0.70f, 1f, 0.82f) : new Color(0.72f, 0.78f, 0.84f);
-                Text.Anchor = TextAnchor.MiddleLeft;
-                Widgets.Label(new Rect(bx, y, Math.Max(80f, row.xMax - bx), 26f),
-                    s.UnderRaid ? "求援中（世界发射可支援）" : "和平（仅可运物资）");
-                Text.Anchor = TextAnchor.UpperLeft;
-                GUI.color = Color.white;
+                statusText = "求援中 · 世界发射可支援或进攻";
+                statusColor = new Color(1f, 0.84f, 0.58f);
+            }
+            else if (serverPvp)
+            {
+                statusText = "敌对模式（世界发射可进攻）";
+                statusColor = new Color(1f, 0.72f, 0.65f);
+            }
+            else if (s.UnderRaid)
+            {
+                statusText = "求援中（世界发射可支援）";
+                statusColor = new Color(0.70f, 1f, 0.82f);
             }
             else
             {
-                Color oldC = GUI.color;
-                GUI.color = new Color(0.72f, 1f, 0.82f);
-                if (Widgets.ButtonText(new Rect(bx, y, 96f, 26f), "切回和平"))
-                    RimSphereRuntime.SendDiplomacyAction(s.OwnerPlayerId, DiplomacyActionKind.SetPeace);
-                GUI.color = oldC;
-                bx += 104f;
-                GUI.color = new Color(1f, 0.72f, 0.65f);
-                Text.Anchor = TextAnchor.MiddleLeft;
-                Widgets.Label(new Rect(bx, y, Math.Max(80f, row.xMax - bx), 26f), "世界发射可进攻");
-                Text.Anchor = TextAnchor.UpperLeft;
-                GUI.color = Color.white;
+                statusText = "和平模式（仅可运物资）";
+                statusColor = new Color(0.72f, 0.78f, 0.84f);
             }
+            GUI.color = statusColor;
+            Text.Anchor = TextAnchor.MiddleLeft;
+            Widgets.Label(new Rect(bx, y, Math.Max(80f, row.xMax - bx), 26f), statusText);
+            Text.Anchor = TextAnchor.UpperLeft;
+            GUI.color = Color.white;
 
             y += 32f;
         }

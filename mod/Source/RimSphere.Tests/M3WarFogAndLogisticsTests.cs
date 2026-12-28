@@ -58,6 +58,7 @@ public sealed class M3WarFogAndLogisticsTests
             Port = 0,
             DatabasePath = ":memory:",
             EnforceModPolicy = false,
+            AllowPvpWar = false,
             NewColonyProtectionHours = 0,
             WarPrepMinutes = 0,
             CombatLogGraceSeconds = 1, // fast deterministic timeout for test
@@ -99,10 +100,10 @@ public sealed class M3WarFogAndLogisticsTests
         defender.Send(new SettlementRegisterPacket { SettlementKey = "stl_def", SettlementName = "Citadel", TileId = 808 });
         await WaitUntilAsync(() => server.Database.GetAllSettlements().Any(s => s.SettlementKey == "stl_def"), 3000);
 
-        // 1. Attacking while NEUTRAL is rejected!
+        // 1. Attacking while server is in global PEACE mode is rejected!
         attacker.Send(new WarAttackRequestPacket
         {
-            ClientNonce = "war_neutral",
+            ClientNonce = "war_peace",
             TargetPlayerId = wDef!.AssignedPlayerId,
             TargetSettlementKey = "stl_def",
             PawnUids = new List<string> { "atk_p1" },
@@ -110,10 +111,8 @@ public sealed class M3WarFogAndLogisticsTests
         });
         await WaitUntilAsync(() => { Drain(); return atkNotices.Any(n => n.Code == "WAR_DENIED"); }, 3000);
 
-        // 2. Declare War -> Attack succeeds -> Defender receives invaders AND HostileFogged stream request!
-        attacker.Send(new DiplomacyActionPacket { TargetPlayerId = wDef.AssignedPlayerId, Action = DiplomacyActionKind.DeclareWar });
-        await WaitUntilAsync(() => server.Database.GetRelationBetween(wAtk!.AssignedPlayerId, wDef.AssignedPlayerId) == DiplomacyRelation.Hostile, 3000);
-
+        // 2. Enable global Hostile mode -> Attack succeeds directly without per-pair DeclareWar!
+        server.Config.AllowPvpWar = true;
         string invaderUid = $"{wAtk!.AssignedPlayerId}_p_77";
         attacker.Send(new WarAttackRequestPacket
         {

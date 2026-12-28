@@ -28,7 +28,7 @@ public sealed class AdminCommandProcessor
         string cmd = parts[0].ToLowerInvariant();
         return cmd switch
         {
-            "help" => (true, "Commands: /status, /players, /admins, /admin add|remove <id>, /kick <id>, /ban <id> [mins] [reason], /unban <id>, /mute <id> [mins], /role <id> <player|mod|admin|superadmin>, /reset-token <id>, /reset-world confirm, /audit [n], /lands, /release-tile <layer> <tile> <playerId> confirm, /prune <days>, /transfer-abort <txId>, /announce <msg>, /config get|set <json>, /modban list|add|remove [pkgId], /modallow list|add|remove [pkgId], /devmode on|off, /verboselog [on|off]"),
+            "help" => (true, "Commands: /status, /players, /admins, /admin add|remove <id>, /kick <id>, /ban <id> [mins] [reason], /unban <id>, /mute <id> [mins], /role <id> <player|mod|admin|superadmin>, /reset-token <id>, /reset-world confirm, /audit [n], /lands, /release-tile <layer> <tile> <playerId> confirm, /prune <days>, /transfer-abort <txId>, /announce <msg>, /config get|set <json>, /modban list|add|remove [pkgId], /modallow list|add|remove [pkgId], /devmode on|off, /pvp [on|off], /verboselog [on|off]"),
             "status" => (true, _host.FormatStatusSummary()),
             "players" => HandlePlayers(),
             "admins" => Require(callerRole, PlayerRole.Admin, () => (true, string.Join("\n",
@@ -52,6 +52,7 @@ public sealed class AdminCommandProcessor
             "modban" => Require(callerRole, PlayerRole.Admin, () => HandleModList(parts, isBan: true, callerId)),
             "modallow" => Require(callerRole, PlayerRole.Admin, () => HandleModList(parts, isBan: false, callerId)),
             "devmode" => Require(callerRole, PlayerRole.Admin, () => HandleDevMode(parts, callerId)),
+            "pvp" => Require(callerRole, PlayerRole.Admin, () => HandlePvpMode(parts, callerId)),
             "verboselog" => Require(callerRole, PlayerRole.Admin, () => HandleVerboseLog(parts, callerId)),
             _ => (false, $"Unknown command '{cmd}'. Type /help.")
         };
@@ -314,6 +315,24 @@ public sealed class AdminCommandProcessor
         _host.Database.WriteAudit("INFO", "DEVMODE_POLICY", callerId, $"BlockDevMode={block}");
         _host.BroadcastDeveloperPolicy();
         return (true, block ? "已禁止普通玩家使用开发者模式（已实时同步给所有在线玩家）。" : "已允许玩家使用开发者模式（已实时同步给所有在线玩家）。");
+    }
+
+    private (bool, string) HandlePvpMode(string[] parts, string callerId)
+    {
+        if (parts.Length < 2)
+            return (true, $"当前服务器模式：{(_host.Config.AllowPvpWar ? "敌对模式（允许互相进攻）" : "和平模式（禁止玩家间进攻）")}（用法：/pvp on|off）");
+        string mode = parts[1].ToLowerInvariant();
+        bool enable;
+        if (mode is "on" or "hostile" or "pvp" or "true" or "1") enable = true;
+        else if (mode is "off" or "peace" or "false" or "0") enable = false;
+        else return (false, "Usage: /pvp on | off");
+        _host.Config.AllowPvpWar = enable;
+        _host.Config.SaveIfBound();
+        _host.Database.WriteAudit("INFO", "PVP_POLICY", callerId, $"AllowPvpWar={enable}");
+        _host.BroadcastPvpPolicy();
+        return (true, enable
+            ? "已切换为全局敌对模式（允许玩家间空投/穿梭机互相进攻，已实时同步）。"
+            : "已切换为全局和平模式（禁止玩家间互相进攻，已实时同步）。");
     }
 
     private (bool, string) HandleVerboseLog(string[] parts, string callerId)

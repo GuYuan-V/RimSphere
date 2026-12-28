@@ -294,6 +294,7 @@ function fillCfg(c) {
   $("cLan").checked = !!c.enableLanDiscovery;
   $("cPubOn").checked = !!c.advertiseToPublicDirectory;
   $("cDev").checked = !!c.blockDevMode;
+  $("cPvp").checked = c.allowPvpWar !== false;
   $("cMod").checked = !!c.enforceModPolicy;
 }
 let lastSaveList = "";
@@ -603,6 +604,7 @@ async function saveCfg() {
     enableLanDiscovery: $("cLan").checked,
     advertiseToPublicDirectory: $("cPubOn").checked,
     blockDevMode: $("cDev").checked,
+    allowPvpWar: $("cPvp").checked,
     enforceModPolicy: $("cMod").checked,
   });
   const pwd = $("cPwd").value;

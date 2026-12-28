@@ -105,6 +105,7 @@ public sealed class WelcomePacket : IPacket
     public bool ManagedSaves { get; set; }
     public bool SupportsLand { get; set; }
     public bool ServerBlockDevMode { get; set; }
+    public bool ServerAllowPvpWar { get; set; } = true;
     public bool WorldNeedsSetup { get; set; }
 
     public void Write(BinaryPackWriter w)
@@ -124,6 +125,7 @@ public sealed class WelcomePacket : IPacket
                               WorldParams.NpcSettlements.Count > 0;
         bool includeInfo = ServerCapacity > 0 || ServerDescription.Length > 0 || RequiresPassword ||
                            SupportsWorldPointer || SupportsTravel || ServerBlockDevMode ||
+                           !ServerAllowPvpWar ||
                            WorldNeedsSetup || hasWorldExtras || ManagedSaves || SupportsLand;
         if (MotionTicket.Length > 0 || includeInfo) w.WriteBytes(MotionTicket);
         if (includeInfo)
@@ -137,7 +139,8 @@ public sealed class WelcomePacket : IPacket
                                 (SupportsTravel ? 2 : 0) |
                                 (ServerBlockDevMode ? 4 : 0) |
                                 (WorldNeedsSetup ? 8 : 0) |
-                                (hasWorldExtras ? 16 : 0) | (ManagedSaves ? 32 : 0) | (SupportsLand ? 64 : 0));
+                                (hasWorldExtras ? 16 : 0) | (ManagedSaves ? 32 : 0) | (SupportsLand ? 64 : 0) |
+                                (!ServerAllowPvpWar ? 128 : 0));
             if (flags != 0)
             {
                 w.WriteByte(flags);
@@ -187,6 +190,7 @@ public sealed class WelcomePacket : IPacket
                     p.SupportsLand = (flags & 64) != 0;
                     p.ServerBlockDevMode = (flags & 4) != 0;
                     p.WorldNeedsSetup = (flags & 8) != 0;
+                    p.ServerAllowPvpWar = (flags & 128) == 0;
                     if ((flags & 16) != 0 && r.Remaining > 0)
                     {
                         p.WorldParams.StorytellerDefName = r.ReadString();

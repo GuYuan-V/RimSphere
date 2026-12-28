@@ -51,6 +51,7 @@ public static class RimSphereRuntime
     private static int _serverCapacity;
     private static bool _serverLocked;
     internal static bool ServerBlockDevMode { get; private set; }
+    internal static bool ServerAllowPvpWar { get; private set; } = true;
     private static string _registeredName = "";
     private static int _registeredTileId = -1;
     private static int _registeredLayerId = -1;
@@ -336,6 +337,7 @@ public static class RimSphereRuntime
         ServerName = LocalPlayerId = string.Empty;
         LocalRole = PlayerRole.Player;
         ServerBlockDevMode = false;
+        ServerAllowPvpWar = true;
         ServerWorldParams = null;
         ServerWorldNeedsSetup = false;
         ServerRequiredMods = new();
@@ -526,6 +528,7 @@ public static class RimSphereRuntime
                 World.TravelSync.Connect(welcome.SupportsTravel);
                 _serverLocked = welcome.RequiresPassword || _lastPassword.Length > 0;
                 ServerBlockDevMode = welcome.ServerBlockDevMode;
+                ServerAllowPvpWar = welcome.ServerAllowPvpWar;
                 LocalPlayerId = welcome.AssignedPlayerId;
                 UI.CoopAccess.CheckOwner(LocalPlayerId);
                 UI.ChatAlerts.Clear();
@@ -568,7 +571,8 @@ public static class RimSphereRuntime
                 string devNote = ServerBlockDevMode && LocalRole >= PlayerRole.Admin
                     ? "，已禁止普通玩家使用开发者模式（你当前为管理员）"
                     : ServerBlockDevMode ? "，已禁止使用开发者模式" : "";
-                AddSystemChat($"已连接服务器「{ServerName}」（身份：{roleName}{devNote}，已放行纯 UI/汉化 Mod：{AllowedClientOptionalMods} 个）");
+                string pvpNote = ServerAllowPvpWar ? "，敌对模式" : "，和平模式";
+                AddSystemChat($"已连接服务器「{ServerName}」（身份：{roleName}{devNote}{pvpNote}，已放行纯 UI/汉化 Mod：{AllowedClientOptionalMods} 个）");
 
                 if (WaitingForSave || Replica.CoopRecovery.Waiting) break;
                 if (Current.ProgramState == ProgramState.Playing)
@@ -656,6 +660,16 @@ public static class RimSphereRuntime
                         : "服务器已允许玩家使用开发者模式。";
                     AddSystemChat($"[POLICY] {devMsg}");
                     Messages.Message(devMsg, MessageTypeDefOf.NeutralEvent, false);
+                    break;
+                }
+                if (string.Equals(notice.Code, "PVP_POLICY", StringComparison.OrdinalIgnoreCase))
+                {
+                    ServerAllowPvpWar = notice.Message == "1";
+                    string pvpMsg = ServerAllowPvpWar
+                        ? "服务器已切换为【敌对模式】：允许玩家通过空投/穿梭机互相进攻。"
+                        : "服务器已切换为【和平模式】：已禁止玩家间互相进攻。";
+                    AddSystemChat($"[POLICY] {pvpMsg}");
+                    Messages.Message(pvpMsg, MessageTypeDefOf.NeutralEvent, false);
                     break;
                 }
                 if (string.Equals(notice.Code, "WORLD_LOCKED", StringComparison.OrdinalIgnoreCase))
@@ -1082,7 +1096,8 @@ public static class RimSphereRuntime
         string PublicAddress = "",
         string PublicDirectoryUrl = "",
         bool EnablePublicDirectoryHost = false,
-        int PublicDirectoryPort = ProtocolConstants.DefaultDirectoryPort);
+        int PublicDirectoryPort = ProtocolConstants.DefaultDirectoryPort,
+        bool AllowPvpWar = true);
 
     private static Dictionary<string, List<string>> ReadScopedBlockedMods(JsonObject? obj)
     {
@@ -1147,7 +1162,8 @@ public static class RimSphereRuntime
             root["PublicAddress"]?.GetValue<string>() ?? "",
             root["PublicDirectoryUrl"]?.GetValue<string>() ?? "",
             root["EnablePublicDirectoryHost"]?.GetValue<bool>() ?? false,
-            root["PublicDirectoryPort"]?.GetValue<int>() is >= 1 and <= 65535 and int dp ? dp : ProtocolConstants.DefaultDirectoryPort);
+            root["PublicDirectoryPort"]?.GetValue<int>() is >= 1 and <= 65535 and int dp ? dp : ProtocolConstants.DefaultDirectoryPort,
+            root["AllowPvpWar"]?.GetValue<bool>() ?? true);
     }
 
     public static bool TryLaunchLocalDedicatedServer(out string status, bool autoConnectHost = true, bool startNewWorldAfterConnect = false)
@@ -1197,6 +1213,7 @@ public static class RimSphereRuntime
                 root["EnablePublicDirectoryHost"] = options.EnablePublicDirectoryHost;
                 root["PublicDirectoryPort"] = options.PublicDirectoryPort is >= 1 and <= 65535 ? options.PublicDirectoryPort : ProtocolConstants.DefaultDirectoryPort;
                 root["BlockDevMode"] = options.BlockDevMode;
+                root["AllowPvpWar"] = options.AllowPvpWar;
                 root["EnforceModPolicy"] = options.EnforceModPolicy;
                 var policyObj = root["ModPolicy"] as JsonObject ?? new JsonObject(new JsonNodeOptions { PropertyNameCaseInsensitive = true });
                 policyObj["ExemptAdminsFromBlockedMods"] = options.ExemptAdminsFromBlockedMods;

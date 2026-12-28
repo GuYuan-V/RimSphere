@@ -287,14 +287,13 @@ internal sealed class ServerSettingsDialog : Window
         _dirPort = list.TextEntryLabeled("目录服务端口", _dirPort);
         list.GapLine();
         list.CheckboxLabeled("禁止普通玩家使用开发者模式", ref _blockDevMode);
-        list.CheckboxLabeled("允许玩家开启敌对并互相进攻（PVP）", ref _allowPvpWar);
+        list.CheckboxLabeled("全局敌对模式（允许玩家间空投/穿梭机进攻）", ref _allowPvpWar);
         list.CheckboxLabeled("核对核心模组一致", ref _enforceModPolicy);
         list.CheckboxLabeled("要求加载顺序一致", ref _requireLoadOrder);
         list.CheckboxLabeled("放行纯 UI / 汉化模组", ref _autoAllowOptional);
         list.GapLine();
         _coopCooldown = list.TextEntryLabeled("共管申请被拒冷却（秒）", _coopCooldown);
         _newColonyProt = list.TextEntryLabeled("新殖民地保护期（小时）", _newColonyProt);
-        _warPrep = list.TextEntryLabeled("宣战备战倒计时（分钟）", _warPrep);
         list.GapLine();
         list.Label($"当前世界：{_worldSummary}");
         if (RimSphereRuntime.LocalRole >= PlayerRole.SuperAdmin)
