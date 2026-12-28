@@ -6,21 +6,21 @@ RimWorld 1.7 联机模组。你可以和朋友一起经营一个殖民地，也�
 
 ## Linux 一键安装
 
-适用于 Linux x86-64（glibc、systemd），需要 Bash、curl、sha256sum 和 Python 3.9+。新服务器任选一条命令执行。脚本会先校验下载内容，再安装最新正式版服务端。
+适用于 Linux x86-64（glibc、systemd），需要 Bash、curl、tar、sha256sum 和 Python 3.9+。新服务器任选一条命令执行。脚本直接下载 v0.1.0 服务端，校验 SHA-256 后安装，无需查询 GitHub API。
 
 **GitHub 直连**
 
 ```bash
-curl -fsSL https://raw.githubusercontent.com/GuYuan-V/RimSphere/v0.1.0/rimsphere.sh -o rimsphere.sh && echo "6edee2ca9f2facfe98b5d0cf61c36a9409e2b84145164802054dee7731b9e709  rimsphere.sh" | sha256sum -c - && sudo bash rimsphere.sh install --source direct
+curl -fsSL https://raw.githubusercontent.com/GuYuan-V/RimSphere/main/install.sh -o rimsphere-install.sh && sudo bash rimsphere-install.sh
 ```
 
 **加速下载**
 
 ```bash
-curl -fsSL https://gh-proxy.com/https://raw.githubusercontent.com/GuYuan-V/RimSphere/v0.1.0/rimsphere.sh -o rimsphere.sh && echo "6edee2ca9f2facfe98b5d0cf61c36a9409e2b84145164802054dee7731b9e709  rimsphere.sh" | sha256sum -c - && sudo bash rimsphere.sh install --source fast
+curl -fsSL --retry 2 https://gh-proxy.com/https://raw.githubusercontent.com/GuYuan-V/RimSphere/6a5af2d17e173c9d15c6783bbed902ad62907f7f/install.sh -o rimsphere-install.sh && echo "5bde4515d3744a5dbd7174e3dbba04842a024b0b048f4575e2534132d8da60e0  rimsphere-install.sh" | sha256sum -c - && sudo bash rimsphere-install.sh install fast
 ```
 
-安装后输入 `sudo rimsphere` 打开全局菜单。选 **4** 管理游戏端口和上传人数，选 **5 → 1** 开启网页面板并设置用户名、密码和端口。后续用 `sudo rimsphere update` 更新。加速模式使用 gh-proxy.com，仍需访问 GitHub API 获取版本和校验值。
+安装后输入 `sudo rimsphere` 打开全局菜单。选 **4** 管理游戏端口和上传人数，选 **5 → 1** 开启网页面板并设置用户名、密码和端口。日后用 `sudo rimsphere update` 检查更新。在线检查依赖 GitHub API，若遇限流可在菜单中选离线更新。
 
 程序装在 `/opt/rimsphere`，配置和数据放在 `/var/lib/rimsphere`。默认只监听 `127.0.0.1:25670`，网页面板和公开展示默认关闭。请先完成管理员首登并设置房间密码，再开放外部访问。
 
@@ -34,6 +34,8 @@ curl -fsSL https://gh-proxy.com/https://raw.githubusercontent.com/GuYuan-V/RimSp
 4. 房主在批准时选择权限，加入后可在「总览与聊天」的玩家名字旁调整。开发者工具需要房主单独授权。管理员可带着开发者模式登录受限服务器，操作他人存档仍需授权。具体范围见[共管权限](mod/Server/README.md#共管权限)。
 
 从主菜单重返自己建的殖民地，选择「我的殖民地（继续或新建）」并连接原服务器。自由模式会列出本服本地存档，点击「继续」即可。换过地址或旧档没有记录地址时，点「手动选择本地存档」。严格模式下如果已有批准版，确认载入服务器版本即可。
+
+独立服保留离线据点。别人不能在你离线时发起新的进攻，但可以在保护期结束后宣战。当前不同玩家的据点标记可能重叠，建议开局分开选址。详见[离线据点与攻防](mod/Server/README.md#离线据点与攻防)。
 
 在模组设置中可调整视野缓存、人物路线、快传、进度条、聊天提醒和世界地图指针。网络监控显示本机上传下载和共管视野上报情况。世界地图指针会向同服新版本玩家共享鼠标所在的世界格，可在设置中关闭。
 

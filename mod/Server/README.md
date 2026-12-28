@@ -6,21 +6,21 @@
 
 ## Linux 托管安装
 
-适用于 Linux x86-64（glibc、systemd），需要 Bash、curl、sha256sum 和 Python 3.9+。新服务器任选一条命令执行。脚本会先校验下载内容，再安装最新正式版服务端。
+适用于 Linux x86-64（glibc、systemd），需要 Bash、curl、tar、sha256sum 和 Python 3.9+。新服务器任选一条命令执行。脚本直接下载 v0.1.0 服务端，校验 SHA-256 后安装，无需查询 GitHub API。
 
 **GitHub 直连**
 
 ```bash
-curl -fsSL https://raw.githubusercontent.com/GuYuan-V/RimSphere/v0.1.0/rimsphere.sh -o rimsphere.sh && echo "6edee2ca9f2facfe98b5d0cf61c36a9409e2b84145164802054dee7731b9e709  rimsphere.sh" | sha256sum -c - && sudo bash rimsphere.sh install --source direct
+curl -fsSL https://raw.githubusercontent.com/GuYuan-V/RimSphere/main/install.sh -o rimsphere-install.sh && sudo bash rimsphere-install.sh
 ```
 
 **加速下载**
 
 ```bash
-curl -fsSL https://gh-proxy.com/https://raw.githubusercontent.com/GuYuan-V/RimSphere/v0.1.0/rimsphere.sh -o rimsphere.sh && echo "6edee2ca9f2facfe98b5d0cf61c36a9409e2b84145164802054dee7731b9e709  rimsphere.sh" | sha256sum -c - && sudo bash rimsphere.sh install --source fast
+curl -fsSL --retry 2 https://gh-proxy.com/https://raw.githubusercontent.com/GuYuan-V/RimSphere/6a5af2d17e173c9d15c6783bbed902ad62907f7f/install.sh -o rimsphere-install.sh && echo "5bde4515d3744a5dbd7174e3dbba04842a024b0b048f4575e2534132d8da60e0  rimsphere-install.sh" | sha256sum -c - && sudo bash rimsphere-install.sh install fast
 ```
 
-安装后输入 `sudo rimsphere` 打开全局菜单。选 **4** 管理游戏端口和上传人数，选 **5 → 1** 开启网页面板并设置用户名、密码和端口。后续用 `sudo rimsphere update` 更新。加速模式使用 gh-proxy.com，仍需访问 GitHub API 获取版本和校验值。
+安装后输入 `sudo rimsphere` 打开全局菜单。选 **4** 管理游戏端口和上传人数，选 **5 → 1** 开启网页面板并设置用户名、密码和端口。日后用 `sudo rimsphere update` 检查更新。在线检查依赖 GitHub API，若遇限流可在菜单中选离线更新。
 
 程序装在 `/opt/rimsphere`，配置和数据放在 `/var/lib/rimsphere`。默认只监听 `127.0.0.1:25670`，网页面板和公开展示默认关闭。请先完成管理员首登并设置房间密码，再开放外部访问。
 
@@ -29,7 +29,7 @@ curl -fsSL https://gh-proxy.com/https://raw.githubusercontent.com/GuYuan-V/RimSp
 已装 v6.33 或 v6.34 的服务器先备份配置和数据。首个公开版重新从 v0.1.0 编号，旧菜单按数字比较版本时会跳过本次更新。请用以下命令获取新版脚本并执行一次迁移。后续可以直接运行 `sudo rimsphere update`。
 
 ```bash
-curl -fsSL https://raw.githubusercontent.com/GuYuan-V/RimSphere/v0.1.0/rimsphere.sh -o rimsphere.sh && echo "6edee2ca9f2facfe98b5d0cf61c36a9409e2b84145164802054dee7731b9e709  rimsphere.sh" | sha256sum -c - && sudo bash rimsphere.sh update --source direct
+curl -fsSL https://raw.githubusercontent.com/GuYuan-V/RimSphere/6a5af2d17e173c9d15c6783bbed902ad62907f7f/install.sh -o rimsphere-install.sh && sudo bash rimsphere-install.sh update direct
 ```
 
 也可以离线升级。将 v0.1.0 Linux CLI 包和对应的 `.sha256` 放在同一目录，从该目录运行以下命令。更新会短暂停服、备份数据并切换全局菜单，原配置和存档保留。
@@ -79,7 +79,7 @@ sudo rimsphere
 | 从 GitHub 正式发行包更新 | `sudo rimsphere update` |
 | 回退到上次程序 | `sudo rimsphere rollback` |
 
-在线安装及更新需要可访问的正式发行版及 GitHub 提供的 SHA-256。版本信息始终从 GitHub 获取，默认加速使用 gh-proxy.com，自定义加速服务需支持在前缀后拼接完整 GitHub 下载链接。私有资源请用直连，脚本不会把 GitHub 令牌转给加速站。使用加速安装命令时，脚本和发行包都经加速站下载，并分别校验 SHA-256。
+一键安装会下载指定版本并核对包的 SHA-256。使用全局菜单在线更新时，需要 GitHub API 提供最新版本和 SHA-256。默认加速使用 gh-proxy.com，自定义加速服务需支持在前缀后拼接完整 GitHub 下载链接。私有资源请用直连，脚本不会把 GitHub 令牌转给加速站。使用加速安装命令时，脚本和发行包都经加速站下载，并分别校验 SHA-256。
 
 更新和回退前会备份数据目录到 `/opt/rimsphere/backup-*`。运行中的服务会短暂停止，新程序未通过启动检查时恢复原程序，已停止的服务保持停止。回退不覆盖当前数据库。自定义在数据目录外的文件需另行备份。程序和备份会保留，请留意磁盘空间。
 
@@ -123,6 +123,20 @@ cd RimSphere-Server
 例如有 10 名已载入联机档的独立玩家同时申请自动保存，设为 1 人时大约每 30 秒放行一人，设为 2 人时大约每分钟放行一批。实际时间取决于排队、网络和写盘耗时。名额用满时后续玩家继续等待。断线、取消或上传超时会释放名额。
 
 单份原始存档上限 256 MiB，压缩后上限 32 MiB。数据库、日志和系统备份还会占用额外空间，建议监控磁盘余量。严格模式会核查版本、文件完整性、存档标识和游戏时间。首次导入内容仍需服主自行判断。游戏在玩家电脑上运行，改造客户端和在线作弊仍有风险。
+
+## 离线据点与攻防
+
+独立服务器会保留离线玩家的据点记录和世界地图标记，并关闭该据点的共管入口与遇袭提示。内置房间只列出本次会话中仍在托管的殖民地。离线后服务器不会继续模拟完整地图。
+
+| 场景 | v0.1.0 的处理 |
+| --- | --- |
+| 另一位玩家也选了同一格 | 服务器按据点标识核对归属。同层同格可以登记不同据点，标记可能重叠，原玩家的存档和归属仍保留。建议开局先约好各自的地块。 |
+| 给离线玩家派人支援 | 普通派人支援按玩家和据点投递。服务器先暂存，目标上线并符合接收条件后才投递。 |
+| 对方离线时宣战 | 仍受新手保护和停战约束。满足条件时可以宣战，默认 15 分钟的备战时间会继续计算。 |
+| 发起新的进攻 | 需要防守方在线且已登记目标殖民地。只有账号登录、尚未载入据点时也会拒绝。防守方回来后仍须满足备战和保护期条件。 |
+| 战斗已经开始后断线 | 默认有 180 秒重连时间。防守方超时会判负并默认扣 25 信誉，进攻方超时则防守方获胜。 |
+
+上述支援规则适用于联机面板的「派人支援」。原版穿梭机和其他模组的地图选点各有自己的校验。
 
 ## 先让服主登录，再邀请朋友
 
