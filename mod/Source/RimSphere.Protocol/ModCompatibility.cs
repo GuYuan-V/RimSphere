@@ -47,6 +47,7 @@ public sealed class KnownPlayerRefDto
     public string PlayerId { get; set; } = string.Empty;
     public string DisplayName { get; set; } = string.Empty;
     public bool Online { get; set; }
+    public PlayerRole Role { get; set; } = PlayerRole.Player;
 }
 
 /// <summary>
@@ -84,6 +85,7 @@ public sealed class ServerLiveConfigDto
     public List<ModDescriptor>? RequiredMods { get; set; }
     public bool WorldInitialized { get; set; }
     public string WorldSummary { get; set; } = string.Empty;
+    public List<string> AdminPlayerIds { get; set; } = new();
 }
 
 public sealed class ModPolicyConfig

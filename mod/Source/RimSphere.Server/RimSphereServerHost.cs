@@ -126,10 +126,16 @@ public sealed partial class RimSphereServerHost : IAsyncDisposable
     public bool IsAdvertisingPublic => Config.AdvertiseToPublicDirectory &&
         PublicDirectoryClient.TryNormalizePublicEndpoint(Config.PublicAddress, BoundPort > 0 ? BoundPort : Config.Port, out _, out _);
 
+    private readonly bool _deskSession;
+    private readonly HashSet<string> _explicitRoleOverrides = new(StringComparer.OrdinalIgnoreCase);
+
     public RimSphereServerHost(ServerConfig config, Action<string>? log = null, bool sessionOnlySettlements = false)
     {
         Config = config;
         _sessionOnlySettlements = sessionOnlySettlements;
+        _deskSession = sessionOnlySettlements &&
+            string.Equals(config.DatabasePath, ":memory:", StringComparison.OrdinalIgnoreCase) &&
+            config.AdminPlayerIds.Count == 0;
         Action<string> sink = log ?? Console.WriteLine;
         _log = msg =>
         {
@@ -682,8 +688,16 @@ public sealed partial class RimSphereServerHost : IAsyncDisposable
     internal bool SetAccountRole(string id, PlayerRole role)
     {
         if (!Database.SetRole(id, role)) return false;
+        _explicitRoleOverrides.Add(id);
         // The configured list grants SuperAdmin on every future login.
-        if (role < PlayerRole.SuperAdmin && RemoveConfiguredAdmin(id)) Config.SaveIfBound();
+        if (role >= PlayerRole.SuperAdmin)
+        {
+            if (Config.AdminPlayerIds.Add(id)) Config.SaveIfBound();
+        }
+        else if (RemoveConfiguredAdmin(id))
+        {
+            Config.SaveIfBound();
+        }
         ApplyLiveRole(id, role);
         return true;
     }
@@ -697,6 +711,8 @@ public sealed partial class RimSphereServerHost : IAsyncDisposable
         string id = (playerId ?? string.Empty).Trim();
         if (!PlayerIdentityRules.IsValidRequestedPlayerId(id)) return (false, "玩家 ID 格式无效。");
         string accountId = id.Length == 17 && id.All(char.IsAsciiDigit) ? "steam_" + id : id;
+        _explicitRoleOverrides.Add(id);
+        _explicitRoleOverrides.Add(accountId);
         if (isAdmin)
         {
             Config.AdminPlayerIds.Add(id);
@@ -845,7 +861,8 @@ public sealed partial class RimSphereServerHost : IAsyncDisposable
             {
                 PlayerId = session.PlayerId,
                 DisplayName = session.DisplayName,
-                Online = true
+                Online = true,
+                Role = session.Role
             };
         }
         foreach (var (pid, name) in Database.GetKnownPlayers(200))
@@ -855,7 +872,8 @@ public sealed partial class RimSphereServerHost : IAsyncDisposable
             {
                 PlayerId = pid,
                 DisplayName = name,
-                Online = false
+                Online = false,
+                Role = Database.GetPlayerRole(pid)
             };
         }
         return map.Values
@@ -1192,10 +1210,11 @@ public sealed partial class RimSphereServerHost : IAsyncDisposable
             return false;
         }
 
-        bool deskMode = _sessionOnlySettlements &&
-            string.Equals(Config.DatabasePath, ":memory:", StringComparison.OrdinalIgnoreCase) &&
-            Config.AdminPlayerIds.Count == 0;
-        bool isAdmin = deskMode
+        bool deskMode = _deskSession;
+        bool hasExplicitRole = !string.IsNullOrWhiteSpace(hello.PlayerId) &&
+            (_explicitRoleOverrides.Contains(hello.PlayerId) ||
+             PlayerIdentityRules.MatchesAdminEntry(Config.AdminPlayerIds, hello.PlayerId));
+        bool isAdmin = deskMode && !hasExplicitRole
             ? hello.RequestedMode == PlayMode.Independent
             : PlayerIdentityRules.MatchesAdminEntry(Config.AdminPlayerIds, hello.PlayerId) ||
               (!string.IsNullOrWhiteSpace(hello.PlayerId) && Database.GetPlayerRole(hello.PlayerId) >= PlayerRole.Admin);
@@ -1252,11 +1271,22 @@ public sealed partial class RimSphereServerHost : IAsyncDisposable
         PlayerRole effectiveRole = auth.Role;
         if (deskMode)
         {
-            PlayerRole deskRole = hello.RequestedMode == PlayMode.Independent ? PlayerRole.SuperAdmin : PlayerRole.Player;
-            if (effectiveRole != deskRole)
+            bool explicitAfterAuth = _explicitRoleOverrides.Contains(auth.PlayerId) ||
+                                     PlayerIdentityRules.MatchesAdminEntry(Config.AdminPlayerIds, auth.PlayerId);
+            if (!explicitAfterAuth)
             {
-                Database.SetRole(auth.PlayerId, deskRole);
-                effectiveRole = deskRole;
+                PlayerRole deskRole = hello.RequestedMode == PlayMode.Independent ? PlayerRole.SuperAdmin : PlayerRole.Player;
+                if (effectiveRole != deskRole)
+                {
+                    Database.SetRole(auth.PlayerId, deskRole);
+                    effectiveRole = deskRole;
+                }
+            }
+            else if (PlayerIdentityRules.MatchesAdminEntry(Config.AdminPlayerIds, auth.PlayerId) &&
+                     effectiveRole < PlayerRole.SuperAdmin)
+            {
+                Database.SetRole(auth.PlayerId, PlayerRole.SuperAdmin);
+                effectiveRole = PlayerRole.SuperAdmin;
             }
         }
         else if (auth.Role >= PlayerRole.SuperAdmin &&
@@ -2258,7 +2288,7 @@ public sealed partial class RimSphereServerHost : IAsyncDisposable
 
     private bool CanUseDeveloperTools(ClientSession peer) => !Config.BlockDevMode || peer.Role >= PlayerRole.Admin;
 
-    internal void BroadcastDeveloperPolicy()
+    public void BroadcastDeveloperPolicy()
     {
         BroadcastSystemNotice("DEVMODE_POLICY", Config.BlockDevMode ? "1" : "0", isWarning: false);
         lock (_streamChanges)

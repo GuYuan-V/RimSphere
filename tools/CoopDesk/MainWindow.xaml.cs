@@ -150,7 +150,8 @@ public partial class MainWindow : Window
             {
                 BindAddress = "127.0.0.1", Port = _ownerPort, DatabasePath = ":memory:",
                 MaxPlayers = 2, ServerName = CurrentServerName, ServerDescription = CurrentServerDescription,
-                EnableLanDiscovery = false, EnforceModPolicy = true, EnableMotionPreview = true
+                EnableLanDiscovery = false, EnforceModPolicy = true, EnableMotionPreview = true,
+                BlockDevMode = false
             }, msg => { if (msg.Contains("快传不可用")) _motionUnavailable = true; }, sessionOnlySettlements: true);
             _server.Start();
             if (_motionUnavailable) throw new InvalidOperationException("房主的快传端口已被占用。");
@@ -289,36 +290,94 @@ public partial class MainWindow : Window
         catch (NetworkInformationException) { return false; }
     }
 
+    private void DevModeToggled(object sender, RoutedEventArgs e)
+    {
+        if (_server == null) return;
+        bool allow = AllowDevMode.IsChecked == true;
+        _server.Config.BlockDevMode = !allow;
+        _server.BroadcastDeveloperPolicy();
+        DevPolicyNote.Text = allow ? "当前：所有玩家均可开启开发者模式" : "当前：仅管理员可开启开发者模式";
+        ShowHint(allow ? "已允许所有测试端开启开发者模式（已实时同步）。" : "已限制仅管理员可开启开发者模式（已实时同步）。");
+    }
+
+    private (PlayerInfoDto? Owner, PlayerInfoDto? Friend) ResolveDeskPlayers(PlayerInfoDto[] players)
+    {
+        PlayerInfoDto? owner = players.FirstOrDefault(p => string.Equals(p.DisplayName, "Owner", StringComparison.OrdinalIgnoreCase));
+        PlayerInfoDto? friend = players.FirstOrDefault(p => string.Equals(p.DisplayName, "Friend", StringComparison.OrdinalIgnoreCase));
+        if (owner == null)
+            owner = players.FirstOrDefault(p => p.Mode == PlayMode.Independent && p != friend);
+        if (friend == null)
+            friend = players.FirstOrDefault(p => p != owner);
+        return (owner, friend);
+    }
+
+    private void ToggleOwnerAdmin(object sender, RoutedEventArgs e)
+    {
+        if (_server == null) return;
+        var (owner, _) = ResolveDeskPlayers(_server.GetOnlinePlayersSnapshot().Where(p => p.Online).ToArray());
+        if (owner == null) return;
+        bool makeAdmin = owner.Role < PlayerRole.Admin;
+        var (_, msg) = _server.SetPlayerAdminRole(owner.PlayerId, makeAdmin, "CoopDesk");
+        ShowHint(msg);
+        RefreshStatus();
+    }
+
+    private void ToggleFriendAdmin(object sender, RoutedEventArgs e)
+    {
+        if (_server == null) return;
+        var (_, friend) = ResolveDeskPlayers(_server.GetOnlinePlayersSnapshot().Where(p => p.Online).ToArray());
+        if (friend == null) return;
+        bool makeAdmin = friend.Role < PlayerRole.Admin;
+        var (_, msg) = _server.SetPlayerAdminRole(friend.PlayerId, makeAdmin, "CoopDesk");
+        ShowHint(msg);
+        RefreshStatus();
+    }
+
     private void ShowConnection(PlayerInfoDto[] players, bool relay, bool defaultPort,
         bool ownerRunning, bool friendRunning, long now)
     {
-        var owner = players.FirstOrDefault(p => p.Mode == PlayMode.Independent);
-        var guest = players.FirstOrDefault(p => p.Mode == PlayMode.PureCoop);
-        bool wrongMode = players.Length == 2 && (owner == null || guest == null);
-        bool direct = !relay && (guest != null || players.Length == 2);
-        _guestOnline = relay && guest != null && !wrongMode;
-        bool joined = _guestOnline && owner != null && !string.IsNullOrEmpty(owner.ActiveColonyKey) &&
-            guest!.ActiveColonyKey == owner.ActiveColonyKey;
+        if (_server != null)
+        {
+            bool allowDev = !_server.Config.BlockDevMode;
+            if (AllowDevMode.IsChecked != allowDev)
+                AllowDevMode.IsChecked = allowDev;
+            DevPolicyNote.Text = allowDev ? "当前：所有玩家均可开启开发者模式" : "当前：仅管理员可开启开发者模式";
+        }
+
+        var (owner, friend) = ResolveDeskPlayers(players);
+        OwnerAdminBtn.IsEnabled = owner != null;
+        OwnerAdminBtn.Content = owner != null && owner.Role >= PlayerRole.Admin ? "撤销管理" : "设为管理";
+        FriendAdminBtn.IsEnabled = friend != null;
+        FriendAdminBtn.Content = friend != null && friend.Role >= PlayerRole.Admin ? "撤销管理" : "设为管理";
+
+        bool dualIndependent = players.Length == 2 && players.All(p => p.Mode == PlayMode.Independent);
+        bool wrongMode = players.Length == 2 && players.All(p => p.Mode == PlayMode.PureCoop);
+        bool direct = !relay && (friend is { Mode: PlayMode.PureCoop } || (players.Length == 2 && !dualIndependent));
+        _guestOnline = relay && friend != null && !wrongMode;
+        bool joined = !dualIndependent && _guestOnline && owner != null && !string.IsNullOrEmpty(owner.ActiveColonyKey) &&
+            friend!.ActiveColonyKey == owner.ActiveColonyKey;
         bool warn = direct || wrongMode || (defaultPort && players.Length < 2 && !_guestOnline);
-        Lamp.Fill = warn ? Brushes.Salmon : joined ? Brushes.Aquamarine : Brushes.Gold;
+        Lamp.Fill = warn ? Brushes.Salmon : (joined || dualIndependent) ? Brushes.Aquamarine : Brushes.Gold;
         Online.Text = $"测试服  {players.Length} / 2   ·   " +
-            (warn ? "请核对连接" : joined ? "已共管" : players.Length == 0 ? "未接入" : "等待共管");
+            (warn ? "请核对连接" : dualIndependent ? "双独立殖民地" : joined ? "已共管" : players.Length == 0 ? "未接入" : "已连接");
         string waiting(bool running) => running ? "游戏已开 · 未接入" : "未接入";
-        OwnerState.Text = owner != null ? "已登录" : waiting(ownerRunning);
-        FriendState.Text = direct ? "直连 · 未模拟" : wrongMode ? "请选纯共管" :
-            _guestOnline ? (joined ? "已共管" : "已登录") : relay ? "等待队友登录" : waiting(friendRunning);
+        OwnerState.Text = owner != null ? (owner.Role >= PlayerRole.Admin ? "管理" : "玩家") : waiting(ownerRunning);
+        FriendState.Text = direct ? "直连" : wrongMode ? "双纯共管" :
+            friend != null ? (friend.Role >= PlayerRole.Admin ? "管理" : (joined ? "共管" : "玩家")) :
+            relay ? "等待登录" : waiting(friendRunning);
         var teal = (Brush)FindResource("Teal");
         OwnerState.Foreground = owner == null ? Amber : teal;
-        FriendState.Foreground = _guestOnline ? teal : Amber;
-        NoticeBar.Background = joined ? OnlineBackground : Waiting;
-        Notice.Foreground = joined ? teal : Amber;
-        Notice.Text = direct ? $"队友绕过了模拟入口。房主保留 {_ownerPort}，队友请断开后从主菜单选纯共管，连接 {_friendPort}。"
-            : wrongMode ? $"请核对模式。房主进图直连 {_ownerPort}，队友在主菜单选择纯共管并连接 {_friendPort}。"
+        FriendState.Foreground = friend != null ? teal : Amber;
+        NoticeBar.Background = (joined || dualIndependent) ? OnlineBackground : Waiting;
+        Notice.Foreground = (joined || dualIndependent) ? teal : Amber;
+        Notice.Text = direct ? $"队友绕过了模拟入口。房主保留 {_ownerPort}，队友请断开后连接 {_friendPort}。"
+            : wrongMode ? $"两端都选了纯共管，至少一端需要进入自己的殖民地。"
             : warn ? $"检测到本机有连接走 25670，未经过测试台。请勿在游戏内开服，房主连 {_ownerPort}，队友连 {_friendPort}。"
+            : dualIndependent ? "双独立殖民地已连接，可测试星球同步、空投舱/穿梭机支援、双图切换与共控开关。"
             : joined ? "房主与队友已进入同一殖民地。调整网络只影响队友，点击地址可复制。"
             : owner == null && _guestOnline ? $"队友已接入模拟入口。房主请进图点「连接测试台」，直连 {_ownerPort} 并开放共管。"
-            : owner != null && _guestOnline ? "两端已登录。房主开放共管，队友申请加入，房主同意后开始测试。"
-            : owner != null ? $"房主已登录。队友请从主菜单选纯共管并连接 {_friendPort}，不要连接房主端口。"
+            : owner != null && friend != null ? "两端已登录。房主开放共管后队友即可申请加入。"
+            : owner != null ? $"房主已登录。队友请连接 {_friendPort}（可选纯共管或独立开档）。"
             : $"测试服已内置。两边都点「连接测试台」，房主直连 {_ownerPort}，队友走 {_friendPort}。";
 
         var s = Current;
@@ -331,13 +390,13 @@ public partial class MainWindow : Window
         _lastUdp = total;
         bool udp = _udpAt != 0 && now - _udpAt < 5000;
         bool paused = now < _resume;
-        string ping = guest?.PingMs > 0 ? $"实测往返 {guest.PingMs} ms" : "等待测速";
+        string ping = friend?.PingMs > 0 ? $"实测往返 {friend.PingMs} ms" : "等待测速";
         Profile.Foreground = _guestOnline && !paused && !(lossOnly && !udp) ? teal : Amber;
         Profile.Text = label + (!_guestOnline ? "模拟未生效" : paused ? "断流中" :
             clean ? "原速" : lossOnly && !udp ? "等待快传" : "模拟中") +
             (_guestOnline ? " · " + ping : "");
         if (now < _hintEnd) return;
-        Hint.Text = !_guestOnline ? relay ? "模拟入口有连接，尚未确认纯共管队友登录。"
+        Hint.Text = !_guestOnline ? relay ? "模拟入口有连接，尚未确认队友登录。"
                 : $"模拟入口 {_friendPort} 暂无连接。点击上方地址可复制。"
             : paused ? "已暂停队友下载，即将自动恢复。"
             : clean ? "原速转发，未添加延迟、限速或丢包。"

@@ -156,7 +156,8 @@ public sealed class ServerConfig
         WorldInitialized = worldInitialized ?? WorldInitialized,
         WorldSummary = worldSummary ?? (WorldInitialized
             ? $"种子 {WorldParams?.SeedString} · 覆盖 {(WorldParams?.PlanetCoverage ?? 0.3f):P0}"
-            : "未初始化（等待首位玩家创世）")
+            : "未初始化（等待首位玩家创世）"),
+        AdminPlayerIds = AdminPlayerIds.OrderBy(x => x, StringComparer.OrdinalIgnoreCase).ToList()
     };
 
     public void Save(string path)

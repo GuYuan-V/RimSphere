@@ -368,7 +368,23 @@ internal static class CoopAccess
     [HarmonyPatch(typeof(Prefs), nameof(Prefs.DevMode), MethodType.Setter)]
     private static class DevelopmentPreference
     {
-        private static bool Prefix() => !_restricted && !_remote;
+        private static float _lastWarnAt;
+
+        private static bool Prefix(bool value)
+        {
+            if (!_restricted && !_remote) return true;
+            if (_restricted && !_remote && value && Time.realtimeSinceStartup - _lastWarnAt > 1.5f)
+            {
+                _lastWarnAt = Time.realtimeSinceStartup;
+                string reason = RimSphereRuntime.Welcomed &&
+                                RimSphereRuntime.ServerBlockDevMode &&
+                                RimSphereRuntime.LocalRole < PlayerRole.Admin
+                    ? "服务器已禁止普通玩家使用开发者模式（需管理员权限，或在服务器设置中允许开发者模式）。"
+                    : "当前处于他人殖民地共管/镜像画面，请切回自己基地或让房主在共管权限中勾选「开发者工具」后再开启。";
+                Messages.Message(reason, MessageTypeDefOf.RejectInput, false);
+            }
+            return false;
+        }
     }
 
     internal static void UpdateTools()
@@ -376,10 +392,10 @@ internal static class CoopAccess
         bool serverLocked = RimSphereRuntime.Welcomed &&
             RimSphereRuntime.ServerBlockDevMode &&
             RimSphereRuntime.LocalRole < PlayerRole.Admin;
-        bool guest = ReplicaClientManager.ShouldIsolatePureCoopReplica ||
-            RimSphereRuntime.Welcomed && (RimSphereRuntime.ActiveMode == PlayMode.PureCoop ||
-                _guestKey.Length > 0 || ReplicaClientManager.HasActiveReplica);
-        bool restrict = serverLocked || (guest && (_guestKey.Length == 0 ||
+        bool viewingForeign = ReplicaClientManager.ShouldIsolatePureCoopReplica ||
+            ReplicaClientManager.IsReplicaMap(Find.CurrentMap) ||
+            (RimSphereRuntime.Welcomed && RimSphereRuntime.ActiveMode == PlayMode.PureCoop);
+        bool restrict = serverLocked || (viewingForeign && (_guestKey.Length == 0 ||
             (ReplicaClientManager.ActiveSettlementKey.Length != 0 && ReplicaClientManager.ActiveSettlementKey != _guestKey) ||
             !ReplicaClientManager.CurrentPermissions.HasFlag(Rights.DeveloperTools)));
         if (_restricted == restrict) return;

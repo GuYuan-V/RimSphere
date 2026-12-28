@@ -51,16 +51,18 @@
             <TextBlock Text="房主" FontWeight="SemiBold" Foreground="#245F9F"/>
             <Button x:Name="OwnerAddress" Margin="43,0,0,0" HorizontalAlignment="Left" FontFamily="Consolas" FontSize="14" Style="{StaticResource Link}"
               Content="127.0.0.1:35770" Click="Copy" ToolTip="单击复制房主地址"/>
-            <TextBlock Text="进图点「连接测试台」，开放共管" Margin="178,0,0,0"/>
-            <TextBlock x:Name="OwnerState" Margin="0,0,88,0" HorizontalAlignment="Right" Foreground="{StaticResource Dim}"/>
+            <TextBlock Text="进图连测试台" Margin="174,0,0,0" FontSize="12" Foreground="{StaticResource Dim}"/>
+            <TextBlock x:Name="OwnerState" Margin="0,0,170,0" HorizontalAlignment="Right" Foreground="{StaticResource Dim}" FontSize="12"/>
+            <Button x:Name="OwnerAdminBtn" Content="设为管理" HorizontalAlignment="Right" Margin="0,0,78,0" Width="82" Height="28" FontSize="12" IsEnabled="False" Click="ToggleOwnerAdmin"/>
             <Button x:Name="StartOwner" Content="启动" HorizontalAlignment="Right" Width="70" Height="28" Click="OpenGames"/>
           </Grid>
           <Grid Height="40">
             <TextBlock Text="队友" FontWeight="SemiBold" Foreground="{StaticResource Teal}"/>
             <Button x:Name="FriendAddress" Margin="43,0,0,0" HorizontalAlignment="Left" FontFamily="Consolas" FontSize="14" Style="{StaticResource Link}"
               Content="127.0.0.1:35771" Click="Copy" ToolTip="单击复制队友地址"/>
-            <TextBlock Text="主菜单点「连接测试台」，可选共管或独立开档" Margin="178,0,0,0"/>
-            <TextBlock x:Name="FriendState" Margin="0,0,88,0" HorizontalAlignment="Right" Foreground="{StaticResource Dim}"/>
+            <TextBlock Text="可选共管/独立" Margin="174,0,0,0" FontSize="12" Foreground="{StaticResource Dim}"/>
+            <TextBlock x:Name="FriendState" Margin="0,0,170,0" HorizontalAlignment="Right" Foreground="{StaticResource Dim}" FontSize="12"/>
+            <Button x:Name="FriendAdminBtn" Content="设为管理" HorizontalAlignment="Right" Margin="0,0,78,0" Width="82" Height="28" FontSize="12" IsEnabled="False" Click="ToggleFriendAdmin"/>
             <Button x:Name="StartFriend" Content="启动" HorizontalAlignment="Right" Width="70" Height="28" Click="OpenGames"/>
           </Grid>
           <Grid Margin="0,2,0,4">
@@ -76,6 +78,15 @@
             <TextBlock Grid.Column="2" Text="介绍" VerticalAlignment="Center" Foreground="{StaticResource Dim}" FontSize="12" Margin="10,0,6,0"/>
             <TextBox x:Name="RoomDescBox" Grid.Column="3" MaxLength="160" Padding="4,2" FontSize="12" VerticalContentAlignment="Center"
               TextChanged="RoomInfoChanged" ToolTip="实时更新测试服房间介绍，游戏内总览页可查看"/>
+          </Grid>
+          <Grid Margin="0,2,0,4">
+            <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
+              <CheckBox x:Name="AllowDevMode" IsChecked="True" VerticalAlignment="Center" VerticalContentAlignment="Center"
+                Content="允许开发者模式" Click="DevModeToggled"
+                ToolTip="实时同步测试服的开发者模式策略（勾选=允许所有玩家开启，取消=仅管理员可开启）"/>
+              <TextBlock x:Name="DevPolicyNote" Margin="12,0,0,0" VerticalAlignment="Center" Foreground="{StaticResource Dim}" FontSize="12"
+                Text="当前：所有玩家均可开启开发者模式"/>
+            </StackPanel>
           </Grid>
           <Border x:Name="NoticeBar" Margin="0,5,0,0" Background="#FFF4DF" Padding="10,6" CornerRadius="6">
             <TextBlock x:Name="Notice" Foreground="#87490C" FontSize="12" TextWrapping="Wrap"

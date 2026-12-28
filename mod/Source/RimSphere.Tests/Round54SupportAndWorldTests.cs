@@ -426,6 +426,144 @@ public sealed class Round54SupportAndWorldTests
         Assert.Equal(777, w2.WorldParams.NpcSettlements[0].TileId);
     }
 
+    [Fact]
+    public async Task DeskMode_ExplicitAdminTogglePersistsAcrossReconnectAndAppliesLive()
+    {
+        var cfg = new ServerConfig
+        {
+            ServerName = "CoopDesk Admin Test",
+            BindAddress = "127.0.0.1",
+            Port = 0,
+            DatabasePath = ":memory:",
+            EnforceModPolicy = false,
+            BlockDevMode = false
+        };
+
+        await using var server = new RimSphereServerHost(cfg, _ => { }, sessionOnlySettlements: true);
+        server.Start();
+
+        using var owner = new RimSphereClientTransport();
+        WelcomePacket? wOwner = null;
+        owner.Connect("127.0.0.1", server.BoundPort, new HelloPacket
+        {
+            GameVersion = "1.7.5041",
+            DisplayName = "Owner",
+            RequestedMode = PlayMode.Independent
+        });
+        await WaitUntilAsync(() =>
+        {
+            owner.DrainEvents(ev => { if (ev.PacketData is WelcomePacket w) wOwner = w; });
+            return wOwner != null;
+        }, 4000);
+        Assert.Equal(PlayerRole.SuperAdmin, wOwner!.Role);
+
+        WelcomePacket? wFriend = null;
+        PlayerListPacket? friendSawList = null;
+        using (var friend = new RimSphereClientTransport())
+        {
+            friend.Connect("127.0.0.1", server.BoundPort, new HelloPacket
+            {
+                GameVersion = "1.7.5041",
+                DisplayName = "Friend",
+                RequestedMode = PlayMode.PureCoop
+            });
+            await WaitUntilAsync(() =>
+            {
+                friend.DrainEvents(ev => { if (ev.PacketData is WelcomePacket w) wFriend = w; });
+                return wFriend != null;
+            }, 4000);
+            Assert.Equal(PlayerRole.Player, wFriend!.Role);
+
+            // Promote Friend live via /admin add
+            var (okAdd, _) = server.Admin.Execute(PlayerRole.SuperAdmin, wOwner.AssignedPlayerId, $"/admin add {wFriend.AssignedPlayerId}");
+            Assert.True(okAdd);
+            await WaitUntilAsync(() =>
+            {
+                friend.DrainEvents(ev => { if (ev.PacketData is PlayerListPacket pl) friendSawList = pl; });
+                return friendSawList != null && friendSawList.Players.Any(p => p.PlayerId == wFriend.AssignedPlayerId && p.Role == PlayerRole.SuperAdmin);
+            }, 3000);
+            Assert.NotNull(friendSawList);
+            Assert.Equal(PlayerRole.SuperAdmin, friendSawList!.Players.First(p => p.PlayerId == wFriend.AssignedPlayerId).Role);
+        }
+
+        // Reconnect as PureCoop: must STAY SuperAdmin (not overwritten back to Player by deskMode!)
+        using (var friendBack = new RimSphereClientTransport())
+        {
+            WelcomePacket? wBack = null;
+            friendBack.Connect("127.0.0.1", server.BoundPort, new HelloPacket
+            {
+                GameVersion = "1.7.5041",
+                PlayerId = wFriend.AssignedPlayerId,
+                AuthToken = wFriend.IssuedAuthToken,
+                DisplayName = "Friend",
+                RequestedMode = PlayMode.PureCoop
+            });
+            await WaitUntilAsync(() =>
+            {
+                friendBack.DrainEvents(ev => { if (ev.PacketData is WelcomePacket w) wBack = w; });
+                return wBack != null;
+            }, 4000);
+            Assert.Equal(PlayerRole.SuperAdmin, wBack!.Role);
+        }
+
+        // Revoke via /admin remove -> drops back to Player on reconnect
+        var (okRm, _) = server.Admin.Execute(PlayerRole.SuperAdmin, wOwner.AssignedPlayerId, $"/admin remove {wFriend.AssignedPlayerId}");
+        Assert.True(okRm);
+        using (var friendDemoted = new RimSphereClientTransport())
+        {
+            WelcomePacket? wDemoted = null;
+            friendDemoted.Connect("127.0.0.1", server.BoundPort, new HelloPacket
+            {
+                GameVersion = "1.7.5041",
+                PlayerId = wFriend.AssignedPlayerId,
+                AuthToken = wFriend.IssuedAuthToken,
+                DisplayName = "Friend",
+                RequestedMode = PlayMode.PureCoop
+            });
+            await WaitUntilAsync(() =>
+            {
+                friendDemoted.DrainEvents(ev => { if (ev.PacketData is WelcomePacket w) wDemoted = w; });
+                return wDemoted != null;
+            }, 4000);
+            Assert.Equal(PlayerRole.Player, wDemoted!.Role);
+        }
+    }
+
+    [Fact]
+    public async Task AdminCommand_AndLiveConfig_ExposeAdminIdsAndRoles()
+    {
+        var cfg = new ServerConfig
+        {
+            ServerName = "Admin Config Test",
+            BindAddress = "127.0.0.1",
+            Port = 0,
+            DatabasePath = ":memory:",
+            EnforceModPolicy = false
+        };
+
+        await using var server = new RimSphereServerHost(cfg, _ => { });
+        server.Start();
+
+        using var p1 = new RimSphereClientTransport();
+        WelcomePacket? w1 = null;
+        p1.Connect("127.0.0.1", server.BoundPort, new HelloPacket { GameVersion = "1.7.5041", DisplayName = "Boss" });
+        await WaitUntilAsync(() =>
+        {
+            p1.DrainEvents(ev => { if (ev.PacketData is WelcomePacket w) w1 = w; });
+            return w1 != null;
+        }, 4000);
+
+        Assert.True(server.Admin.Execute(PlayerRole.SuperAdmin, "test", "/admin add 76561198000000999").Ok);
+        var (okGet, json) = server.Admin.Execute(PlayerRole.Admin, "test", "/config get");
+        Assert.True(okGet);
+        var dto = System.Text.Json.JsonSerializer.Deserialize<ServerLiveConfigDto>(json);
+        Assert.NotNull(dto);
+        Assert.Contains("76561198000000999", dto!.AdminPlayerIds);
+        Assert.Contains(dto.KnownPlayers, k => k.PlayerId == w1!.AssignedPlayerId && k.Role == PlayerRole.SuperAdmin);
+        Assert.True(server.Admin.Execute(PlayerRole.SuperAdmin, "test", "/admin remove 76561198000000999").Ok);
+        Assert.DoesNotContain("76561198000000999", server.Config.AdminPlayerIds);
+    }
+
     private static async Task WaitUntilAsync(Func<bool> predicate, int timeoutMs)
     {
         long deadline = Environment.TickCount64 + timeoutMs;

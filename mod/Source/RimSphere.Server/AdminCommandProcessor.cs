@@ -28,11 +28,12 @@ public sealed class AdminCommandProcessor
         string cmd = parts[0].ToLowerInvariant();
         return cmd switch
         {
-            "help" => (true, "Commands: /status, /players, /admins, /kick <id>, /ban <id> [mins] [reason], /unban <id>, /mute <id> [mins], /role <id> <player|mod|admin|superadmin>, /reset-token <id>, /reset-world confirm, /audit [n], /lands, /release-tile <layer> <tile> <playerId> confirm, /prune <days>, /transfer-abort <txId>, /announce <msg>, /config get|set <json>, /modban list|add|remove [pkgId], /modallow list|add|remove [pkgId], /devmode on|off, /verboselog [on|off]"),
+            "help" => (true, "Commands: /status, /players, /admins, /admin add|remove <id>, /kick <id>, /ban <id> [mins] [reason], /unban <id>, /mute <id> [mins], /role <id> <player|mod|admin|superadmin>, /reset-token <id>, /reset-world confirm, /audit [n], /lands, /release-tile <layer> <tile> <playerId> confirm, /prune <days>, /transfer-abort <txId>, /announce <msg>, /config get|set <json>, /modban list|add|remove [pkgId], /modallow list|add|remove [pkgId], /devmode on|off, /verboselog [on|off]"),
             "status" => (true, _host.FormatStatusSummary()),
             "players" => HandlePlayers(),
             "admins" => Require(callerRole, PlayerRole.Admin, () => (true, string.Join("\n",
                 _host.GetAdministratorNames().Select(p => $"{p.Key} | {(p.Value.Length == 0 ? "尚未登录" : p.Value)}")))),
+            "admin" => Require(callerRole, PlayerRole.SuperAdmin, () => HandleAdmin(parts, callerId)),
             "kick" => Require(callerRole, PlayerRole.Moderator, () => HandleKick(parts, callerId)),
             "ban" => Require(callerRole, PlayerRole.Admin, () => HandleBan(parts)),
             "unban" => Require(callerRole, PlayerRole.Admin, () => HandleUnban(parts)),
@@ -107,6 +108,18 @@ public sealed class AdminCommandProcessor
         long until = minutes <= 0 ? 0 : DateTimeOffset.UtcNow.ToUnixTimeSeconds() + minutes * 60;
         _host.Database.SetMute(parts[1], until);
         return (true, until == 0 ? $"Unmuted {parts[1]}." : $"Muted {parts[1]} for {minutes} minutes.");
+    }
+
+    private (bool, string) HandleAdmin(string[] parts, string callerId)
+    {
+        if (parts.Length < 3)
+            return (false, "用法：/admin add <玩家ID或SteamID64> | /admin remove <玩家ID>");
+        string action = parts[1].ToLowerInvariant();
+        if (action == "add")
+            return _host.SetPlayerAdminRole(parts[2], isAdmin: true, callerId);
+        if (action is "remove" or "del" or "rm")
+            return _host.SetPlayerAdminRole(parts[2], isAdmin: false, callerId);
+        return (false, "用法：/admin add <玩家ID或SteamID64> | /admin remove <玩家ID>");
     }
 
     private (bool, string) HandleRole(string[] parts)

@@ -265,6 +265,7 @@ public static partial class ReplicaClientManager
             play.mapUI.colonistBar?.MarkColonistsDirty();
             MainTabWindowUtility.NotifyAllPawnTables_PawnsChanged();
         }
+        UI.CoopAccess.UpdateTools();
         return true;
     }
 
@@ -283,6 +284,7 @@ public static partial class ReplicaClientManager
             play.mapUI.colonistBar?.MarkColonistsDirty();
             MainTabWindowUtility.NotifyAllPawnTables_PawnsChanged();
         }
+        UI.CoopAccess.UpdateTools();
         return true;
     }
 
@@ -508,6 +510,7 @@ public static partial class ReplicaClientManager
         LoadingDeltas.Clear();
         ResetLetterInbox();
         ResetActiveReplica(notifyServer, releaseWithShell: sceneUnloaded || _exitShellRequested || (_shellGame != null && Current.Game == null));
+        UI.CoopAccess.UpdateTools();
         if (sceneUnloaded)
         {
             _shellGame = null;
@@ -757,6 +760,7 @@ public static partial class ReplicaClientManager
 
         ActiveParent = parent;
         Current.Game.CurrentMap = map;
+        UI.CoopAccess.UpdateTools();
         if (Find.World?.renderer != null && Find.World.renderer.wantedMode != RimWorld.Planet.WorldRenderMode.None)
             Find.World.renderer.wantedMode = RimWorld.Planet.WorldRenderMode.None;
 

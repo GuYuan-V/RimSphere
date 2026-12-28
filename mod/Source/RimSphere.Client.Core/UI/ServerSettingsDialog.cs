@@ -1,5 +1,6 @@
 using System.Text.Json;
 using RimSphere.Protocol;
+using RimSphere.Transport;
 using RimWorld;
 using UnityEngine;
 using Verse;
@@ -12,12 +13,13 @@ namespace RimSphere.Client.UI;
 /// </summary>
 internal sealed class ServerSettingsDialog : Window
 {
-    private enum Tab { Basic, Mods }
+    private enum Tab { Basic, Mods, Admins }
 
     private static readonly JsonSerializerOptions JsonOpts = new() { PropertyNameCaseInsensitive = true };
     private static readonly HashSet<string> PendingGetIds = new(StringComparer.Ordinal);
     private static readonly HashSet<string> PendingSetIds = new(StringComparer.Ordinal);
     private static readonly HashSet<string> PendingResetIds = new(StringComparer.Ordinal);
+    private static readonly HashSet<string> PendingAdminIds = new(StringComparer.Ordinal);
 
     private Tab _tab = Tab.Basic;
     private bool _loading = true;
@@ -52,6 +54,9 @@ internal sealed class ServerSettingsDialog : Window
     private List<string> _blockedMods = new();
     private readonly Dictionary<string, HashSet<string>> _scopedTargets = new(StringComparer.OrdinalIgnoreCase);
     private List<KnownPlayerRefDto> _knownPlayers = new();
+    private List<string> _adminIds = new();
+    private string _adminInput = "";
+    private Vector2 _adminScroll;
     private List<string> _optionalMods = new();
     private Dictionary<string, ModCatalogHelper.ModEntry>? _modLookup;
     private int _serverRequiredModsCount;
@@ -117,6 +122,17 @@ internal sealed class ServerSettingsDialog : Window
             Messages.Message(resp.Output, resp.Ok ? MessageTypeDefOf.PositiveEvent : MessageTypeDefOf.RejectInput, false);
             return true;
         }
+        if (PendingAdminIds.Remove(resp.RequestId))
+        {
+            var dlg = Find.WindowStack?.WindowOfType<ServerSettingsDialog>();
+            if (dlg != null)
+            {
+                dlg._status = resp.Output;
+                if (resp.Ok) dlg.RequestLoad();
+            }
+            Messages.Message(resp.Output, resp.Ok ? MessageTypeDefOf.PositiveEvent : MessageTypeDefOf.RejectInput, false);
+            return true;
+        }
         return false;
     }
 
@@ -163,6 +179,7 @@ internal sealed class ServerSettingsDialog : Window
             }
             _blockedMods.Sort(StringComparer.OrdinalIgnoreCase);
             _knownPlayers = dto.KnownPlayers ?? new();
+            _adminIds = (dto.AdminPlayerIds ?? []).OrderBy(x => x, StringComparer.OrdinalIgnoreCase).ToList();
             _optionalMods = (dto.ClientOptionalAllowlist ?? []).OrderBy(x => x, StringComparer.OrdinalIgnoreCase).ToList();
             _serverRequiredModsCount = dto.RequiredModsCount;
             _worldSummary = string.IsNullOrWhiteSpace(dto.WorldSummary)
@@ -206,10 +223,14 @@ internal sealed class ServerSettingsDialog : Window
             RequestLoad();
 
         Rect tabRow = new(0, 36f, rect.width, 30f);
-        if (Widgets.ButtonText(tabRow.LeftHalf().ContractedBy(2f, 0f), _tab == Tab.Basic ? "【基础设置】" : "基础设置"))
+        float thirdW = (tabRow.width - 8f) / 3f;
+        if (Widgets.ButtonText(new Rect(tabRow.x, tabRow.y, thirdW, tabRow.height), _tab == Tab.Basic ? "【基础设置】" : "基础设置"))
             _tab = Tab.Basic;
-        if (Widgets.ButtonText(tabRow.RightHalf().ContractedBy(2f, 0f), _tab == Tab.Mods ? $"【模组管理 ({_blockedMods.Count})】" : $"模组管理 ({_blockedMods.Count})"))
+        if (Widgets.ButtonText(new Rect(tabRow.x + thirdW + 4f, tabRow.y, thirdW, tabRow.height), _tab == Tab.Mods ? $"【模组管理 ({_blockedMods.Count})】" : $"模组管理 ({_blockedMods.Count})"))
             _tab = Tab.Mods;
+        int adminCount = Math.Max(_adminIds.Count, _knownPlayers.Count(p => p.Role >= PlayerRole.Admin));
+        if (Widgets.ButtonText(new Rect(tabRow.x + (thirdW + 4f) * 2f, tabRow.y, thirdW, tabRow.height), _tab == Tab.Admins ? $"【管理员 ({adminCount})】" : $"管理员 ({adminCount})"))
+            _tab = Tab.Admins;
 
         Rect body = new(0, 74f, rect.width, rect.height - 150f);
         if (_loading)
@@ -217,7 +238,8 @@ internal sealed class ServerSettingsDialog : Window
             Widgets.Label(body, _status);
         }
         else if (_tab == Tab.Basic) DrawBasicTab(body);
-        else DrawModsTab(body);
+        else if (_tab == Tab.Mods) DrawModsTab(body);
+        else DrawAdminsTab(body);
 
         GUI.color = _status.Contains("失败") ? new Color(1f, 0.6f, 0.6f) : new Color(0.8f, 0.92f, 1f);
         Widgets.Label(new Rect(0, rect.height - 66f, rect.width, 24f), _status.Truncate(rect.width));
@@ -389,6 +411,124 @@ internal sealed class ServerSettingsDialog : Window
         y += 30f;
 
         RoomOptionsDialog.DrawEditableList(new Rect(rect.x, y, rect.width, Math.Max(78f, rect.yMax - y)), _optionalMods, ref _allowScroll, "暂无额外允许的模组。", _modLookup);
+    }
+
+    private void SendAdminRoleCommand(string playerId, bool grant)
+    {
+        string id = (playerId ?? string.Empty).Trim();
+        if (id.Length == 0) return;
+        string reqId = "adm_" + Guid.NewGuid().ToString("N")[..10];
+        PendingAdminIds.Add(reqId);
+        _status = grant ? $"正在将 {id} 设为管理员..." : $"正在撤销 {id} 的管理员权限...";
+        RimSphereRuntime.Transport.Send(new AdminCommandPacket
+        {
+            RequestId = reqId,
+            CommandLine = grant ? $"/admin add {id}" : $"/admin remove {id}"
+        });
+    }
+
+    private void DrawAdminsTab(Rect rect)
+    {
+        float y = rect.y;
+        bool isSuper = RimSphereRuntime.LocalRole >= PlayerRole.SuperAdmin;
+        if (isSuper)
+        {
+            Rect addRow = new(rect.x, y, rect.width, 28f);
+            _adminInput = Widgets.TextField(addRow.LeftPart(0.74f), _adminInput);
+            if (Widgets.ButtonText(addRow.RightPart(0.24f), "添加管理员") && !string.IsNullOrWhiteSpace(_adminInput))
+            {
+                SendAdminRoleCommand(_adminInput, grant: true);
+                _adminInput = "";
+            }
+            TooltipHandler.TipRegion(addRow, "输入玩家 ID 或 17 位 SteamID64");
+            y += 34f;
+        }
+        else
+        {
+            GUI.color = new Color(1f, 0.85f, 0.56f);
+            Widgets.Label(new Rect(rect.x, y, rect.width, 24f), "只有超级管理员可以添加或撤销管理员。");
+            GUI.color = Color.white;
+            y += 28f;
+        }
+
+        // Merge live online players, server known players, and configured admin IDs.
+        var adminSet = new HashSet<string>(_adminIds, StringComparer.OrdinalIgnoreCase);
+        var merged = new Dictionary<string, (string Name, bool Online, PlayerRole Role, bool InConfig)>(StringComparer.OrdinalIgnoreCase);
+        foreach (var k in _knownPlayers)
+        {
+            if (string.IsNullOrWhiteSpace(k.PlayerId)) continue;
+            merged[k.PlayerId] = (k.DisplayName, k.Online, k.Role, PlayerIdentityRules.MatchesAdminEntry(adminSet, k.PlayerId));
+        }
+        foreach (var p in RimSphereRuntime.Players)
+        {
+            if (string.IsNullOrWhiteSpace(p.PlayerId)) continue;
+            merged[p.PlayerId] = (p.DisplayName, p.Online, p.Role, PlayerIdentityRules.MatchesAdminEntry(adminSet, p.PlayerId));
+        }
+        foreach (var id in _adminIds)
+        {
+            if (string.IsNullOrWhiteSpace(id)) continue;
+            var single = new HashSet<string>(StringComparer.OrdinalIgnoreCase) { id };
+            string matchKey = merged.Keys.FirstOrDefault(k => PlayerIdentityRules.MatchesAdminEntry(single, k)) ?? id;
+            if (!merged.ContainsKey(matchKey))
+                merged[matchKey] = ("尚未登录", false, PlayerRole.SuperAdmin, true);
+        }
+
+        var rows = merged
+            .OrderByDescending(kv => kv.Value.Role)
+            .ThenByDescending(kv => kv.Value.Online)
+            .ThenBy(kv => kv.Value.Name, StringComparer.OrdinalIgnoreCase)
+            .ToList();
+
+        Rect listRect = new(rect.x, y, rect.width, Math.Max(80f, rect.yMax - y));
+        Widgets.DrawMenuSection(listRect);
+        Rect inner = listRect.ContractedBy(6f);
+        if (rows.Count == 0)
+        {
+            Widgets.Label(inner, "暂无玩家记录。");
+            return;
+        }
+
+        float rowH = 30f;
+        Rect view = new(0f, 0f, inner.width - 16f, Math.Max(inner.height, rows.Count * rowH));
+        Widgets.BeginScrollView(inner, ref _adminScroll, view);
+        float ry = 0f;
+        foreach (var (pid, info) in rows)
+        {
+            bool hasAdmin = info.Role >= PlayerRole.Admin || info.InConfig;
+            string roleTag = info.Role >= PlayerRole.SuperAdmin || info.InConfig ? "超级管理员"
+                : info.Role == PlayerRole.Admin ? "管理员"
+                : info.Role == PlayerRole.Moderator ? "协管"
+                : "普通玩家";
+            string stateTag = info.Online ? "在线" : "离线";
+            Rect row = new(0f, ry, view.width, 28f);
+            GUI.color = hasAdmin ? new Color(0.76f, 0.96f, 0.80f) : Color.white;
+            Text.Anchor = TextAnchor.MiddleLeft;
+            Widgets.Label(new Rect(4f, ry, view.width - 110f, 26f),
+                $"[{roleTag}] {info.Name} ({pid}) · {stateTag}".Truncate(view.width - 110f));
+            Text.Anchor = TextAnchor.UpperLeft;
+            GUI.color = Color.white;
+
+            if (isSuper)
+            {
+                bool isSelf = string.Equals(pid, RimSphereRuntime.LocalPlayerId, StringComparison.OrdinalIgnoreCase);
+                bool canRevoke = !isSelf || rows.Count(r => r.Value.Role >= PlayerRole.Admin || r.Value.InConfig) > 1;
+                if (hasAdmin)
+                {
+                    bool prevEn = GUI.enabled;
+                    GUI.enabled = prevEn && canRevoke;
+                    if (Widgets.ButtonText(new Rect(view.width - 96f, ry + 1f, 92f, 24f), "撤销管理员"))
+                        SendAdminRoleCommand(pid, grant: false);
+                    GUI.enabled = prevEn;
+                }
+                else
+                {
+                    if (Widgets.ButtonText(new Rect(view.width - 96f, ry + 1f, 92f, 24f), "设为管理员"))
+                        SendAdminRoleCommand(pid, grant: true);
+                }
+            }
+            ry += rowH;
+        }
+        Widgets.EndScrollView();
     }
 
     private ServerConfigExport.PortableServerConfig BuildPortableConfig()
