@@ -6,6 +6,7 @@
     <RootNamespace>RimSphere.Server</RootNamespace>
   </PropertyGroup>
   <ItemGroup>
+    <InternalsVisibleTo Include="RimSphere.Tests" />
     <EmbeddedResource Include="WebAdmin/index.html" LogicalName="RimSphere.Panel.index.html" />
     <EmbeddedResource Include="WebAdmin/panel.css" LogicalName="RimSphere.Panel.panel.css" />
     <EmbeddedResource Include="WebAdmin/panel.js" LogicalName="RimSphere.Panel.panel.js" />

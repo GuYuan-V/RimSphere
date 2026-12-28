@@ -79,7 +79,7 @@ public static class PawnTransferService
         TransferKind kind,
         bool autoOpenReplica = true)
     {
-        if (!RimSphereRuntime.IsConnected || pawns.Count == 0) return false;
+        if (RimSphereRuntime.WaitingForSave || !RimSphereRuntime.IsConnected || pawns.Count == 0) return false;
         Map? homeMap = Find.Maps?.FirstOrDefault(m => m.IsPlayerHome && !ReplicaClientManager.IsReplicaMap(m));
         if (homeMap == null) return false;
 
@@ -136,7 +136,7 @@ public static class PawnTransferService
 
     public static void RequestRecallAwayPawns(string targetSettlementKey, bool emergencyOffline = false)
     {
-        if (!RimSphereRuntime.IsConnected) return;
+        if (RimSphereRuntime.WaitingForSave || !RimSphereRuntime.IsConnected) return;
         var away = GetAwayPawns().Where(a => string.Equals(a.TargetSettlementKey, targetSettlementKey, StringComparison.OrdinalIgnoreCase)).ToList();
         if (away.Count == 0) return;
 
@@ -177,7 +177,7 @@ public static class PawnTransferService
 
     public static void SendGuestsBackToOwner(string ownerPlayerId, List<string>? filterUids = null)
     {
-        if (!RimSphereRuntime.IsConnected) return;
+        if (RimSphereRuntime.WaitingForSave || !RimSphereRuntime.IsConnected) return;
         Map? home = Find.Maps?.FirstOrDefault(m => m.IsPlayerHome && !ReplicaClientManager.IsReplicaMap(m));
         if (home == null) return;
 
@@ -377,7 +377,7 @@ public static class PawnTransferService
 
     public static bool PostExchangeOfferFromBeacon(List<Thing> selectedThings, int priceSilver)
     {
-        if (!RimSphereRuntime.IsConnected || selectedThings.Count == 0) return false;
+        if (RimSphereRuntime.WaitingForSave || !RimSphereRuntime.IsConnected || selectedThings.Count == 0) return false;
         try
         {
             byte[] packed = ScribeTransferPacker.PackItems(selectedThings, out int mv, out string summary);
@@ -406,7 +406,7 @@ public static class PawnTransferService
 
     public static bool BuyExchangeOffer(ExchangeOfferDto offer)
     {
-        if (!RimSphereRuntime.IsConnected) return false;
+        if (RimSphereRuntime.WaitingForSave || !RimSphereRuntime.IsConnected) return false;
         Map? home = Find.Maps?.FirstOrDefault(m => m.IsPlayerHome && !ReplicaClientManager.IsReplicaMap(m));
         if (home == null) return false;
 
@@ -447,7 +447,7 @@ public static class PawnTransferService
 
     public static bool SendGiftItems(string targetPlayerId, List<Thing> items)
     {
-        if (!RimSphereRuntime.IsConnected || items.Count == 0) return false;
+        if (RimSphereRuntime.WaitingForSave || !RimSphereRuntime.IsConnected || items.Count == 0) return false;
         try
         {
             byte[] packed = ScribeTransferPacker.PackItems(items, out int mv, out string summary);

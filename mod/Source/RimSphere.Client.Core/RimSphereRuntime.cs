@@ -23,6 +23,23 @@ public sealed record ChatLogEntry(
 public static class RimSphereRuntime
 {
     public static readonly RimSphereClientTransport Transport = new();
+    internal static ManagedGame? OnlineSave { get; private set; }
+    internal static UI.HomeSavePicker? HomeSaves { get; private set; }
+
+    internal static void ShowHomeSaves()
+    {
+        ClearHomeSaves();
+        HomeSaves = new UI.HomeSavePicker(ConnectionAddress, LocalPlayerId);
+        if (Find.WindowStack != null && !Find.WindowStack.IsOpen<UI.Dialog_JoinRimSphere>())
+            Find.WindowStack.Add(new UI.Dialog_JoinRimSphere());
+    }
+
+    internal static void ClearHomeSaves()
+    {
+        HomeSaves?.Cancel();
+        HomeSaves = null;
+    }
+    internal static bool WaitingForSave => OnlineSave is { Ready: false };
 
     public static bool IsConnected => Transport.IsConnected && Welcomed;
     public static bool IsConnecting { get; private set; }
@@ -222,6 +239,7 @@ public static class RimSphereRuntime
             var hello = new HelloPacket
             {
                 SupportsRoomInfo = true,
+                SupportsManagedSaves = mode == PlayMode.Independent,
                 SupportsWorldSetup = true,
                 SupportsMotionPreview = mode == PlayMode.PureCoop && RimSphereMod.Settings.EnableMotionPreview,
                 SupportsWalkRoutes = mode == PlayMode.PureCoop && RimSphereMod.Settings.EnableRoutePlayback,
@@ -294,6 +312,8 @@ public static class RimSphereRuntime
 
     private static void ClearSession(bool sceneUnloaded)
     {
+        ClearHomeSaves();
+        OnlineSave = null;
         if (!LocalServerRunning) SteamRoomDirectory.Stop();
         ServerDescription = _registeredName = "";
         _registeredTileId = -1;
@@ -337,11 +357,20 @@ public static class RimSphereRuntime
             recoverStale: Replica.ReplicaClientManager.HasActiveReplica);
         Replica.ReplicaClientManager.FlushMotion();
         Transport.DrainPreviews(Replica.ReplicaClientManager.ApplyPreview);
+        if (IsConnected && !LongEventHandler.AnyEventNowOrWaiting)
+        {
+            if (HomeSaves != null && Current.ProgramState == ProgramState.Playing)
+            {
+                PendingWorldCreationFlow = false;
+                ClearHomeSaves();
+            }
+            OnlineSave?.Tick();
+        }
         Replica.ReplicaFrameMonitor.AfterDrain();
         Replica.ReplicaClientManager.TickFrameBudgetAndInterpolation();
         Replica.ReplicaFrameMonitor.AfterPlayback();
         Replica.ReplicaItemSync.FlushForbid();
-        if (IsConnected && !LongEventHandler.AnyEventNowOrWaiting)
+        if (IsConnected && !WaitingForSave && !LongEventHandler.AnyEventNowOrWaiting)
         {
             Replica.CoopSelections.Tick();
             World.WorldPointers.Tick();
@@ -390,7 +419,7 @@ public static class RimSphereRuntime
                 Messages.Message(LastStatusMessage, MessageTypeDefOf.NeutralEvent, false);
         }
 
-        if (IsConnected && Current.ProgramState == ProgramState.Playing && Current.Game != null)
+        if (IsConnected && !WaitingForSave && Current.ProgramState == ProgramState.Playing && Current.Game != null)
         {
             Replica.ReplicaHostSampler.TickSample();
 
@@ -457,7 +486,12 @@ public static class RimSphereRuntime
     {
         switch (packet)
         {
+            case ManagedSavePacket managed:
+                OnlineSave?.Receive(managed);
+                break;
             case WelcomePacket welcome:
+                bool explicitNewWorld = _pendingLocalAutoStartNewWorld;
+                OnlineSave = welcome.ManagedSaves ? new ManagedGame() : null;
                 IsConnecting = false;
                 Welcomed = true;
                 _reconnectAttempts = 0;
@@ -512,13 +546,15 @@ public static class RimSphereRuntime
                     : ServerBlockDevMode ? "，已禁止使用开发者模式" : "";
                 AddSystemChat($"已连接服务器「{ServerName}」（身份：{roleName}{devNote}，已放行纯 UI/汉化 Mod：{AllowedClientOptionalMods} 个）");
 
+                if (WaitingForSave) break;
                 if (Current.ProgramState == ProgramState.Playing)
                 {
                     RegisterOrSyncLocalHomeSettlement();
                 }
                 else if (ActiveMode == PlayMode.Independent && PendingWorldCreationFlow)
                 {
-                    StartLockedWorldCreationFlow();
+                    if (explicitNewWorld) StartLockedWorldCreationFlow();
+                    else ShowHomeSaves();
                 }
                 break;
 
@@ -801,6 +837,8 @@ public static class RimSphereRuntime
         MapParent? home = map?.Parent ?? UI.ColonyName.FindLocalHomeParent();
         if (home == null || !home.Tile.Valid) return;
         var comp = Current.Game?.GetComponent<RimSphereGameComponent>();
+        if (comp != null && ActiveMode == PlayMode.Independent)
+            comp.BindCurrentServer();
         string key = comp?.EnsureSettlementKey(home.Tile.tileId) ?? $"stl_{LocalPlayerId}_{home.Tile.tileId}";
 
         Transport.Send(new RaidHelpAlertPacket
@@ -872,6 +910,7 @@ public static class RimSphereRuntime
 
     internal static void RegisterOrSyncLocalHomeSettlement(bool mapChanged)
     {
+        if (WaitingForSave) return;
         if (Replica.ReplicaClientManager.ShouldIsolatePureCoopReplica) return;
         var world = Current.Game?.World;
         if (!IsConnected || world == null) return;
@@ -880,6 +919,8 @@ public static class RimSphereRuntime
         if (home == null || !home.Tile.Valid) return;
 
         var comp = Current.Game?.GetComponent<RimSphereGameComponent>();
+        if (comp != null && ActiveMode == PlayMode.Independent)
+            comp.BindCurrentServer();
         string key = comp?.EnsureSettlementKey(home.Tile.tileId) ?? $"stl_{LocalPlayerId}_{home.Tile.tileId}";
 
         _registeredName = UI.ColonyName.Read(home, map);
@@ -945,8 +986,9 @@ public static class RimSphereRuntime
         });
     }
 
-    private static void StartLockedWorldCreationFlow()
+    internal static void StartLockedWorldCreationFlow()
     {
+        ClearHomeSaves();
         PendingWorldCreationFlow = false;
         Find.WindowStack?.TryRemove(typeof(UI.Dialog_JoinRimSphere), doCloseSound: false);
         if (Find.WindowStack != null && !Find.WindowStack.IsOpen<Page_SelectScenario>())
@@ -1282,6 +1324,13 @@ public sealed class RimSphereGameComponent : GameComponent
     public string PublicColonyName = "";
     public string SettlementKey = string.Empty;
     public string BoundServerAddress = string.Empty;
+    private string _boundOwner = string.Empty;
+
+    internal void BindCurrentServer()
+    {
+        BoundServerAddress = RimSphereRuntime.ConnectionAddress;
+        _boundOwner = RimSphereRuntime.LocalPlayerId;
+    }
     public bool CoopOpen = RimSphereMod.Settings?.AllowCoopJoinDefault ?? false;
     public List<Transfer.AwayPawnRecord> AwayPawns = new();
     public List<Transfer.HostedGuestRecord> HostedGuests = new();
@@ -1308,9 +1357,14 @@ public sealed class RimSphereGameComponent : GameComponent
         // Do NOT open replica maps or queue LongEvents inside FinalizeInit (runs on LongEventHandler background thread).
         if (Replica.ReplicaClientManager.ShouldIsolatePureCoopReplica)
             return;
+        if (RimSphereRuntime.IsConnected && RimSphereRuntime.OnlineSave is { } managed)
+        {
+            managed.Finalized(this);
+            return;
+        }
         if (RimSphereRuntime.IsConnected)
         {
-            BoundServerAddress = RimSphereRuntime.ConnectionAddress;
+            BindCurrentServer();
             RimSphereRuntime.RegisterOrSyncLocalHomeSettlement();
         }
         else if (!RimSphereRuntime.IsConnecting && RimSphereRuntime.LocalServerRunning)
@@ -1330,6 +1384,7 @@ public sealed class RimSphereGameComponent : GameComponent
         Scribe_Values.Look(ref PublicColonyName, "rimsphere_colonyName", "");
         Scribe_Values.Look(ref SettlementKey, "rimsphere_settlementKey", string.Empty);
         Scribe_Values.Look(ref BoundServerAddress, "rimsphere_serverAddress", string.Empty);
+        Scribe_Values.Look(ref _boundOwner, "rimsphere_owner", string.Empty);
         Scribe_Values.Look(ref CoopOpen, "rimsphere_coopOpen", false);
         Scribe_Collections.Look(ref AwayPawns, "rimsphere_awayPawns", LookMode.Deep);
         Scribe_Collections.Look(ref HostedGuests, "rimsphere_hostedGuests", LookMode.Deep);

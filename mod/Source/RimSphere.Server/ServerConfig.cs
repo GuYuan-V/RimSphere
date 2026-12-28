@@ -42,6 +42,9 @@ public sealed class ServerConfig
     }
     public bool EnableMotionPreview { get; set; } = true;
     public int LanDiscoveryPort { get; set; } = 25671;
+    public bool StrictSaves { get; set; }
+    public int SaveQuotaMiB { get; set; }
+    public int SaveUploadSlots { get; set; } = 1;
     public bool BlockDevMode { get; set; } = true;
     public bool WorldInitialized { get; set; } = false;
     public bool EnforceModPolicy { get; set; } = true;

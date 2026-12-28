@@ -96,6 +96,7 @@ public enum PacketType : ushort
     TransferAck = 0x0403,
     PawnReturnRequest = 0x0404,
     PawnRevoked = 0x0405,
+    ManagedSave = 0x0406,
     RaidHelpAlert = 0x0410,
     RaidReinforceRequest = 0x0411,
     WarAttackRequest = 0x0420,

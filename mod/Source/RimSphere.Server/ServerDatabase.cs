@@ -66,7 +66,7 @@ public sealed record RansomPayOutcome(
 /// ACID SQLite (WAL) persistence for 10+ player long-running dedicated servers:
 /// players, settlements, escrow anti-dupe ledger, global pawn uniqueness registry, and SL audit logs.
 /// </summary>
-public sealed class ServerDatabase : IDisposable
+public sealed partial class ServerDatabase : IDisposable
 {
     private readonly SqliteConnection _conn;
     private readonly object _dbLock = new();
@@ -114,6 +114,19 @@ public sealed class ServerDatabase : IDisposable
                     created_at INTEGER NOT NULL,
                     last_seen INTEGER NOT NULL
                 );
+
+                CREATE TABLE IF NOT EXISTS managed_saves (
+                    version INTEGER PRIMARY KEY AUTOINCREMENT,
+                    owner TEXT NOT NULL REFERENCES players(player_id),
+                    guid TEXT NOT NULL,
+                    tick INTEGER NOT NULL,
+                    digest TEXT NOT NULL,
+                    created INTEGER NOT NULL,
+                    approved INTEGER NOT NULL,
+                    held INTEGER NOT NULL DEFAULT 0,
+                    payload BLOB NOT NULL
+                );
+                CREATE INDEX IF NOT EXISTS managed_by_player ON managed_saves(owner,version DESC);
 
                 CREATE TABLE IF NOT EXISTS settlements (
                     settlement_key TEXT PRIMARY KEY,
@@ -1789,7 +1802,7 @@ public sealed class ServerDatabase : IDisposable
 
             foreach (string table in new[]
                      {
-                         "settlements", "diplomacy", "exchange_offers",
+                         "managed_saves", "settlements", "diplomacy", "exchange_offers",
                          "revoked_pawns", "prisoner_ransoms", "escrow_transfers", "pawn_registry"
                      })
             {

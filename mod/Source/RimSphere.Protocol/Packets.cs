@@ -27,6 +27,7 @@ public sealed class HelloPacket : IPacket
     public bool SupportsWalkRoutes { get; set; }
     public bool SupportsRoomInfo { get; set; }
     public bool SupportsWorldSetup { get; set; }
+    public bool SupportsManagedSaves { get; set; }
 
     public void Write(BinaryPackWriter w)
     {
@@ -41,11 +42,11 @@ public sealed class HelloPacket : IPacket
         w.WriteVarInt64(SaveTicksGame);
         w.WriteBool(DevModeEnabled);
         w.WriteList(ActiveMods, (bw, m) => m.Write(bw, ProtocolVersion >= 5));
-        if (ProtocolVersion >= 6 && (SupportsMotionPreview || SupportsRoomInfo || SupportsWorldSetup))
+        if (ProtocolVersion >= 6 && (SupportsMotionPreview || SupportsRoomInfo || SupportsWorldSetup || SupportsManagedSaves))
         {
             // New peers can request route hints over TCP without also enabling UDP.
             int format = SupportsMotionPreview ? (SupportsWalkRoutes ? 2 : 1) : (SupportsWalkRoutes ? 3 : 0);
-            w.WriteByte((byte)(format | (SupportsRoomInfo ? 0x80 : 0) | (SupportsWorldSetup ? 0x40 : 0)));
+            w.WriteByte((byte)(format | (SupportsManagedSaves ? 0x20 : 0) | (SupportsRoomInfo ? 0x80 : 0) | (SupportsWorldSetup ? 0x40 : 0)));
         }
     }
 
@@ -73,7 +74,8 @@ public sealed class HelloPacket : IPacket
             byte format = r.ReadByte();
             p.SupportsRoomInfo = (format & 0x80) != 0;
             p.SupportsWorldSetup = (format & 0x40) != 0;
-            format &= 0x3f;
+            p.SupportsManagedSaves = (format & 0x20) != 0;
+            format &= 0x1f;
             p.SupportsMotionPreview = format is 1 or 2;
             p.SupportsWalkRoutes = format == 2 || (p.SupportsRoomInfo && format == 3);
         }
@@ -100,6 +102,7 @@ public sealed class WelcomePacket : IPacket
     public bool RequiresPassword { get; set; }
     public bool SupportsWorldPointer { get; set; }
     public bool SupportsTravel { get; set; }
+    public bool ManagedSaves { get; set; }
     public bool ServerBlockDevMode { get; set; }
     public bool WorldNeedsSetup { get; set; }
 
@@ -118,7 +121,7 @@ public sealed class WelcomePacket : IPacket
                               WorldParams.DefaultMapSize > 0;
         bool includeInfo = ServerCapacity > 0 || ServerDescription.Length > 0 || RequiresPassword ||
                            SupportsWorldPointer || SupportsTravel || ServerBlockDevMode ||
-                           WorldNeedsSetup || hasWorldExtras;
+                           WorldNeedsSetup || hasWorldExtras || ManagedSaves;
         if (MotionTicket.Length > 0 || includeInfo) w.WriteBytes(MotionTicket);
         if (includeInfo)
         {
@@ -131,7 +134,7 @@ public sealed class WelcomePacket : IPacket
                                 (SupportsTravel ? 2 : 0) |
                                 (ServerBlockDevMode ? 4 : 0) |
                                 (WorldNeedsSetup ? 8 : 0) |
-                                (hasWorldExtras ? 16 : 0));
+                                (hasWorldExtras ? 16 : 0) | (ManagedSaves ? 32 : 0));
             if (flags != 0)
             {
                 w.WriteByte(flags);
@@ -175,6 +178,7 @@ public sealed class WelcomePacket : IPacket
                     byte flags = r.ReadByte();
                     p.SupportsWorldPointer = (flags & 1) != 0;
                     p.SupportsTravel = (flags & 2) != 0;
+                    p.ManagedSaves = (flags & 32) != 0;
                     p.ServerBlockDevMode = (flags & 4) != 0;
                     p.WorldNeedsSetup = (flags & 8) != 0;
                     if ((flags & 16) != 0 && r.Remaining > 0)
@@ -869,6 +873,7 @@ public static class PacketRegistry
         var r = new BinaryPackReader(payload);
         return type switch
         {
+            PacketType.ManagedSave => ManagedSavePacket.Read(ref r),
             PacketType.Hello => HelloPacket.Read(ref r),
             PacketType.Welcome => WelcomePacket.Read(ref r),
             PacketType.Reject => RejectPacket.Read(ref r),

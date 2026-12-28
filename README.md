@@ -2,6 +2,30 @@
 
 RimWorld 1.7 联机模组。你可以和朋友一起经营一个殖民地，也可以在同一颗星球上各自建家。共管时，拥有存档的玩家负责运行殖民地，其他人通过游戏里的面板一起操作。
 
+[下载游戏模组](https://github.com/GuYuan-V/RimSphere/releases/download/v0.1.0/RimSphere_v0.1.0_RW1.7.zip) · [Windows 与 Linux 独立服务端](https://github.com/GuYuan-V/RimSphere/releases/tag/v0.1.0) · [部署与管理](mod/Server/README.md)
+
+## Linux 一键安装
+
+适用于 Linux x86-64（glibc、systemd），需要 Bash、curl、sha256sum 和 Python 3.9+。新服务器任选一条命令执行。脚本会先校验下载内容，再安装最新正式版服务端。
+
+**GitHub 直连**
+
+```bash
+curl -fsSL https://raw.githubusercontent.com/GuYuan-V/RimSphere/v0.1.0/rimsphere.sh -o rimsphere.sh && echo "6edee2ca9f2facfe98b5d0cf61c36a9409e2b84145164802054dee7731b9e709  rimsphere.sh" | sha256sum -c - && sudo bash rimsphere.sh install --source direct
+```
+
+**加速下载**
+
+```bash
+curl -fsSL https://gh-proxy.com/https://raw.githubusercontent.com/GuYuan-V/RimSphere/v0.1.0/rimsphere.sh -o rimsphere.sh && echo "6edee2ca9f2facfe98b5d0cf61c36a9409e2b84145164802054dee7731b9e709  rimsphere.sh" | sha256sum -c - && sudo bash rimsphere.sh install --source fast
+```
+
+安装后输入 `sudo rimsphere` 打开全局菜单。选 **4** 管理游戏端口和上传人数，选 **5 → 1** 开启网页面板并设置用户名、密码和端口。后续用 `sudo rimsphere update` 更新。加速模式使用 gh-proxy.com，仍需访问 GitHub API 获取版本和校验值。
+
+程序装在 `/opt/rimsphere`，配置和数据放在 `/var/lib/rimsphere`。默认只监听 `127.0.0.1:25670`，网页面板和公开展示默认关闭。请先完成管理员首登并设置房间密码，再开放外部访问。
+
+**从内部测试版升级**　已安装 v6.33 或 v6.34 的服务器，请先备份，再按[升级说明](mod/Server/README.md#从-v633-升级)迁移。无需卸载或清空数据。
+
 ## 和朋友一起玩
 
 1. 双方启用 Harmony 和同版星环共境。请先对齐影响玩法和世界生成的模组及加载顺序。
@@ -9,9 +33,11 @@ RimWorld 1.7 联机模组。你可以和朋友一起经营一个殖民地，也�
 3. 队友在主菜单选「加入他人殖民地」。可以点列表中的「连接」，也可以手动输入域名或 IP，例如 `play.example.com:25670`。
 4. 房主在批准时选择权限，加入后可在「总览与聊天」的玩家名字旁调整。开发者工具需要房主单独授权。管理员可带着开发者模式登录受限服务器，操作他人存档仍需授权。具体范围见[共管权限](mod/Server/README.md#共管权限)。
 
+从主菜单重返自己建的殖民地，选择「我的殖民地（继续或新建）」并连接原服务器。自由模式会列出本服本地存档，点击「继续」即可。换过地址或旧档没有记录地址时，点「手动选择本地存档」。严格模式下如果已有批准版，确认载入服务器版本即可。
+
 在模组设置中可调整视野缓存、人物路线、快传、进度条、聊天提醒和世界地图指针。网络监控显示本机上传下载和共管视野上报情况。世界地图指针会向同服新版本玩家共享鼠标所在的世界格，可在设置中关闭。
 
-v6.32 可识别 Cloudflare 橙云域名并自动使用 WSS。服主先配置 WebSocket 转发，玩家填 `play.example.com` 或 `wss://play.example.com`。共管中的人物位置可以经独立 UDP 中继传输，丢包断流时自动由主连接接替。具体记录和反代示例见[域名与快传](mod/Server/README.md#域名与快传)。
+客户端可识别 Cloudflare 橙云域名并自动使用 WSS。服主先配置 WebSocket 转发，玩家填 `play.example.com` 或 `wss://play.example.com`。共管中的人物位置可以经独立 UDP 中继传输，丢包断流时自动由主连接接替。具体记录和反代示例见[域名与快传](mod/Server/README.md#域名与快传)。
 
 共管队友可以点选蓝图或施工框架取消建造，也能拖框取消。普通开采和矿脉开采分别处理。灯光、断电标记、电池和电缆读数随房主更新。点击右侧警报定位本地图的相关人物或物品，反复点击可切换目标。
 
@@ -23,7 +49,9 @@ Steam 列表只帮助查找房间。公网直连需让游戏端口可达，域�
 
 Linux x64 可以将 `rimsphere.sh`、CLI 压缩包与同名校验文件放在一起，运行 `sudo bash rimsphere.sh` 安装。以后使用 `sudo rimsphere` 启停、更新、配置下载加速或回退程序。详见[托管安装](mod/Server/README.md#linux-托管安装)。
 
-已用 v6.33 脚本安装的服务器可以[离线升级到独立服务端 v6.34](mod/Server/README.md#从-v633-升级)。终端菜单选 4 管理游戏、选 5 设置网页面板端口和登录账户。网页支持亮色、深色及跟随系统，也可在「账户设置」直接更换用户名或密码。
+网页支持亮色、深色及跟随系统，也可在「账户设置」直接更换用户名或密码。
+
+v0.1.0 提供可选的[严格联机存档](mod/Server/README.md#联机存档)。服主可在网页「联机存档」审核首次导入、恢复历史版本和调整同时上传人数。默认仍为自由模式。启用严格模式后，每位独立玩家保留最近 5 份，默认全服总量不限，每次 1 人上传，自动存档分批错峰。
 
 ## 从源码构建
 

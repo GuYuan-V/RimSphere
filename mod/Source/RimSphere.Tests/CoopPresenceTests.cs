@@ -161,9 +161,12 @@ public sealed partial class CoopPresenceTests
         }, _ => { });
         server.Start();
         using var host = new Peer(server.BoundPort, "Owner");
+        // A fresh database promotes the first authenticated peer. Establish the owner before racing other connections.
+        Assert.Equal(PlayerRole.SuperAdmin, (await host.Wait<WelcomePacket>()).Role);
         using var guest = new Peer(server.BoundPort, "Guest");
         using var other = new Peer(server.BoundPort, "Other");
-        foreach (var peer in new[] { host, guest, other }) await peer.Wait<WelcomePacket>();
+        Assert.Equal(PlayerRole.Player, (await guest.Wait<WelcomePacket>()).Role);
+        Assert.Equal(PlayerRole.Player, (await other.Wait<WelcomePacket>()).Role);
         host.Send(new SettlementRegisterPacket { SettlementKey = Home, SettlementName = "Alpha", TileId = 10, CoopOpen = true });
         other.Send(new SettlementRegisterPacket { SettlementKey = "beta", SettlementName = "Beta", TileId = 11, CoopOpen = true });
         await host.Wait<SettlementListPacket>(p => p.Settlements.Count == 2);

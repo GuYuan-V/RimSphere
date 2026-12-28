@@ -160,6 +160,40 @@ public sealed class WebAdminServer : IAsyncDisposable
                 await WriteJsonAsync(stream, 200, new { ok = true, username = user }, null, readCts.Token).ConfigureAwait(false);
                 return;
             }
+            if (method == "GET" && path == "/api/saves")
+            {
+                var rows = _host.Database.SaveVersions().Select(v => new
+                {
+                    v.Version, v.PlayerId, v.Name, v.Tick, v.Bytes, v.Created, v.Approved, v.Held
+                });
+                var counts = _host.SaveCounts;
+                await WriteJsonAsync(stream, 200, new { strict = _host.Config.StrictSaves, quotaMiB = _host.Config.SaveQuotaMiB,
+                    slots = _host.Config.SaveUploadSlots, active = counts.Active, waiting = counts.Waiting, versions = rows },
+                    null, readCts.Token).ConfigureAwait(false);
+                return;
+            }
+            if (method == "POST" && path == "/api/saves")
+            {
+                (bool ok, string message) = (false, "请确认所选操作及版本。");
+                try
+                {
+                    var data = JsonSerializer.Deserialize<SaveAction>(body, JsonOpts);
+                    if (data is { Confirm: true, Action: "mode", Enabled: not null })
+                        (ok, message) = _host.SetStrictSaves(data.Enabled.Value, $"WEB:{user}");
+                    else if (data is { Confirm: true, Action: "slots" })
+                        (ok, message) = _host.SetUploadSlots(data.Slots, $"WEB:{user}");
+                    else if (data is { Confirm: true, Action: "quota" })
+                        (ok, message) = _host.SetSaveQuota(data.QuotaMiB, $"WEB:{user}");
+                    else if (data is { Confirm: true, Version: > 0, PlayerId.Length: > 0,
+                                      Action: "approve" or "reject" or "restore" or "hold" })
+                        (ok, message) = _host.ManageSave(data.PlayerId, data.Version, data.Action, data.Target, $"WEB:{user}");
+                }
+                catch (JsonException) { }
+                catch (Exception e) when (e is IOException or Microsoft.Data.Sqlite.SqliteException)
+                { message = "存档写入失败，请检查磁盘空间。"; }
+                await WriteJsonAsync(stream, ok ? 200 : 400, new { ok, message }, null, readCts.Token).ConfigureAwait(false);
+                return;
+            }
             if (method == "POST" && path == "/api/account")
             {
                 var (code, message) = ChangeAccount(headers, body);
@@ -424,6 +458,8 @@ public sealed class WebAdminServer : IAsyncDisposable
         }
         return null;
     }
+
+    private sealed record SaveAction(string Action, bool Confirm, bool? Enabled, string PlayerId, long Version, long Target, int QuotaMiB, int Slots);
 
     private static bool HasCsrfHeader(Dictionary<string, string> headers) =>
         headers.TryGetValue("x-requested-with", out string? v) &&

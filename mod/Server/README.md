@@ -6,12 +6,36 @@
 
 ## Linux 托管安装
 
+适用于 Linux x86-64（glibc、systemd），需要 Bash、curl、sha256sum 和 Python 3.9+。新服务器任选一条命令执行。脚本会先校验下载内容，再安装最新正式版服务端。
+
+**GitHub 直连**
+
+```bash
+curl -fsSL https://raw.githubusercontent.com/GuYuan-V/RimSphere/v0.1.0/rimsphere.sh -o rimsphere.sh && echo "6edee2ca9f2facfe98b5d0cf61c36a9409e2b84145164802054dee7731b9e709  rimsphere.sh" | sha256sum -c - && sudo bash rimsphere.sh install --source direct
+```
+
+**加速下载**
+
+```bash
+curl -fsSL https://gh-proxy.com/https://raw.githubusercontent.com/GuYuan-V/RimSphere/v0.1.0/rimsphere.sh -o rimsphere.sh && echo "6edee2ca9f2facfe98b5d0cf61c36a9409e2b84145164802054dee7731b9e709  rimsphere.sh" | sha256sum -c - && sudo bash rimsphere.sh install --source fast
+```
+
+安装后输入 `sudo rimsphere` 打开全局菜单。选 **4** 管理游戏端口和上传人数，选 **5 → 1** 开启网页面板并设置用户名、密码和端口。后续用 `sudo rimsphere update` 更新。加速模式使用 gh-proxy.com，仍需访问 GitHub API 获取版本和校验值。
+
+程序装在 `/opt/rimsphere`，配置和数据放在 `/var/lib/rimsphere`。默认只监听 `127.0.0.1:25670`，网页面板和公开展示默认关闭。请先完成管理员首登并设置房间密码，再开放外部访问。
+
 ### 从 v6.33 升级
 
-已经使用旧脚本安装的服务器可直接用现有全局命令升级。将 v6.34 Linux CLI 包和对应的 `.sha256` 放在同一目录，从该目录运行以下命令。更新会短暂停服、备份数据并切换全局菜单，原配置和存档保留。
+已装 v6.33 或 v6.34 的服务器先备份配置和数据。首个公开版重新从 v0.1.0 编号，旧菜单按数字比较版本时会跳过本次更新。请用以下命令获取新版脚本并执行一次迁移。后续可以直接运行 `sudo rimsphere update`。
+
+```bash
+curl -fsSL https://raw.githubusercontent.com/GuYuan-V/RimSphere/v0.1.0/rimsphere.sh -o rimsphere.sh && echo "6edee2ca9f2facfe98b5d0cf61c36a9409e2b84145164802054dee7731b9e709  rimsphere.sh" | sha256sum -c - && sudo bash rimsphere.sh update --source direct
+```
+
+也可以离线升级。将 v0.1.0 Linux CLI 包和对应的 `.sha256` 放在同一目录，从该目录运行以下命令。更新会短暂停服、备份数据并切换全局菜单，原配置和存档保留。
 
 ```sh
-sudo rimsphere update --file ./RimSphere-Server-CLI-v6.34-linux-x64.tar.gz
+sudo rimsphere update --file ./RimSphere-Server-CLI-v0.1.0-linux-x64.tar.gz
 sudo rimsphere
 ```
 
@@ -19,9 +43,9 @@ sudo rimsphere
 
 首页显示服务状态、游戏监听地址、面板监听地址、用户名、密码设置状态及下载源。输入编号执行操作，回车返回，输入 0 退出。
 
-- **4 游戏服务** 可修改监听 IP、端口、房间名称、房间密码和人数上限，也可以执行 `sudo rimsphere game`。
+- **4 游戏服务** 可修改监听 IP、端口、房间名称、房间密码和人数上限。子菜单选 5 可调整同时上传人数，保存会按提示重启服务。也可以执行 `sudo rimsphere game`。
 - **5 网页面板** 可开关面板、修改监听 IP 和端口、修改用户名或重设密码。也可执行 `sudo rimsphere panel`。首次进入选 1，按提示设置地址、端口、用户名和密码。终端密码输入不回显。确认保存后，运行中的服务器会重启，已停止的服务保持停止。启动检查失败时脚本尝试恢复原配置。
-- **7 至 10 版本维护** 提供在线和离线更新、下载加速与回退。当前没有公开发行包，请用离线更新。
+- **7 至 10 版本维护** 提供在线和离线更新、下载加速与回退。已安装公开版的服务器可直接选在线更新。
 
 面板默认关闭。托管安装默认将面板绑定到 `127.0.0.1:25673`。如果仅需自己管理，可以在电脑上运行 `ssh -N -L 25673:127.0.0.1:25673 用户名@服务器地址`，再访问 `http://127.0.0.1:25673`。也可沿用现有 HTTPS 反向代理。监听所有网卡时显示的是本机网卡地址，公网地址仍取决于网络配置。脚本不自动更改防火墙、DNS 或网站。
 
@@ -32,14 +56,14 @@ sudo rimsphere
 适用于使用 systemd 的 glibc x86-64 Linux，需要 Bash 和 Python 3.9+。从可信来源取得 Linux CLI 包，核对 SHA-256。只传一个压缩包就可以从包中运行安装脚本。
 
 ```sh
-pkg=RimSphere-Server-CLI-v6.34-linux-x64.tar.gz
+pkg=RimSphere-Server-CLI-v0.1.0-linux-x64.tar.gz
 tar -xOzf "$pkg" RimSphere-Server/rimsphere.sh | sudo bash -s -- install --file "$pkg"
 ```
 
 也可以将独立的 `rimsphere.sh`、Linux CLI 压缩包、对应的 `.tar.gz.sha256` 放在同一个目录。只放一个版本时可直接执行 `sudo bash rimsphere.sh`，也可指定文件。
 
 ```sh
-sudo bash rimsphere.sh install --file ./RimSphere-Server-CLI-v6.34-linux-x64.tar.gz
+sudo bash rimsphere.sh install --file ./RimSphere-Server-CLI-v0.1.0-linux-x64.tar.gz
 sudo rimsphere
 ```
 
@@ -50,12 +74,12 @@ sudo rimsphere
 | 管理菜单 | `sudo rimsphere` |
 | 查看状态、日志、版本、配置路径 | `sudo rimsphere status`、`logs`、`version`、`config` |
 | 启动、停止、重启 | `sudo rimsphere start`、`stop`、`restart` |
-| 离线更新 | `sudo rimsphere update --file ./RimSphere-Server-CLI-v6.34-linux-x64.tar.gz` |
+| 离线更新 | `sudo rimsphere update --file ./RimSphere-Server-CLI-v0.1.0-linux-x64.tar.gz` |
 | 选择官方直连、默认加速或自定义前缀 | `sudo rimsphere source direct`、`sudo rimsphere source fast`、`sudo rimsphere source https://mirror.example/` |
 | 从 GitHub 正式发行包更新 | `sudo rimsphere update` |
 | 回退到上次程序 | `sudo rimsphere rollback` |
 
-当前仅提供私有源码，未发布 GitHub Release，请使用离线包。在线安装及更新需要可访问的正式发行版及 GitHub 提供的 SHA-256。版本信息始终从 GitHub 获取，默认加速使用 gh-proxy.com，自定义加速服务需支持在前缀后拼接完整 GitHub 下载链接。私有资源请用直连，脚本不会把 GitHub 令牌转给加速站。加速只影响发行包下载。
+在线安装及更新需要可访问的正式发行版及 GitHub 提供的 SHA-256。版本信息始终从 GitHub 获取，默认加速使用 gh-proxy.com，自定义加速服务需支持在前缀后拼接完整 GitHub 下载链接。私有资源请用直连，脚本不会把 GitHub 令牌转给加速站。使用加速安装命令时，脚本和发行包都经加速站下载，并分别校验 SHA-256。
 
 更新和回退前会备份数据目录到 `/opt/rimsphere/backup-*`。运行中的服务会短暂停止，新程序未通过启动检查时恢复原程序，已停止的服务保持停止。回退不覆盖当前数据库。自定义在数据目录外的文件需另行备份。程序和备份会保留，请留意磁盘空间。
 
@@ -66,12 +90,39 @@ sudo rimsphere
 **Linux** 使用常见的 glibc x86-64 系统。用普通用户在可写目录中解压，以下命令中的文件名以实际下载的版本为准。
 
 ```sh
-tar -xzf RimSphere-Server-CLI-v6.34-linux-x64.tar.gz
+tar -xzf RimSphere-Server-CLI-v0.1.0-linux-x64.tar.gz
 cd RimSphere-Server
 ./start-server.sh
 ```
 
 如果复制文件后丢失了权限，运行 `chmod +x start-server.sh RimSphere.Server`。建议使用发行版提供的 ICU 和 OpenSSL 系统库。精简 Linux 缺少 ICU 时，启动脚本会仅为本次服务端进程启用固定区域格式，按语言排序等行为会受限。Alpine 与 ARM 主机需要不同的构建。
+
+## 联机存档
+
+服务器默认使用**自由模式**，玩家保留自己的本地进度。要防止普通客户端将离线修改带回联机，先升级服务端和 Mod，停服备份配置与数据库，再启动服务端，让所有玩家保持离线。在网页「联机存档」开启严格模式。切回自由模式也需要全员离线，已有联机档会保留。单纯加入共管的队友无需上传自己的独立殖民地。
+
+**从游戏首页继续**。在「我的殖民地（继续或新建）」连接原服。自由模式按相同连接地址、端口和玩家标识列出本地存档，最新的排在前面。旧版只有服务器地址的文件也会显示。换了设备、换了域名或存档没记录地址时，可点「手动选择本地存档」。新电脑需先取得原存档。自由模式下只有登记信息的服务器无法找回缺失的游戏文件。
+
+**存档范围**。严格模式下，一个独立玩家在本服有一组历史版本，每次都是完整的 `.rws`。同一个存档下的多个据点一起备份、一起恢复。共管队友不重复上传。面板按玩家名和 ID 区分历史，不能单独回退某一个据点。若 10 人各有独立存档，最多保留 50 个版本。若 10 人共管一个存档，只保留 5 个版本。
+
+1. 严格模式首次进入而服务器尚无该玩家的联机档时，可以选本地存档或新建，进图后确认将当前完整存档上传到可信服务器。存档可能含模组数据，公网建议用 WSS。服主在网页核对玩家并批准或驳回。批准前的等待期间产生的进度不会合并。
+2. 玩家确认载入批准版后才能登记殖民地、交易和转移物资。重连同样从服务器版本继续。如果当前有正在游玩的地图，载入前会另存一份 `RimSphere-Offline-…`。切换本地游戏需重连。
+3. 有游戏进度时，约每 5 分钟申请一次自动备份。排队时仍可玩，获得名额后才调用游戏存档，写盘可能短暂停顿，压缩在后台进行。退出前请在游戏联机面板点「立即保存到服务器」并等到同步成功。掉线只能恢复最近成功的版本。已落盘的上传快照保存在游戏数据目录的 `RimSphere/Recovery` 下。
+4. 存档标识不符或时间异常回退时会暂停联机档，服主核查后可解除。要回退，先让该玩家下线，选择「恢复此版本」。恢复会生成新版本，交易和其他玩家的进度不会一起回退。每位玩家保留最近 5 个版本。
+
+### 同时上传人数和容量
+
+在网页「联机存档 → 上传与空间」修改并保存人数，无需重启。页面显示上传名额占用数和排队人数。自动、手动和首次导入共用名额。调低上限时，已获名额的玩家可继续传完。手动保存可利用自动批次间的空闲名额。离线编辑 `server.json` 时可以修改下列字段。
+
+| 字段 | 默认值 | 作用 |
+| --- | --- | --- |
+| `StrictSaves` | `false` | 启用后独立玩家需从服务器批准版本进入 |
+| `SaveUploadSlots` | `1` | 同时上传 1 至 256 人，限制人数，不限制每条连接的速率 |
+| `SaveQuotaMiB` | `0` | 全服压缩存档总量不限。可设置 1 至 131072 MiB，达到 80% 提醒，写入超额时保留旧版本 |
+
+例如有 10 名已载入联机档的独立玩家同时申请自动保存，设为 1 人时大约每 30 秒放行一人，设为 2 人时大约每分钟放行一批。实际时间取决于排队、网络和写盘耗时。名额用满时后续玩家继续等待。断线、取消或上传超时会释放名额。
+
+单份原始存档上限 256 MiB，压缩后上限 32 MiB。数据库、日志和系统备份还会占用额外空间，建议监控磁盘余量。严格模式会核查版本、文件完整性、存档标识和游戏时间。首次导入内容仍需服主自行判断。游戏在玩家电脑上运行，改造客户端和在线作弊仍有风险。
 
 ## 先让服主登录，再邀请朋友
 
@@ -84,7 +135,7 @@ cd RimSphere-Server
 
 ## 域名与快传
 
-v6.34 独立服务端沿用 v6.33 游戏通信协议，房主和共管玩家可继续使用 v6.33 Mod。直连仍用 `IP:25670` 或 `域名:端口`。服务端在游戏 TCP 端口上同时接受普通数据和 WebSocket 升级请求。公网 WSS 需要前置 TLS 终端，管理面板与公网目录端口不能代替游戏端口。
+v0.1.0 自由模式兼容旧版的存档流程。严格模式要求独立玩家使用 v0.1.0 或更新的 Mod，建议所有玩家与服务器一起更新。直连仍用 `IP:25670` 或 `域名:端口`。服务端在游戏 TCP 端口上同时接受普通数据和 WebSocket 升级请求。公网 WSS 需要前置 TLS 终端，管理面板与公网目录端口不能代替游戏端口。
 
 ### 保留 Cloudflare 橙云
 
@@ -170,7 +221,7 @@ stream {
 
 在控制台输入 `/help` 查看指令。`/players` 可查看玩家 ID 和角色，`/status` 显示在线状态，`/quit` 正常停服。Linux 后台运行时，可通过系统发出 SIGTERM 正常停服。
 
-默认数据库位于 `server_data/rimsphere.db`。先停服并备份整个 `server_data` 文件夹和 `server.json`。更新时解压到新目录，将备份复制到新目录后再启动。不要同时用两个进程打开同一个数据库。游戏中的殖民地存档由各房主另外保存。
+默认数据库位于 `server_data/rimsphere.db`。先停服并备份整个 `server_data` 文件夹和 `server.json`。更新时解压到新目录，将备份复制到新目录后再启动。不要同时用两个进程打开同一个数据库。自由模式下，殖民地存档由各房主另外保存。严格模式的联机版本在数据库中，备份和重置世界时请一并考虑。
 
 ## 从源码构建
 

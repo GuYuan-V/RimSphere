@@ -14,7 +14,7 @@
   <RimSphere_PlayerName>Player Name</RimSphere_PlayerName>
   <RimSphere_ServerAddress>Server Address</RimSphere_ServerAddress>
   <RimSphere_Password>Password</RimSphere_Password>
-  <RimSphere_Mode_Independent>Found Own Colony</RimSphere_Mode_Independent>
+  <RimSphere_Mode_Independent>My colony (continue or start new)</RimSphere_Mode_Independent>
   <RimSphere_Mode_CoopJoin>Join Another Colony</RimSphere_Mode_CoopJoin>
   <RimSphere_WorldParamsLocked>Shared planet parameters are locked by the server</RimSphere_WorldParamsLocked>
   <RimSphere_ModCheck_Title>Mod Compatibility Check</RimSphere_ModCheck_Title>

@@ -336,12 +336,19 @@ def managed():
           and DATA.is_dir() and not DATA.is_symlink(), "未找到完整的托管安装，请检查安装目录和 systemd 服务")
 
 
+def upgrade_available(installed, latest):
+    # The private builds shipped with 6.33 / 6.34 before public semantic versioning began.
+    if installed in ("6.33", "6.34", "6.35") and latest.startswith("0."):
+        return True
+    return tuple(map(int, latest.split("."))) > tuple(map(int, installed.split(".")))
+
+
 def install(args):
     initial = args.command == "install"
     if initial:
         check(not any(os.path.lexists(p) for p in (UNIT, BIN, DATA, ROOT / "current"))
               and not service("cat", NAME, quiet=True), "已有同名服务、命令或数据，拒绝覆盖。升级请用 update")
-        if not args.file and SCRIPT:
+        if not args.file and not args.source and SCRIPT:
             local = list(SCRIPT.parent.glob("RimSphere-Server-CLI-v*-linux-x64.tar.gz"))
             check(len(local) <= 1, "找到多个包，请用 --file 指定")
             if local:
@@ -357,7 +364,7 @@ def install(args):
         archive, version = get_archive(work, mode, args.file, args.sha256)
         if not initial and not args.file:
             installed = (ROOT / "current/VERSION").read_text().strip()
-            if tuple(map(int, version.split("."))) <= tuple(map(int, installed.split("."))):
+            if not upgrade_available(installed, version):
                 print("已安装", installed, "未发现更新版本")
                 return
         unpack(archive, work / "app", version)
@@ -443,6 +450,9 @@ def summary(cfg=None):
     lines = [f"星环共境  RimSphere v{version}    {game_status}",
              f"房间名称  {cfg.get('ServerName', '星环共境')}",
              f"游戏监听  {address(ip, port)}    房间密码 {show('Password')}",
+             "联机存档  " + ("严格模式" if cfg.get("StrictSaves") else "自由模式") +
+                 "    同时上传 " + str(cfg.get("SaveUploadSlots", 1)) + " 人" +
+                 "    配额 " + (str(cfg["SaveQuotaMiB"]) + " MiB" if cfg.get("SaveQuotaMiB") else "不限"),
              f"网页面板  {web_status}",
              f"面板监听  {address(web_ip, web_port)}"]
     if enabled:
@@ -569,11 +579,11 @@ def edit_config(web):
         if cfg.get("EnableWebPanel") and not ipaddress.ip_address(cfg.get("WebPanelBindAddress", "0.0.0.0")).is_loopback:
             print("面板将监听外部网卡，使用 HTTP。建议绑定本机并通过 HTTPS 反向代理访问。")
     else:
-        print("\n【游戏服务】\n 1  修改监听地址和游戏端口\n 2  修改房间名称\n 3  重设房间密码\n 4  设置人数上限\n 0  返回")
+        print("\n【游戏服务】\n 1  修改监听地址和游戏端口\n 2  修改房间名称\n 3  重设房间密码\n 4  设置人数上限\n 5  同时上传人数\n 0  返回")
         choice = input("选择 [0] > ").strip()
         if choice in ("", "0"):
             return
-        check(choice in ("1", "2", "3", "4"), "无效选择")
+        check(choice in ("1", "2", "3", "4", "5"), "无效选择")
         if choice == "1":
             network(cfg, False)
         elif choice == "2":
@@ -583,6 +593,10 @@ def edit_config(web):
         elif choice == "4":
             cfg["MaxPlayers"] = int(ask_value("人数上限", cfg.get("MaxPlayers", 16)))
             check(1 <= cfg["MaxPlayers"] <= 256, "人数上限应为 1 至 256")
+        elif choice == "5":
+            cfg["SaveUploadSlots"] = int(ask_value("同时上传人数", cfg.get("SaveUploadSlots", 1)))
+            check(1 <= cfg["SaveUploadSlots"] <= 256, "同时上传人数应为 1 至 256")
+            print("同时上传", cfg["SaveUploadSlots"], "人；网页可在线调整，无需重启。")
         print("游戏", address(cfg["BindAddress"], cfg["Port"]), safe_text(cfg.get("ServerName", "")),
               "人数上限", cfg.get("MaxPlayers", 16))
     if cfg == before:
@@ -667,7 +681,8 @@ def main():
     os.umask(0o022)
     if not args.command:
         args.command = "menu" if (ROOT / "current").is_symlink() else "install"
-        if args.command == "install" and not args.source and sys.stdin.isatty():
+        if (args.command == "install" and not args.source and not args.file and sys.stdin.isatty()
+                and not (SCRIPT and any(SCRIPT.parent.glob("RimSphere-Server-CLI-v*-linux-x64.tar.gz")))):
             args.source = ask_source()
     execute(args)
 

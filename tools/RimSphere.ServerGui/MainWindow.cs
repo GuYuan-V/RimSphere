@@ -89,7 +89,7 @@ internal sealed class MainWindow : Window
 
     public MainWindow()
     {
-        Title = "星环共境服务端管理器 v6.34 (RimSphere Server GUI)";
+        Title = "星环共境服务端管理器 v0.1.0 (RimSphere Server GUI)";
         Width = 940;
         Height = 680;
         MinWidth = 780;
@@ -155,7 +155,7 @@ internal sealed class MainWindow : Window
                         Spacing = 2,
                         Children =
                         {
-                            new TextBlock { Text = "星环共境服务端管理器 v6.34", FontSize = 18, FontWeight = FontWeight.Bold },
+                            new TextBlock { Text = "星环共境服务端管理器 v0.1.0", FontSize = 18, FontWeight = FontWeight.Bold },
                             _statusBadge
                         }
                     }
@@ -870,6 +870,9 @@ internal sealed class MainWindow : Window
             EnableMotionPreview = _config.EnableMotionPreview,
             LanDiscoveryPort = _config.LanDiscoveryPort,
             BlockDevMode = _config.BlockDevMode,
+            StrictSaves = _config.StrictSaves,
+            SaveUploadSlots = _config.SaveUploadSlots,
+            SaveQuotaMiB = _config.SaveQuotaMiB,
             EnforceModPolicy = _config.EnforceModPolicy,
             NewColonyProtectionHours = _config.NewColonyProtectionHours,
             WarPrepMinutes = _config.WarPrepMinutes,
@@ -973,6 +976,17 @@ internal sealed class MainWindow : Window
         _config.WebPanelUsername = imported.WebPanelUsername;
         _config.WebPanelPassword = imported.WebPanelPassword;
         _config.BlockDevMode = imported.BlockDevMode;
+        if (_host == null)
+        {
+            _config.StrictSaves = imported.StrictSaves;
+            _config.SaveUploadSlots = imported.SaveUploadSlots;
+            _config.SaveQuotaMiB = imported.SaveQuotaMiB;
+        }
+        else if (_config.StrictSaves != imported.StrictSaves || _config.SaveUploadSlots != imported.SaveUploadSlots ||
+                 _config.SaveQuotaMiB != imported.SaveQuotaMiB)
+        {
+            AppendLog("[GUI] 运行中保留现有联机存档设置。请在网页面板调整或停服后重新导入。");
+        }
         _config.EnforceModPolicy = imported.EnforceModPolicy;
         _config.CoopJoinRejectCooldownSeconds = imported.CoopJoinRejectCooldownSeconds;
         _config.NewColonyProtectionHours = imported.NewColonyProtectionHours;

@@ -9,6 +9,7 @@ namespace RimSphere.Server;
 public sealed class ClientSession
 {
     public required RimSphereConnection Connection { get; init; }
+    internal readonly SaveSession Saves = new();
     internal Task Handler = Task.CompletedTask;
     public required TokenBucketRateLimiter RateLimiter { get; init; }
     public string PlayerId { get; set; } = string.Empty;
@@ -63,7 +64,7 @@ public sealed class ClientSession
 /// <summary>
 /// Cross-platform headless dedicated server for RimSphere (10+ players, zero RimWorld simulation load).
 /// </summary>
-public sealed class RimSphereServerHost : IAsyncDisposable
+public sealed partial class RimSphereServerHost : IAsyncDisposable
 {
     private readonly TcpListener _listener;
     private readonly CancellationTokenSource _cts = new();
@@ -135,6 +136,9 @@ public sealed class RimSphereServerHost : IAsyncDisposable
             sink(msg);
         };
         Database = new ServerDatabase(config.DatabasePath);
+        config.SaveQuotaMiB = Math.Clamp(config.SaveQuotaMiB,0,131072);
+        Database.SaveQuota = (long)config.SaveQuotaMiB << 20;
+        config.SaveUploadSlots = Math.Clamp(config.SaveUploadSlots,1,256);
         Admin = new AdminCommandProcessor(this);
 
         IPAddress ip = IPAddress.TryParse(config.BindAddress, out var parsed) ? parsed : IPAddress.Any;
@@ -709,6 +713,12 @@ public sealed class RimSphereServerHost : IAsyncDisposable
             _settlementOwners.Clear();
             _activeBattles.Clear();
 
+            if (Config.StrictSaves)
+                foreach (var session in _sessionsByPlayerId.Values)
+                {
+                    session.Saves.Ready = false;
+                    session.Connection.Close();
+                }
             cleared = Database.ResetAllWorldData(actorId);
             Config.WorldInitialized = false;
             Config.WorldParams = new WorldParamsDto();
@@ -1058,6 +1068,7 @@ public sealed class RimSphereServerHost : IAsyncDisposable
         }
         finally
         {
+            _saveQueue.Release(session);
             if (session.SupportsMotion) _motion?.Unregister(session.Connection);
             if (session.Authenticated) ReportRelay();
             if (!string.IsNullOrEmpty(session.PlayerId))
@@ -1081,6 +1092,13 @@ public sealed class RimSphereServerHost : IAsyncDisposable
 
     private bool HandleHello(ClientSession session, HelloPacket hello)
     {
+        bool strict = Config.StrictSaves;
+        if (strict && (hello.RequestedMode is not (PlayMode.Independent or PlayMode.PureCoop) ||
+            (hello.RequestedMode == PlayMode.Independent && !hello.SupportsManagedSaves)))
+        {
+            RejectAndClose(session, RejectReason.ProtocolMismatch, "服务器已启用严格联机档，请升级星环共境至 0.1.0 或以上。");
+            return false;
+        }
         if (hello.ProtocolVersion != ProtocolConstants.ProtocolVersion)
         {
             RejectAndClose(session, RejectReason.ProtocolMismatch,
@@ -1150,8 +1168,8 @@ public sealed class RimSphereServerHost : IAsyncDisposable
             hello.PlayerId,
             hello.AuthToken,
             hello.DisplayName,
-            hello.SaveGuid,
-            hello.SaveTicksGame,
+            strict ? "" : hello.SaveGuid,
+            strict ? 0 : hello.SaveTicksGame,
             Config.AdminPlayerIds, requireAdminForDev: !deskMode && Config.BlockDevMode && hello.DevModeEnabled);
 
         if (!auth.Ok)
@@ -1191,6 +1209,15 @@ public sealed class RimSphereServerHost : IAsyncDisposable
         session.Authenticated = true;
         lock (_streamChanges)
         {
+            if (strict != Config.StrictSaves)
+            {
+                RejectAndClose(session, RejectReason.AuthFailed, "存档规则已变更，请重新连接。");
+                return false;
+            }
+            session.Saves.Required = strict && session.Mode == PlayMode.Independent;
+            // A menu login has no map for pending shipments until the selected colony registers.
+            session.Saves.DeferDeliveries = !strict && hello.SupportsManagedSaves &&
+                session.Mode == PlayMode.Independent && string.IsNullOrEmpty(hello.SaveGuid);
             // A replacement transport is a fresh session. Reconnect below will restore
             // a live battle with its clipped snapshot, never an older full subscription.
             if (_sessionsByPlayerId.TryRemove(auth.PlayerId, out var prev))
@@ -1223,6 +1250,7 @@ public sealed class RimSphereServerHost : IAsyncDisposable
             RequiresPassword = hello.SupportsRoomInfo && !string.IsNullOrEmpty(Config.Password),
             SupportsWorldPointer = hello.SupportsRoomInfo,
             SupportsTravel = hello.SupportsRoomInfo,
+            ManagedSaves = session.Saves.Required,
             ServerBlockDevMode = Config.BlockDevMode,
             WorldNeedsSetup = worldNeedsSetup,
             AssignedPlayerId = auth.PlayerId,
@@ -1238,8 +1266,15 @@ public sealed class RimSphereServerHost : IAsyncDisposable
         session.Connection.TryEnqueue(new DiplomacyStatePacket { Pairs = Database.GetAllDiplomacyPairs() });
         session.Connection.TryEnqueue(new ExchangeListPacket { Offers = Database.GetOpenExchangeOffers() });
         session.Connection.TryEnqueue(new RansomListPacket { Ransoms = Database.GetOpenRansomsForPlayer(session.PlayerId) });
-        HandleReconnectDuringWarBattle(session);
         BroadcastPlayerList();
+        if (session.Saves.Required) SendSaveStatus(session);
+        else if (!strict && !session.Saves.DeferDeliveries) ResumeDeliveries(session);
+        return true;
+    }
+
+    private void ResumeDeliveries(ClientSession session)
+    {
+        HandleReconnectDuringWarBattle(session);
 
         // Flush any pending revoked duplicate-pawn notices for this host.
         var revocations = Database.ConsumePendingRevocations(session.PlayerId);
@@ -1268,11 +1303,16 @@ public sealed class RimSphereServerHost : IAsyncDisposable
             });
         }
 
-        return true;
     }
 
     private void DispatchAuthenticatedPacket(ClientSession session, IPacket packet)
     {
+        if (packet is ManagedSavePacket save)
+        {
+            if (session.Saves.Required) HandleManagedSave(session,save);
+            return;
+        }
+        if (Config.StrictSaves && BlockedBySavePolicy(session, packet)) return;
         switch (packet)
         {
             case SettlementRegisterPacket reg:
@@ -1574,6 +1614,11 @@ public sealed class RimSphereServerHost : IAsyncDisposable
             _settlementOwners[row.SettlementKey] = session.PlayerId;
             session.Hosting = new(row.SettlementKey, row.CoopOpen, session.Hosting?.UnderRaid == true);
             session.ActiveSettlementKey = row.SettlementKey;
+            if (session.Saves.DeferDeliveries)
+            {
+                session.Saves.DeferDeliveries = false;
+                ResumeDeliveries(session);
+            }
             if (changed || notifiedAny)
             {
                 BroadcastPlayerList();
@@ -2365,8 +2410,8 @@ public sealed class RimSphereServerHost : IAsyncDisposable
 
     private void DeliverRecord(string targetPlayerId, PendingDeliveryRecord rec)
     {
-        if (!_sessionsByPlayerId.TryGetValue(targetPlayerId, out var recipient))
-            return;
+        if (!_sessionsByPlayerId.TryGetValue(targetPlayerId, out var recipient) ||
+            (Config.StrictSaves && !recipient.Saves.Ready) || recipient.Saves.DeferDeliveries) return;
 
         recipient.Connection.TryEnqueue(new TransferDeliverPacket
         {
@@ -2944,7 +2989,8 @@ public sealed class RimSphereServerHost : IAsyncDisposable
             Reason = res.Reason
         });
 
-        if (res.Ok && _sessionsByPlayerId.TryGetValue(prep.TargetPlayerId, out var recipient))
+        if (res.Ok && _sessionsByPlayerId.TryGetValue(prep.TargetPlayerId, out var recipient) &&
+            !recipient.Saves.DeferDeliveries && (!Config.StrictSaves || recipient.Saves.Ready))
         {
             recipient.Connection.TryEnqueue(new TransferDeliverPacket
             {

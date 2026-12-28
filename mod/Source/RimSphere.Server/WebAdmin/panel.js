@@ -62,6 +62,9 @@ function clearAccount() {
 function showLogin() {
   drawer(false);
   cfgDirty = false;
+  lastSaveList = "";
+  $("saveRows").replaceChildren();
+  $("toggleMode").disabled = true;
   lastData = null;
   histUp = [];
   histDown = [];
@@ -196,6 +199,7 @@ function showTab(t) {
     .filter((x) => x.nodeType === Node.TEXT_NODE)
     .map((x) => x.textContent.trim())
     .join("");
+  if (t === "saves") refreshSaves();
   if (t === "config" && lastData && !cfgDirty) fillCfg(lastData.config);
   drawer(false);
   window.scrollTo(0, 0);
@@ -292,6 +296,167 @@ function fillCfg(c) {
   $("cDev").checked = !!c.blockDevMode;
   $("cMod").checked = !!c.enforceModPolicy;
 }
+let lastSaveList = "";
+async function changeSave(request, question) {
+  if (!window.confirm(question)) return;
+  try {
+    const r = await api("/api/saves", { ...request, confirm: true });
+    toast(r.data.message || "操作失败", !r.ok);
+    if (r.ok && request.action === "slots")
+      $("saveSlots").defaultValue = request.slots;
+    if (r.ok && request.action === "quota")
+      $("saveQuota").defaultValue = request.quotaMiB;
+    await refreshSaves();
+  } catch {
+    toast("连接中断，请刷新列表核对结果。", true);
+  }
+}
+async function refreshSaves() {
+  try {
+    const response = await api("/api/saves");
+    if (!response.ok) return;
+    const { strict, versions, quotaMiB, slots, active, waiting } =
+      response.data;
+    const key = JSON.stringify(response.data);
+    if (key === lastSaveList) return;
+    lastSaveList = key;
+    $("slotStatus").textContent =
+      "上传中 " + active + " / " + slots + " 人 · 排队 " + waiting + " 人";
+    const input = $("saveSlots");
+    if (document.activeElement !== input && input.value === input.defaultValue)
+      input.value = input.defaultValue = slots;
+    $("applySlots").onclick = () => {
+      if (!input.reportValidity()) return;
+      const count = Number(input.value);
+      changeSave(
+        { action: "slots", slots: count },
+        "同时允许 " + count + " 人上传？正在上传的玩家会继续传完。",
+      );
+    };
+    $("saveMode").textContent = strict ? "严格模式" : "自由模式";
+    $("saveHint").textContent = strict
+      ? "独立玩家只能从服务器确认的版本继续。离线游玩不会合并到联机档。"
+      : "独立玩家使用自己的本地存档，服务器无法验证离线进度。";
+    const toggle = $("toggleMode");
+    toggle.disabled = false;
+    toggle.textContent = strict ? "切换到自由模式" : "开启严格模式";
+    toggle.onclick = () =>
+      changeSave(
+        { action: "mode", enabled: !strict },
+        strict
+          ? "恢复本地档准入？已保存的联机版本将保留。"
+          : "开启严格模式？独立玩家需使用 0.1.0 或更新的模组，首次导入须经审核。请先备份数据库。",
+      );
+    const byOwner = new Map();
+    let bytes = 0;
+    for (const item of versions) {
+      if (!byOwner.has(item.playerId)) byOwner.set(item.playerId, []);
+      byOwner.get(item.playerId).push(item);
+      bytes += item.bytes;
+    }
+    $("saveUsage").textContent =
+      byOwner.size +
+      " 位玩家 · " +
+      versions.length +
+      " 个版本 · " +
+      fmtSize(bytes) +
+      " / " +
+      (quotaMiB ? quotaMiB + " MiB" : "不限");
+    const nearLimit = quotaMiB > 0 && bytes >= quotaMiB * 1048576 * 0.8;
+    $("saveUsage").className = nearLimit ? "bad" : "muted";
+    if (nearLimit) $("saveUsage").textContent += " · 空间紧张，请及时扩容";
+    if (
+      document.activeElement !== $("saveQuota") &&
+      $("saveQuota").value === $("saveQuota").defaultValue
+    )
+      $("saveQuota").value = $("saveQuota").defaultValue = quotaMiB;
+    $("applyQuota").onclick = () => {
+      const input = $("saveQuota");
+      if (!input.value || !input.reportValidity()) return;
+      const quota = Number(input.value);
+      changeSave(
+        { action: "quota", quotaMiB: quota },
+        "将全服联机存档配额调整到 " +
+          (quota ? quota + " MiB" : "不限总量") +
+          "？",
+      );
+    };
+    const root = $("saveRows");
+    root.replaceChildren();
+    if (!versions.length) root.textContent = "尚无联机存档。";
+    for (const [playerId, chain] of byOwner) {
+      const head = chain[0];
+      const box = document.createElement("article");
+      box.className = "save-chain";
+      const name = document.createElement("strong");
+      name.textContent = head.name + " · " + playerId;
+      box.append(name);
+      for (const v of chain) {
+        const row = document.createElement("div");
+        row.className = "row between";
+        const label = document.createElement("span");
+        const state = v.held
+          ? "待复核"
+          : !v.approved
+            ? "首次导入待审核"
+            : v === head
+              ? "当前"
+              : "历史";
+        label.textContent =
+          "#" +
+          v.version +
+          " · " +
+          state +
+          " · " +
+          new Date(v.created * 1000).toLocaleString() +
+          " · " +
+          v.tick.toLocaleString() +
+          " 刻 · " +
+          fmtSize(v.bytes);
+        row.append(label);
+        const actions = document.createElement("div");
+        actions.className = "row";
+        const control = (action, text, prompt) => {
+          const button = document.createElement("button");
+          button.textContent = text;
+          button.onclick = () =>
+            changeSave(
+              { action, playerId, version: head.version, target: v.version },
+              head.name + " · #" + v.version + "\n" + prompt,
+            );
+          actions.append(button);
+        };
+        if (strict && v === head) {
+          if (!v.approved || v.held)
+            control(
+              "approve",
+              v.held ? "解除暂停" : "批准",
+              "确认信任此存档并允许该玩家载入？",
+            );
+          if (!v.approved)
+            control(
+              "reject",
+              "驳回",
+              "丢弃待审核的导入副本？玩家本地文件不会改变。",
+            );
+          else if (!v.held)
+            control("hold", "暂停", "暂停该玩家的联机档，直到重新审核？");
+        } else if (strict && v.approved && !v.held) {
+          control(
+            "restore",
+            "恢复此版本",
+            "确认恢复这位玩家的完整存档？其中所有据点会一起回退，已发生的交易不会撤销。超过 5 个版本将淘汰最早的一份。",
+          );
+        }
+        row.append(actions);
+        box.append(row);
+      }
+      root.append(box);
+    }
+  } catch {
+    toast("读取存档列表失败。", true);
+  }
+}
 function renderMods() {
   if (!lastData) return;
   const q = ($("modSearch").value || "").trim().toLowerCase();
@@ -379,6 +544,7 @@ async function refresh() {
     const r = await api("/api/overview");
     if (r.ok) {
       lastData = r.data;
+      if (!$("tab-saves").classList.contains("hide")) refreshSaves();
       render();
       if (
         !cfgDirty &&

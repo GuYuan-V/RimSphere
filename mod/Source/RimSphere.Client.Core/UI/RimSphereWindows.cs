@@ -218,6 +218,21 @@ public sealed class Dialog_JoinRimSphere : Window
     public override void DoWindowContents(Rect inRect)
     {
         ReadRooms();
+        if (RimSphereRuntime.IsConnected && RimSphereRuntime.HomeSaves is { } picker)
+        {
+            picker.Draw(inRect);
+            return;
+        }
+        if (RimSphereRuntime.IsConnected && RimSphereRuntime.OnlineSave is { } managed)
+        {
+            var online = new Listing_Standard();
+            online.Begin(inRect);
+            online.Label(RimSphereRuntime.ServerName);
+            managed.Draw(online);
+            if (online.ButtonText("断开连接")) RimSphereRuntime.Disconnect();
+            online.End();
+            return;
+        }
         if (RimSphereRuntime.Welcomed && RimSphereRuntime.ActiveMode == PlayMode.PureCoop)
         {
             DrawJoinColony(inRect);
@@ -241,7 +256,7 @@ public sealed class Dialog_JoinRimSphere : Window
         else if (_useDesk && _desk != null)
         {
             list.Label($"本机测试台    ·    {_desk.Label}    ·    {_desk.Address}");
-            list.Label(_desk.Guest ? "已选中加入他人殖民地，连接后申请共管。" : "已有地图请先进图，再点底栏星环图标连接。");
+            list.Label(_desk.Guest ? "已选中加入他人殖民地，连接后申请共管。" : "连接后可以继续原殖民地或新建。");
             _playerName = list.TextEntryLabeled("RimSphere_PlayerName".Translate() + " ", _playerName);
         }
         else
@@ -751,7 +766,11 @@ public sealed class RimSphereMainTabWindow : MainTabWindow
         {
             case SubTab.Colonies: DrawColoniesTab(body); break;
             case SubTab.PlayersChat: DrawPlayersAndChatTab(body); break;
-            case SubTab.Support: DrawSupportTabWrapper(body); break;
+            case SubTab.Support:
+                if (RimSphereRuntime.WaitingForSave)
+                    Widgets.Label(body, "请先在总览载入审核通过的联机存档，再使用交易和支援。");
+                else DrawSupportTabWrapper(body);
+                break;
             case SubTab.Status: DrawStatusTabWrapper(body); break;
         }
     }
@@ -867,6 +886,7 @@ public sealed class RimSphereMainTabWindow : MainTabWindow
         var overview = new Rect(0f, 0f, leftInner.width - 18f, Math.Max(leftInner.height, _overviewHeight));
         Widgets.BeginScrollView(leftInner, ref _overviewScroll, overview);
         list.Begin(overview);
+        RimSphereRuntime.OnlineSave?.Draw(list);
 
         if (RimSphereRuntime.LocalServerRunning)
         {
@@ -951,7 +971,7 @@ public sealed class RimSphereMainTabWindow : MainTabWindow
         {
             bool isPureCoop = RimSphereRuntime.ActiveMode == PlayMode.PureCoop ||
                 Replica.ReplicaClientManager.ShouldIsolatePureCoopReplica;
-            if (!isPureCoop)
+            if (!isPureCoop && !RimSphereRuntime.WaitingForSave)
             {
                 var comp = Current.Game?.GetComponent<RimSphereGameComponent>();
                 bool coopOpen = comp?.CoopOpen ?? false;

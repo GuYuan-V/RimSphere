@@ -14,7 +14,7 @@
   <RimSphere_PlayerName>玩家昵称</RimSphere_PlayerName>
   <RimSphere_ServerAddress>服务器地址</RimSphere_ServerAddress>
   <RimSphere_Password>房间密码</RimSphere_Password>
-  <RimSphere_Mode_Independent>单独开设殖民地</RimSphere_Mode_Independent>
+  <RimSphere_Mode_Independent>我的殖民地（继续或新建）</RimSphere_Mode_Independent>
   <RimSphere_Mode_CoopJoin>加入他人殖民地</RimSphere_Mode_CoopJoin>
   <RimSphere_WorldParamsLocked>共享星球参数已由服务器锁定</RimSphere_WorldParamsLocked>
   <RimSphere_ModCheck_Title>模组一致性检查</RimSphere_ModCheck_Title>

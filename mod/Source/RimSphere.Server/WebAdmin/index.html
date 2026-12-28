@@ -217,6 +217,13 @@
             殖民地
           </button>
           <hr />
+          <button data-tab="saves" onclick="showTab('saves')">
+            <svg aria-hidden="true" viewBox="0 0 24 24">
+              <ellipse cx="12" cy="5" rx="8" ry="3" />
+              <path d="M4 5v14c0 4 16 4 16 0V5M4 12c0 4 16 4 16 0" />
+            </svg>
+            联机存档
+          </button>
           <button data-tab="mods" onclick="showTab('mods')">
             <svg aria-hidden="true"><use href="#i-mods" /></svg>
             模组与管理员
@@ -539,11 +546,81 @@
             <div class="card between row danger-zone">
               <div>
                 <strong>清空世界存档</strong>
-                <p class="muted">此操作会删除世界数据，请事先备份。</p>
+                <p class="muted">
+                  此操作会删除世界数据和全部联机存档版本，请事先备份。
+                </p>
               </div>
               <button id="rstBtn" class="danger" onclick="resetWorld()">
                 清空世界存档
               </button>
+            </div>
+          </section>
+          <section id="tab-saves" class="hide">
+            <div class="card">
+              <div class="row between">
+                <h2>存档模式</h2>
+                <strong id="saveMode">正在获取</strong>
+              </div>
+              <p class="muted" id="saveHint"></p>
+              <div class="row">
+                <button id="toggleMode" class="primary" disabled>
+                  切换模式
+                </button>
+                <button onclick="refreshSaves()">刷新列表</button>
+              </div>
+              <p class="muted">
+                请在所有玩家离线后切换。切回自由模式会保留联机版本。严格模式下，首次导入须审核，之后每
+                5
+                分钟申请备份有进展的联机档，由服务器错峰轮流上传。每位玩家保留最近
+                5 个版本。
+              </p>
+            </div>
+            <div class="card">
+              <div class="row between">
+                <h2>上传与空间</h2>
+                <strong id="slotStatus" aria-live="polite"></strong>
+              </div>
+              <div class="row">
+                <label for="saveSlots">同时上传人数</label>
+                <input
+                  type="number"
+                  id="saveSlots"
+                  min="1"
+                  max="256"
+                  step="1"
+                  style="width: 128px"
+                  required
+                />
+                <button id="applySlots">保存人数</button>
+              </div>
+              <p class="muted">
+                默认 1
+                人。自动备份分批错峰，手动保存共用名额。调低上限不会打断已有上传。
+              </p>
+              <p id="saveUsage" class="muted"></p>
+              <div class="row">
+                <label for="saveQuota">全服配额（MiB）</label>
+                <input
+                  type="number"
+                  style="width: 128px"
+                  id="saveQuota"
+                  min="0"
+                  max="131072"
+                  step="1"
+                />
+                <button id="applyQuota">保存配额</button>
+              </div>
+              <p class="muted">
+                默认 0
+                表示不限总量。只统计压缩存档。设置上限后，超出配额的新写入将被拒绝，原有版本保留。数据库及系统备份还需额外磁盘空间。
+              </p>
+            </div>
+            <div class="card">
+              <h2>审核与恢复</h2>
+              <p class="muted">
+                每位独立玩家单独保存完整游戏存档。共管队友不重复上传。恢复时，该存档内的所有据点一起回退，其他玩家的存档和全服交易记录不变。
+              </p>
+              <div id="saveRows"></div>
             </div>
           </section>
           <section id="tab-account" class="hide">

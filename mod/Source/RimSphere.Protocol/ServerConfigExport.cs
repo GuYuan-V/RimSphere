@@ -29,6 +29,9 @@ public static class ServerConfigExport
         public bool EnableMotionPreview { get; set; } = true;
         public int LanDiscoveryPort { get; set; } = 25671;
         public bool BlockDevMode { get; set; }
+        public bool StrictSaves { get; set; }
+        public int SaveUploadSlots { get; set; } = 1;
+        public int SaveQuotaMiB { get; set; }
         public bool EnforceModPolicy { get; set; } = true;
         public int NewColonyProtectionHours { get; set; } = 24;
         public int WarPrepMinutes { get; set; } = 15;
@@ -148,6 +151,9 @@ public static class ServerConfigExport
             EnableMotionPreview = src.EnableMotionPreview,
             LanDiscoveryPort = src.LanDiscoveryPort is >= 1 and <= 65535 ? src.LanDiscoveryPort : 25671,
             BlockDevMode = src.BlockDevMode,
+            StrictSaves = src.StrictSaves,
+            SaveUploadSlots = Math.Clamp(src.SaveUploadSlots, 1, 256),
+            SaveQuotaMiB = Math.Clamp(src.SaveQuotaMiB, 0, 131072),
             EnforceModPolicy = src.EnforceModPolicy,
             NewColonyProtectionHours = Math.Clamp(src.NewColonyProtectionHours, 0, 720),
             WarPrepMinutes = Math.Clamp(src.WarPrepMinutes, 0, 1440),
@@ -194,6 +200,8 @@ public static class ServerConfigExport
         cfg.ServerDescription = (cfg.ServerDescription ?? string.Empty).Trim();
         cfg.BindAddress = string.IsNullOrWhiteSpace(cfg.BindAddress) ? "0.0.0.0" : cfg.BindAddress.Trim();
         cfg.Port = cfg.Port is >= 1 and <= 65535 ? cfg.Port : ProtocolConstants.DefaultPort;
+        cfg.SaveUploadSlots = Math.Clamp(cfg.SaveUploadSlots, 1, 256);
+        cfg.SaveQuotaMiB = Math.Clamp(cfg.SaveQuotaMiB, 0, 131072);
         cfg.MaxPlayers = Math.Clamp(cfg.MaxPlayers <= 0 ? 32 : cfg.MaxPlayers, 1, 256);
         cfg.Password ??= string.Empty;
         cfg.RequiredGameVersionPrefix = string.IsNullOrWhiteSpace(cfg.RequiredGameVersionPrefix) ? "1.7" : cfg.RequiredGameVersionPrefix.Trim();
