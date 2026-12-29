@@ -1283,6 +1283,12 @@ public static partial class ReplicaClientManager
         }
 
         CombatTimeline.Receive(batch, frameMs);
+        for (int i = 0; i < batch.CombatVisuals.Count; i++)
+        {
+            var fx = batch.CombatVisuals[i];
+            if (fx.Kind == CombatVisualKind.DamagePulse)
+                ReplicaDamageNumbers.EmitFromVisual(fx);
+        }
     }
 
     private static void UpdatePuppet(Map map, PuppetVisualState puppet, CompactPawnDelta pd, double frameMs)

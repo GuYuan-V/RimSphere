@@ -23,15 +23,25 @@ public sealed class RemoteSettlement : WorldObject
     public bool CoopOpen;
     public bool UnderRaid;
 
+    private bool IsOwnerOnline =>
+        ColonistCount >= 0 &&
+        RimSphereRuntime.Players.Any(p => p.Online && string.Equals(p.PlayerId, OwnerPlayerId, StringComparison.OrdinalIgnoreCase));
+
     public override string Label => string.IsNullOrEmpty(ColonyLabel) ? $"{OwnerName}的殖民地" : ColonyLabel;
     public override Texture2D ExpandingIcon => Faction.OfPlayerSilentFail?.def?.FactionIcon ?? BaseContent.BadTex;
-    public override Color ExpandingIconColor => new(0.9f, 0.78f, 0.28f);
+    public override Color ExpandingIconColor => IsOwnerOnline
+        ? new(0.9f, 0.78f, 0.28f)
+        : new(0.58f, 0.60f, 0.66f);
 
     public override string GetInspectString()
     {
         var sb = new StringBuilder();
         sb.AppendLine("RimSphere_Inspect_Owner".Translate(OwnerName));
-        sb.AppendLine("RimSphere_Inspect_Stats".Translate(ColonistCount, Wealth, DaysPassed));
+        sb.AppendLine(IsOwnerOnline
+            ? "状态：在线"
+            : "状态：离线（地块受保护，禁止在此建家）");
+        if (ColonistCount >= 0)
+            sb.AppendLine("RimSphere_Inspect_Stats".Translate(ColonistCount, Wealth, DaysPassed));
         sb.AppendLine(RimSphereRuntime.ServerAllowPvpWar
             ? "服务器模式：敌对（可发起空投/穿梭机进攻）"
             : "服务器模式：和平（禁止玩家间进攻）");

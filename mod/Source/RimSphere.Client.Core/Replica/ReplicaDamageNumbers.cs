@@ -22,12 +22,15 @@ internal static class ReplicaDamageNumbers
     private const float DurationSec = 1.15f;
     private const int MaxEntries = 64;
     private static readonly List<Entry> Entries = new();
+    private static readonly Dictionary<int, float> DirectEmitTimes = new();
     private static int _seq;
 
     internal static void Emit(Pawn pawn, float damage)
     {
         if (!RimSphereMod.Settings.ShowReplicaDamageNumbers || damage < 0.5f ||
             pawn == null || !pawn.Spawned || !ReplicaClientManager.IsReplicaMap(pawn.Map))
+            return;
+        if (DirectEmitTimes.TryGetValue(pawn.thingIDNumber, out float last) && Time.realtimeSinceStartup - last < 1.5f)
             return;
 
         Vector3 pos = ReplicaClientManager.TryGetPuppetState(pawn, out var st) ? st.CurrentDrawPos : pawn.DrawPos;
@@ -39,6 +42,38 @@ internal static class ReplicaDamageNumbers
 
         if (Entries.Count >= MaxEntries) Entries.RemoveAt(0);
         Entries.Add(new Entry(pos, label, color, Time.realtimeSinceStartup, xOff));
+    }
+
+    internal static void EmitFromVisual(RimSphere.Protocol.CombatVisualEvent fx)
+    {
+        if (!RimSphereMod.Settings.ShowReplicaDamageNumbers || fx.Value < 0.5f ||
+            ReplicaClientManager.ActiveMap is not { } map || !ReplicaClientManager.IsReplicaMap(map))
+            return;
+
+        IntVec3 cell = new((int)fx.TargetX, 0, (int)fx.TargetZ);
+        if (!cell.InBounds(map) || cell.Fogged(map)) return;
+
+        Pawn? pawn = fx.SourceThingId > 0 && ReplicaClientManager.TryResolveRemoteThing(fx.SourceThingId, out var thing)
+            ? thing as Pawn
+            : null;
+        Vector3 pos = pawn != null && ReplicaClientManager.TryGetPuppetState(pawn, out var st)
+            ? st.CurrentDrawPos
+            : new Vector3(fx.TargetX, 0f, fx.TargetZ);
+        string label = Math.Max(1, (int)MathF.Round(fx.Value)).ToString();
+        Color color = pawn?.Faction == Faction.OfPlayer
+            ? new Color(1f, 0.36f, 0.30f)
+            : new Color(1f, 0.96f, 0.84f);
+        int seed = pawn?.thingIDNumber ?? (cell.x * 73856093 ^ cell.z * 19349663);
+        float xOff = (((seed * 37 + _seq++) & 7) - 3.5f) * 0.14f;
+        float now = Time.realtimeSinceStartup;
+
+        if (pawn != null)
+        {
+            if (DirectEmitTimes.Count > 512) DirectEmitTimes.Clear();
+            DirectEmitTimes[pawn.thingIDNumber] = now;
+        }
+        if (Entries.Count >= MaxEntries) Entries.RemoveAt(0);
+        Entries.Add(new Entry(pos, label, color, now, xOff));
     }
 
     internal static void Draw()
@@ -86,5 +121,9 @@ internal static class ReplicaDamageNumbers
         }
     }
 
-    internal static void Clear() => Entries.Clear();
+    internal static void Clear()
+    {
+        Entries.Clear();
+        DirectEmitTimes.Clear();
+    }
 }

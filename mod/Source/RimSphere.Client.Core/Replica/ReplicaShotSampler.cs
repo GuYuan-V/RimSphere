@@ -93,6 +93,24 @@ internal sealed class ReplicaShotSampler
         }));
     }
 
+    public void Damage(Pawn victim, float amount, int tick)
+    {
+        if (_pending.Count >= CombatVisualEvent.MaxPerBatch || !float.IsFinite(amount) || amount < 0.5f ||
+            victim == null || !victim.Spawned) return;
+        Vector3 p = victim.DrawPos;
+        if (!Finite(p)) return;
+        _pending.Add((tick, new CombatVisualEvent
+        {
+            Kind = DamagePulse,
+            SourceThingId = victim.thingIDNumber,
+            StartX = p.x,
+            StartZ = p.z,
+            TargetX = p.x,
+            TargetZ = p.z,
+            Value = amount
+        }));
+    }
+
     public void Finish(Thing shot, int tick)
     {
         if (!_active.Remove(shot, out var flight) || _pending.Count >= ShotLimit) return;

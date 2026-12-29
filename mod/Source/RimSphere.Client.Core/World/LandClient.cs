@@ -104,23 +104,46 @@ internal static class LandClient
 
     internal static IEnumerable<SettlementInfoDto> WithAdditionalMarkers(IReadOnlyList<SettlementInfoDto> settlements)
     {
-        foreach (var row in settlements) yield return row;
+        var emittedSites = new HashSet<HomeTile>();
+        foreach (var row in settlements)
+        {
+            emittedSites.Add(new HomeTile(row.LayerId, row.TileId));
+            yield return row;
+        }
         if (!_ready) yield break;
         var active = settlements.ToDictionary(s => s.SettlementKey, StringComparer.OrdinalIgnoreCase);
         foreach (var c in _claims.Values)
         {
-            if (!active.TryGetValue(c.Key, out var primary) ||
-                (primary.TileId == c.Site.Tile && primary.LayerId == c.Site.Layer)) continue;
-            // Visual only. Membership, traffic and diplomacy retain the save's real key.
-            yield return new SettlementInfoDto
+            if (emittedSites.Contains(c.Site)) continue;
+            emittedSites.Add(c.Site);
+            if (active.TryGetValue(c.Key, out var primary))
             {
-                SettlementKey = $"#home/{c.Site.Layer}/{c.Site.Tile}/{c.Key}",
-                SettlementName = c.Name,
-                OwnerPlayerId = c.Player,
-                OwnerName = c.Owner,
-                LayerId = c.Site.Layer,
-                TileId = c.Site.Tile
-            };
+                if (primary.TileId == c.Site.Tile && primary.LayerId == c.Site.Layer) continue;
+                // Visual only. Membership, traffic and diplomacy retain the save's real key.
+                yield return new SettlementInfoDto
+                {
+                    SettlementKey = $"#home/{c.Site.Layer}/{c.Site.Tile}/{c.Key}",
+                    SettlementName = c.Name,
+                    OwnerPlayerId = c.Player,
+                    OwnerName = c.Owner,
+                    LayerId = c.Site.Layer,
+                    TileId = c.Site.Tile
+                };
+            }
+            else
+            {
+                // Offline claimed settlement: keep visible on the shared planet so occupied tiles are clear.
+                yield return new SettlementInfoDto
+                {
+                    SettlementKey = c.Key,
+                    SettlementName = c.Name,
+                    OwnerPlayerId = c.Player,
+                    OwnerName = c.Owner,
+                    LayerId = c.Site.Layer,
+                    TileId = c.Site.Tile,
+                    ColonistCount = -1
+                };
+            }
         }
     }
 
@@ -185,13 +208,15 @@ internal static class LandClient
             Cancel();
             Reject("服务器确认选址超时，请重试。");
         }
-        if (Current.ProgramState != ProgramState.Playing || Current.Game?.World == null || Runtime.WaitingForSave) return;
+        if (Current.Game?.World == null || Runtime.WaitingForSave) return;
+        bool inSiteSelection = Find.WindowStack?.IsOpen<Page_SelectStartingSite>() == true;
+        if (Current.ProgramState != ProgramState.Playing && !inSiteSelection) return;
         if (_refresh)
         {
             _refresh = false;
             SharedWorldSync.SyncRemoteSettlements(Runtime.Settlements, Runtime.LocalPlayerId);
         }
-        if (!Independent || now < _nextScan) return;
+        if (Current.ProgramState != ProgramState.Playing || !Independent || now < _nextScan) return;
         _nextScan = now + 1500;
         var current = Homes();
         if (current.Count > 0 && (current.Count != _reported.Count ||

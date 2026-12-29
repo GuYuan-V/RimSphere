@@ -164,7 +164,8 @@ public static class FogOfWarFilter
             }
             var copy = fx.Aged(0);
             if (copy == null) continue;
-            if (!attackerOwnedThingIds.Contains(copy.SourceThingId) &&
+            if (copy.Kind != CombatVisualKind.DamagePulse &&
+                !attackerOwnedThingIds.Contains(copy.SourceThingId) &&
                 !clipped.PawnDeltas.Any(p => p.ThingId == copy.SourceThingId)) copy.SourceThingId = 0;
             clipped.CombatVisuals.Add(copy);
         }

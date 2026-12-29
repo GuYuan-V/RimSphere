@@ -468,6 +468,12 @@ public static class ReplicaHostSampler
             s.Shots.Blast(blast, Find.TickManager.TicksGame);
     }
 
+    internal static void NotifyPawnDamage(Pawn victim, float amount)
+    {
+        if (victim?.Map != null && SessionsByMap.TryGetValue(victim.Map, out var s))
+            s.Shots.Damage(victim, amount, Find.TickManager.TicksGame);
+    }
+
     private static byte ReadHostSpeed(TickManager clock) =>
         (byte)(clock.Paused ? TimeSpeed.Paused : clock.CurTimeSpeed);
 

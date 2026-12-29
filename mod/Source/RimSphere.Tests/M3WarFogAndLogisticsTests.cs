@@ -693,6 +693,149 @@ public sealed class M3WarFogAndLogisticsTests
         Assert.Equal(GizmoTargetMode.TargetThing, roundTrip.Gizmos[2].TargetMode);
     }
 
+    [Fact]
+    public void FogOfWarFilter_DamagePulse_PreservesVisibleVictimAndStripsHidden()
+    {
+        var observers = new List<FogOfWarFilter.ObserverPos> { new(10.5f, 10.5f) };
+        var ownedIds = new HashSet<int> { 1001 };
+        bool IsWall(int x, int z) => x == 15 && z is >= 0 and <= 25;
+
+        var batch = new ReplicaDeltaBatchPacket
+        {
+            SettlementKey = "stl_dmg",
+            Sequence = 15,
+            CombatVisuals = new List<CombatVisualEvent>
+            {
+                new() { Kind = CombatVisualKind.DamagePulse, SourceThingId = 2001, StartX = 13.5f, StartZ = 10.5f, TargetX = 13.5f, TargetZ = 10.5f, Value = 18.5f },
+                new() { Kind = CombatVisualKind.DamagePulse, SourceThingId = 2002, StartX = 18.5f, StartZ = 10.5f, TargetX = 18.5f, TargetZ = 10.5f, Value = 42.0f },
+                new() { Kind = CombatVisualKind.DamagePulse, SourceThingId = 2003, StartX = 60.5f, StartZ = 60.5f, TargetX = 60.5f, TargetZ = 60.5f, Value = 9.0f }
+            }
+        };
+
+        var clipped = FogOfWarFilter.ClipDeltaBatch(batch, ownedIds, observers, 24.0f, IsWall);
+        var dmg = Assert.Single(clipped.CombatVisuals);
+        Assert.Equal(CombatVisualKind.DamagePulse, dmg.Kind);
+        Assert.Equal(2001, dmg.SourceThingId);
+        Assert.Equal(18.5f, dmg.Value);
+    }
+
+    [Fact]
+    public async Task AdminOffline_NewPlayerJoiningEmptyServer_NeverPromotedToSuperAdmin()
+    {
+        var cfg = new ServerConfig
+        {
+            ServerName = "Admin Offline Guard Server",
+            BindAddress = "127.0.0.1",
+            Port = 0,
+            DatabasePath = ":memory:",
+            EnforceModPolicy = false
+        };
+
+        await using var server = new RimSphereServerHost(cfg, _ => { });
+        server.Start();
+
+        WelcomePacket? w1 = null;
+        using (var first = new RimSphereClientTransport())
+        {
+            first.Connect("127.0.0.1", server.BoundPort, new HelloPacket { GameVersion = "1.7.5041", DisplayName = "FirstAdmin" });
+            await WaitUntilAsync(() =>
+            {
+                first.DrainEvents(ev => { if (ev.PacketData is WelcomePacket w) w1 = w; });
+                return w1 != null;
+            }, 3000);
+            Assert.NotNull(w1);
+            Assert.Equal(PlayerRole.SuperAdmin, w1!.Role);
+        }
+
+        // Wait until the server has 0 online players.
+        await WaitUntilAsync(() => server.GetOnlinePlayersSnapshot().Count == 0, 3000);
+        Assert.Empty(server.GetOnlinePlayersSnapshot());
+
+        // Now a brand-new regular player connects to the empty server.
+        WelcomePacket? w2 = null;
+        using (var second = new RimSphereClientTransport())
+        {
+            second.Connect("127.0.0.1", server.BoundPort, new HelloPacket { GameVersion = "1.7.5041", DisplayName = "NormalJoiner" });
+            await WaitUntilAsync(() =>
+            {
+                second.DrainEvents(ev => { if (ev.PacketData is WelcomePacket w) w2 = w; });
+                return w2 != null;
+            }, 3000);
+            Assert.NotNull(w2);
+            Assert.Equal(PlayerRole.Player, w2!.Role);
+            Assert.NotEqual(w1!.AssignedPlayerId, w2.AssignedPlayerId);
+        }
+    }
+
+    [Fact]
+    public async Task OfflineClaimedTile_RemainsBlockedForStartingSiteReserve()
+    {
+        var cfg = new ServerConfig
+        {
+            ServerName = "Offline Land Guard Server",
+            BindAddress = "127.0.0.1",
+            Port = 0,
+            DatabasePath = ":memory:",
+            EnforceModPolicy = false
+        };
+
+        await using var server = new RimSphereServerHost(cfg, _ => { });
+        server.Start();
+
+        var tile = new HomeTile(0, 123);
+        WelcomePacket? w1 = null;
+        using (var owner = new RimSphereClientTransport())
+        {
+            owner.Connect("127.0.0.1", server.BoundPort, new HelloPacket { GameVersion = "1.7.5041", DisplayName = "TileOwner" });
+            await WaitUntilAsync(() =>
+            {
+                owner.DrainEvents(ev => { if (ev.PacketData is WelcomePacket w) w1 = w; });
+                return w1 != null;
+            }, 3000);
+
+            owner.Send(new LandPacket { Op = LandOp.Query });
+            await Task.Delay(50);
+            owner.Send(new LandPacket
+            {
+                Op = LandOp.Register,
+                Registration = new SettlementRegisterPacket { SettlementKey = "stl_off", SettlementName = "OwnerBase", TileId = 123, LayerId = 0 },
+                Claims = new List<LandClaim> { new(tile, "OwnerBase") }
+            });
+            await WaitUntilAsync(() => server.Database.GetLand(tile) != null, 3000);
+        }
+
+        // Wait until owner is fully offline.
+        await WaitUntilAsync(() => server.GetOnlinePlayersSnapshot().Count == 0, 3000);
+
+        LandPacket? reply = null;
+        using (var newcomer = new RimSphereClientTransport())
+        {
+            WelcomePacket? w2 = null;
+            newcomer.Connect("127.0.0.1", server.BoundPort, new HelloPacket { GameVersion = "1.7.5041", DisplayName = "Newcomer" });
+            await WaitUntilAsync(() =>
+            {
+                newcomer.DrainEvents(ev => { if (ev.PacketData is WelcomePacket w) w2 = w; });
+                return w2 != null;
+            }, 3000);
+
+            newcomer.Send(new LandPacket { Op = LandOp.Query });
+            await Task.Delay(50);
+            newcomer.Send(new LandPacket { Op = LandOp.Reserve, Request = 7, Site = tile });
+            await WaitUntilAsync(() =>
+            {
+                newcomer.DrainEvents(ev =>
+                {
+                    if (ev.PacketData is LandPacket lp && lp.Op is LandOp.Granted or LandOp.Denied)
+                        reply = lp;
+                });
+                return reply != null;
+            }, 3000);
+        }
+
+        Assert.NotNull(reply);
+        Assert.Equal(LandOp.Denied, reply!.Op);
+    }
+
     private static async Task WaitUntilAsync(Func<bool> predicate, int timeoutMs)
     {
         long deadline = Environment.TickCount64 + timeoutMs;

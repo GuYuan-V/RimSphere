@@ -125,6 +125,17 @@ internal sealed class ReplicaEffectSampler
         }
     }
 
+    [HarmonyPatch(typeof(Pawn), nameof(Pawn.PostApplyDamage))]
+    private static class DamageNumberHook
+    {
+        public static void Postfix(Pawn __instance, float __1)
+        {
+            if (ReplicaHostSampler.IsSamplingAny && __1 >= 0.5f && __instance != null &&
+                __instance.Spawned && __instance.Map != null && !ReplicaClientManager.IsReplicaMap(__instance.Map))
+                ReplicaHostSampler.NotifyPawnDamage(__instance, __1);
+        }
+    }
+
     [HarmonyPatch(typeof(PawnRenderer), nameof(PawnRenderer.SetAnimation))]
     private static class Animation
     {

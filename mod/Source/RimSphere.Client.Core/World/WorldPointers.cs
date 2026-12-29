@@ -32,7 +32,9 @@ internal static class WorldPointers
         _supported = supported;
     }
 
-    internal static bool Globe => Current.ProgramState == ProgramState.Playing && Current.Game?.World?.grid != null &&
+    internal static bool Globe =>
+        (Current.ProgramState == ProgramState.Playing || Find.WindowStack?.IsOpen<Page_SelectStartingSite>() == true) &&
+        Current.Game?.World?.grid != null &&
         WorldRendererUtility.WorldSelected && !WorldRendererUtility.WorldBackgroundNow &&
         Find.WorldCamera?.gameObject.activeInHierarchy == true;
 
@@ -84,7 +86,8 @@ internal static class WorldPointers
         {
             Text.Font = GameFont.Tiny;
             Text.Anchor = TextAnchor.MiddleLeft;
-            var layer = Find.WorldSelector.SelectedLayer;
+            var layer = Find.WorldSelector?.SelectedLayer;
+            if (layer == null) return;
             long now = Environment.TickCount64;
             foreach (var cursor in Peers.Values)
             {
@@ -109,7 +112,9 @@ internal static class WorldPointers
     internal static bool TryProject(Vector3 world, out Vector2 point)
     {
         point = default;
-        var radius = world - Find.WorldSelector.SelectedLayer.Origin;
+        var layer = Find.WorldSelector?.SelectedLayer;
+        if (layer == null) return false;
+        var radius = world - layer.Origin;
         if (Vector3.Dot(radius, Find.WorldCamera.transform.position - world) <= 0f) return false;
         point = GenWorldUI.WorldToUIPosition(world);
         return point.x >= 0 && point.y >= 0 && point.x <= Verse.UI.screenWidth && point.y <= Verse.UI.screenHeight;
