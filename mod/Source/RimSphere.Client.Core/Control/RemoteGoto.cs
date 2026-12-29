@@ -65,8 +65,15 @@ public static partial class RemoteControlHost
             if (isInvader)
             {
                 if (!pawn.CanReach(root, Verse.AI.PathEndMode.OnCell, Danger.Deadly)) continue;
-                var invDest = CellFinder.StandableCellNear(root, map, 4f);
-                if (!invDest.IsValid || used.Contains(invDest)) invDest = root;
+                bool InvaderCellAvailable(IntVec3 c) =>
+                    !used.Contains(c) && c.Standable(map) &&
+                    pawn.CanReach(c, Verse.AI.PathEndMode.OnCell, Danger.Deadly);
+                var invDest = RCellFinder.BestOrderedGotoDestNear(root, pawn, InvaderCellAvailable);
+                if (!invDest.IsValid || !InvaderCellAvailable(invDest))
+                {
+                    if (!CellFinder.TryFindRandomCellNear(root, map, 4, InvaderCellAvailable, out invDest))
+                        invDest = root;
+                }
                 used.Add(invDest);
                 orders.Add((pawn, invDest));
                 continue;

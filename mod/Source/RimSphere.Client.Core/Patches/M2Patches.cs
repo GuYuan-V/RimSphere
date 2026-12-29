@@ -179,13 +179,43 @@ public static class Patch_InvaderPreventAutoExit
 [HarmonyPatch(typeof(Pawn_JobTracker), "DetermineNextJob")]
 public static class Patch_InvaderDraftedBehavior
 {
-    public static bool Prefix(Pawn ___pawn, ref ThinkTreeDef thinkTree, ref ThinkResult __result)
+    public static bool Prefix(
+        Pawn_JobTracker __instance,
+        Pawn ___pawn,
+        ref ThinkTreeDef thinkTree,
+        bool ignoreQueue,
+        ref ThinkResult __result)
     {
         if (___pawn == null || !___pawn.Spawned || ___pawn.Dead || ___pawn.Downed ||
             ___pawn.InMentalState || ___pawn.IsPrisoner)
             return true;
         if (!WarClientManager.TryGetInvader(___pawn.thingIDNumber, out var inv))
             return true;
+
+        // 1. Honor queued player orders (Goto, AttackStatic, AttackMelee, TakeInventory, Abilities, Shift-queue).
+        if (!ignoreQueue && __instance.jobQueue != null && __instance.jobQueue.Count > 0)
+        {
+            while (__instance.jobQueue.Count > 0)
+            {
+                QueuedJob queued = __instance.jobQueue.Dequeue();
+                if (queued?.job == null) continue;
+                if (queued.job.CanBeginNow(___pawn, whileLyingDown: false))
+                {
+                    thinkTree = ___pawn.thinker?.MainThinkTree!;
+                    __result = new ThinkResult(queued.job, null, queued.tag, fromQueue: true);
+                    return false;
+                }
+                JobMaker.ReturnToPool(queued.job);
+            }
+        }
+
+        // 2. Never let periodic CheckForJobOverride(ignoreQueue: true) interrupt an active player-ordered job.
+        if (ignoreQueue && __instance.curJob is { playerForced: true })
+        {
+            thinkTree = null!;
+            __result = ThinkResult.NoJob;
+            return false;
+        }
 
         thinkTree = null!;
         bool nonCombatant = ___pawn.WorkTagIsDisabled(WorkTags.Violent) ||

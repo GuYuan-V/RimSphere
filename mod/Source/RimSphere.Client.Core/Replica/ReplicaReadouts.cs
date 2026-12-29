@@ -242,8 +242,11 @@ internal static class ReplicaReadouts
     {
         if (state.LocalPawn.drafter is not { } drafter) return;
         // The public setters can start/stop real jobs and play sounds on the viewer.
-        Drafted(drafter) = (state.Flags & 1) != 0;
+        bool drafted = (state.Flags & 1) != 0;
+        Drafted(drafter) = drafted;
         FireAtWill(drafter) = (state.Flags & 0x20) != 0;
+        if (!drafted && state.LocalPawn.jobs?.curJob?.def == JobDefOf.Wait_Combat)
+            state.LocalPawn.jobs.EndCurrentJob(Verse.AI.JobCondition.InterruptForced, startNewJob: false);
     }
 
     private static void ApplyNeeds(ReplicaClientManager.PuppetVisualState state)
