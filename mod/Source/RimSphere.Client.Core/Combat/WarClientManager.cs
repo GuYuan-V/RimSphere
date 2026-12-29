@@ -3,6 +3,7 @@ using RimSphere.Client.Transfer;
 using RimSphere.Protocol;
 using RimWorld;
 using Verse;
+using Verse.AI;
 
 namespace RimSphere.Client.Combat;
 
@@ -13,6 +14,8 @@ public sealed class ActiveInvaderRecord : IExposable
     public string AttackerName = string.Empty;
     public string PawnName = string.Empty;
     public int LocalThingId;
+    public bool Drafted = true;
+    public bool FireAtWill = true;
 
     public void ExposeData()
     {
@@ -21,6 +24,8 @@ public sealed class ActiveInvaderRecord : IExposable
         Scribe_Values.Look(ref AttackerName, "atkName", string.Empty);
         Scribe_Values.Look(ref PawnName, "name", string.Empty);
         Scribe_Values.Look(ref LocalThingId, "localId", 0);
+        Scribe_Values.Look(ref Drafted, "drafted", true);
+        Scribe_Values.Look(ref FireAtWill, "fireAtWill", true);
     }
 }
 
@@ -62,6 +67,29 @@ public static class WarClientManager
         }
         record = null!;
         return false;
+    }
+
+    public static bool SetInvaderDrafted(Pawn pawn, bool drafted)
+    {
+        if (pawn == null || !TryGetInvader(pawn.thingIDNumber, out var rec))
+            return false;
+        rec.Drafted = drafted;
+        if (pawn.drafter != null)
+            pawn.drafter.FireAtWill = rec.FireAtWill;
+        pawn.jobs?.StopAll(ifLayingKeepLaying: false);
+        return true;
+    }
+
+    public static bool SetInvaderFireAtWill(Pawn pawn, bool fireAtWill)
+    {
+        if (pawn == null || !TryGetInvader(pawn.thingIDNumber, out var rec))
+            return false;
+        rec.FireAtWill = fireAtWill;
+        if (pawn.drafter != null)
+            pawn.drafter.FireAtWill = fireAtWill;
+        if (rec.Drafted && pawn.jobs?.curJob?.def is { } jd && (jd == JobDefOf.Wait || jd == JobDefOf.Wait_Combat))
+            pawn.jobs.StopAll(ifLayingKeepLaying: false);
+        return true;
     }
 
     public static (HashSet<int> OwnedThingIds, List<FogOfWarFilter.ObserverPos> Observers) GetInvaderObservers(Map map, string attackerPlayerId)
@@ -226,32 +254,20 @@ public static class WarClientManager
                     AttackerPlayerId = pkt.FromPlayerId,
                     AttackerName = pkt.FromPlayerName,
                     PawnName = inv.LabelShortCap ?? "Raider",
-                    LocalThingId = inv.thingIDNumber
+                    LocalThingId = inv.thingIDNumber,
+                    Drafted = true,
+                    FireAtWill = true
                 });
                 GenSpawn.Spawn(inv, spawnCell, home, WipeMode.Vanish);
+                if (inv.drafter != null)
+                    inv.drafter.FireAtWill = true;
+                bool canAutoAttack = !inv.WorkTagIsDisabled(WorkTags.Violent) &&
+                                     (!inv.RaceProps.Animal || !inv.RaceProps.packAnimal);
+                Job holdJob = JobMaker.MakeJob(canAutoAttack ? JobDefOf.Wait_Combat : JobDefOf.Wait);
+                holdJob.expiryInterval = 180;
+                holdJob.checkOverrideOnExpire = true;
+                inv.jobs?.StartJob(holdJob, JobCondition.InterruptForced);
                 spawned.Add(inv);
-            }
-
-            if (spawned.Count > 0)
-            {
-                try
-                {
-                    Verse.AI.Group.LordMaker.MakeNewLord(
-                        enemyFaction,
-                        new LordJob_AssaultColony(
-                            enemyFaction,
-                            canKidnap: false,
-                            canTimeoutOrFlee: false,
-                            sappers: false,
-                            useAvoidGridSmart: true,
-                            canSteal: false),
-                        home,
-                        spawned);
-                }
-                catch (Exception lordEx)
-                {
-                    RimSphereLog.Warn("WAR", $"为入侵小人挂载无逃跑 AI 失败（不影响远程指挥）：{lordEx.Message}");
-                }
             }
 
             if (Find.TickManager?.CurTimeSpeed == TimeSpeed.Paused)
@@ -288,7 +304,7 @@ public static class WarClientManager
             BattleId = ActiveBattle.BattleId,
             PawnUids = myAway
         });
-        Messages.Message("已发出战场撤离指令：存活且未倒地的出征小人将携带背包战利品撤回本基地。", MessageTypeDefOf.NeutralEvent, false);
+        Messages.Message("已发出战场撤离指令：存活且未倒地的出征人员与随行动物将携带背包战利品撤回本基地。", MessageTypeDefOf.NeutralEvent, false);
     }
 
     public static void OnWarRetreatRequest(WarRetreatRequestPacket req)
@@ -361,7 +377,7 @@ public static class WarClientManager
             ExtractedPawnUids = extractedUids,
             DeadPawnUids = deadUids,
             CapturedPawnUids = capturedUids,
-            Summary = $"战报：成功撤回 {extractedUids.Count} 人 · 倒地/被俘无法撤离 {capturedUids.Count} 人 · 阵亡 {deadUids.Count} 人"
+            Summary = $"战报：成功撤回 {extractedUids.Count} 个单位 · 倒地/被俘无法撤离 {capturedUids.Count} 个单位 · 阵亡 {deadUids.Count} 个单位"
         });
     }
 

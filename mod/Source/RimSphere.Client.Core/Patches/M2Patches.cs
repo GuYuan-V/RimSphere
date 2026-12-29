@@ -176,6 +176,83 @@ public static class Patch_InvaderPreventAutoExit
         __instance == null || !WarClientManager.TryGetInvader(__instance.thingIDNumber, out _);
 }
 
+[HarmonyPatch(typeof(Pawn_JobTracker), "DetermineNextJob")]
+public static class Patch_InvaderDraftedBehavior
+{
+    public static bool Prefix(Pawn ___pawn, ref ThinkTreeDef thinkTree, ref ThinkResult __result)
+    {
+        if (___pawn == null || !___pawn.Spawned || ___pawn.Dead || ___pawn.Downed ||
+            ___pawn.InMentalState || ___pawn.IsPrisoner)
+            return true;
+        if (!WarClientManager.TryGetInvader(___pawn.thingIDNumber, out var inv))
+            return true;
+
+        thinkTree = null!;
+        bool nonCombatant = ___pawn.WorkTagIsDisabled(WorkTags.Violent) ||
+                            (___pawn.RaceProps.Animal && ___pawn.RaceProps.packAnimal);
+
+        if (inv.Drafted)
+        {
+            bool allowAutoAttack = inv.FireAtWill && !nonCombatant;
+            Job waitJob = JobMaker.MakeJob(allowAutoAttack ? JobDefOf.Wait_Combat : JobDefOf.Wait);
+            waitJob.expiryInterval = 180;
+            waitJob.checkOverrideOnExpire = true;
+            __result = new ThinkResult(waitJob, null);
+            return false;
+        }
+
+        if (nonCombatant)
+        {
+            Job safeWait = JobMaker.MakeJob(JobDefOf.Wait);
+            safeWait.expiryInterval = 180;
+            safeWait.checkOverrideOnExpire = true;
+            __result = new ThinkResult(safeWait, null);
+            return false;
+        }
+
+        IAttackTarget? best = AttackTargetFinder.BestAttackTarget(
+            ___pawn,
+            TargetScanFlags.NeedThreat | TargetScanFlags.NeedAutoTargetable | TargetScanFlags.NeedReachable,
+            null,
+            0f,
+            45f);
+        if (best?.Thing is Thing target)
+        {
+            Job atkJob;
+            if (___pawn.equipment?.PrimaryEq?.PrimaryVerb is { IsMeleeAttack: false } verb)
+            {
+                atkJob = verb.CanHitTarget(target)
+                    ? JobMaker.MakeJob(JobDefOf.AttackStatic, target)
+                    : JobMaker.MakeJob(JobDefOf.Goto, target.Position);
+                if (atkJob.def == JobDefOf.Goto)
+                {
+                    atkJob.expiryInterval = 60;
+                    atkJob.locomotionUrgency = LocomotionUrgency.Jog;
+                }
+                else
+                {
+                    atkJob.expiryInterval = 120;
+                }
+            }
+            else
+            {
+                atkJob = JobMaker.MakeJob(JobDefOf.AttackMelee, target);
+                atkJob.expiryInterval = 120;
+                atkJob.locomotionUrgency = LocomotionUrgency.Sprint;
+            }
+            atkJob.checkOverrideOnExpire = true;
+            __result = new ThinkResult(atkJob, null);
+            return false;
+        }
+
+        Job idleCombat = JobMaker.MakeJob(JobDefOf.Wait_Combat);
+        idleCombat.expiryInterval = 120;
+        idleCombat.checkOverrideOnExpire = true;
+        __result = new ThinkResult(idleCombat, null);
+        return false;
+    }
+}
+
 internal static class PvpNoPauseNotice
 {
     private static float _lastWarnAt;

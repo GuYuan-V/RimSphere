@@ -18,7 +18,8 @@ public static partial class RemoteControlHost
             t is Pawn or Building or Blueprint or Frame || t.def.category == ThingCategory.Item ||
             t is Plant plant && plant.def.plant?.IsTree == true);
         if (pawns.Count > 0 && pawns.All(p => Combat.WarClientManager.TryGetInvader(p.thingIDNumber, out _)) &&
-            cmd.ClickedThingIds.Count == 0 && ground)
+            cmd.ClickedThingIds.Count == 0 && ground &&
+            pawns.Any(p => Combat.WarClientManager.TryGetInvader(p.thingIDNumber, out var inv) && inv.Drafted))
         {
             OrderGoto(map, pawns, cmd);
             return true;
@@ -93,7 +94,7 @@ public static partial class RemoteControlHost
                 var job = JobMaker.MakeJob(JobDefOf.Goto, dest);
                 job.playerForced = true;
                 job.locomotionUrgency = Verse.AI.LocomotionUrgency.Sprint;
-                pawn.jobs?.TryTakeOrderedJob(job, Verse.AI.JobTag.DraftedOrder);
+                pawn.jobs?.TryTakeOrderedJob(job, Verse.AI.JobTag.DraftedOrder, requestQueueing: cmd.BoolFlag);
                 continue;
             }
             var previous = QueueGotoFor;

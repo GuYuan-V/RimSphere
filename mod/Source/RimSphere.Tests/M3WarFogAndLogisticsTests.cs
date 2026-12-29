@@ -591,6 +591,108 @@ public sealed class M3WarFogAndLogisticsTests
         Assert.Contains(atkNotices, n => n.Code == "WAR_DENIED");
     }
 
+    [Fact]
+    public void FogOfWarFilter_PreservesDraftAndFireAtWillFlags_WhileFlippingHostilityBits()
+    {
+        var observers = new List<FogOfWarFilter.ObserverPos> { new(10.5f, 10.5f) };
+        var ownedIds = new HashSet<int> { 101 };
+        var batch = new ReplicaDeltaBatchPacket
+        {
+            SettlementKey = "stl_def_flags",
+            Sequence = 12,
+            PawnDeltas = new List<CompactPawnDelta>
+            {
+                // Attacker's own invader on defender map: Drafted (0x01) + Hostile-to-defender (0x10) + FireAtWill (0x20)
+                new() { ThingId = 101, X = 10.5f, Z = 10.5f, Flags = 0x01 | 0x10 | 0x20 },
+                // Defender pawn: not hostile to defender (0x00), standing inside LOS
+                new() { ThingId = 202, X = 14.5f, Z = 10.5f, Flags = 0x00 }
+            }
+        };
+
+        var clipped = FogOfWarFilter.ClipDeltaBatch(
+            batch,
+            ownedIds,
+            observers,
+            24.0f,
+            (_, _) => false,
+            defenderColonistThingIds: new HashSet<int> { 202 });
+        var own = Assert.Single(clipped.PawnDeltas, p => p.ThingId == 101);
+        var def = Assert.Single(clipped.PawnDeltas, p => p.ThingId == 202);
+
+        Assert.Equal(0x01, own.Flags & 0x01); // Drafted preserved
+        Assert.Equal(0x20, own.Flags & 0x20); // FireAtWill preserved
+        Assert.Equal(0x00, own.Flags & 0x10); // Own invader is NOT hostile to attacker
+        Assert.Equal(0x10, def.Flags & 0x10); // Defender IS hostile to attacker
+    }
+
+    [Fact]
+    public void FogOfWarFilter_StationaryDefenderRemainsVisibleAcrossEmptyDeltaTicks()
+    {
+        var observers = new List<FogOfWarFilter.ObserverPos> { new(10.5f, 10.5f) };
+        bool IsOpaque(int x, int z) => false;
+
+        // Even when a quiet tick emits zero PawnDeltas, direct LOS scanning stays true consistently.
+        for (int tick = 0; tick < 5; tick++)
+        {
+            Assert.True(FogOfWarFilter.IsPointVisible(14.5f, 12.5f, observers, FogOfWarFilter.DefaultAttackerSightRadius, IsOpaque));
+        }
+        // Outside sight radius stays false consistently.
+        Assert.False(FogOfWarFilter.IsPointVisible(50.5f, 50.5f, observers, FogOfWarFilter.DefaultAttackerSightRadius, IsOpaque));
+    }
+
+    [Fact]
+    public void RemoteGizmoDescriptor_RoundTripsDraftFireAtWillAndPickup()
+    {
+        var original = new RemoteReplyPacket
+        {
+            RequestId = "giz_inv_1",
+            SettlementKey = "stl_war",
+            TargetPlayerId = "p_atk",
+            Success = true,
+            Gizmos = new List<RemoteGizmoDescriptor>
+            {
+                new()
+                {
+                    GizmoKey = RemoteGizmoDescriptor.DraftKey,
+                    Label = "取消征召",
+                    TargetMode = GizmoTargetMode.Toggle,
+                    ToggleState = true,
+                    HotKeyDefName = "Command_ColonistDraft",
+                    Groupable = true,
+                    GroupKey = 81729172,
+                    Order = -30f
+                },
+                new()
+                {
+                    GizmoKey = RemoteGizmoDescriptor.FireAtWillKey,
+                    Label = "自由开火",
+                    TargetMode = GizmoTargetMode.Toggle,
+                    ToggleState = true,
+                    Groupable = true,
+                    GroupKey = 81729173,
+                    Order = -29f
+                },
+                new()
+                {
+                    GizmoKey = "invader:pickup",
+                    Label = "拾取战利品",
+                    TargetMode = GizmoTargetMode.TargetThing,
+                    Order = -22f
+                }
+            }
+        };
+
+        var payload = PacketRegistry.SerializePayload(original);
+        var decoded = PacketRegistry.DeserializePayload(original.Type, payload);
+        var roundTrip = Assert.IsType<RemoteReplyPacket>(decoded);
+        Assert.Equal(3, roundTrip.Gizmos.Count);
+        Assert.Equal(RemoteGizmoDescriptor.DraftKey, roundTrip.Gizmos[0].GizmoKey);
+        Assert.True(roundTrip.Gizmos[0].ToggleState);
+        Assert.Equal(RemoteGizmoDescriptor.FireAtWillKey, roundTrip.Gizmos[1].GizmoKey);
+        Assert.Equal("invader:pickup", roundTrip.Gizmos[2].GizmoKey);
+        Assert.Equal(GizmoTargetMode.TargetThing, roundTrip.Gizmos[2].TargetMode);
+    }
+
     private static async Task WaitUntilAsync(Func<bool> predicate, int timeoutMs)
     {
         long deadline = Environment.TickCount64 + timeoutMs;

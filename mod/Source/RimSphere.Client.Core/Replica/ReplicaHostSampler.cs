@@ -1317,16 +1317,35 @@ public static class ReplicaHostSampler
         }
 
         // Reconcile pawns entering/leaving attacker line-of-sight every tick.
-        var visibleNow = new HashSet<int>();
+        // Scan live spawned pawns (NOT delta-compressed clipped.PawnDeltas, which omits
+        // stationary pawns on quiet ticks and caused constant despawn/respawn flickering).
+        var deltaIds = new HashSet<int>();
         for (int i = 0; i < clipped.PawnDeltas.Count; i++)
+            deltaIds.Add(clipped.PawnDeltas[i].ThingId);
+
+        var visibleNow = new HashSet<int>();
+        float sightRadius = FogOfWarFilter.DefaultAttackerSightRadius;
+        bool IsOpaque(int cx, int cz) => IsCellOpaqueForLos(map, cx, cz);
+        var allSpawned = map.mapPawns.AllPawnsSpawned;
+        for (int i = 0; i < allSpawned.Count; i++)
         {
-            int pid = clipped.PawnDeltas[i].ThingId;
+            Pawn p = allSpawned[i];
+            if (p == null || !p.Spawned) continue;
+            int pid = p.thingIDNumber;
+            bool isOwned = ownedIds.Contains(pid);
+            if (!isOwned)
+            {
+                if (observers.Count == 0) continue;
+                Vector3 drawPos = p.DrawPos;
+                if (!FogOfWarFilter.IsPointVisible(drawPos.x, drawPos.z, observers, sightRadius, IsOpaque))
+                    continue;
+            }
+
             visibleNow.Add(pid);
             if (!vis.RevealedPawnIds.Add(pid)) continue;
-            Pawn? p = map.mapPawns.AllPawnsSpawned.FirstOrDefault(x => x.thingIDNumber == pid);
-            if (p == null) continue;
+
             int devBits = p.RaceProps.Humanlike ? ((int)p.DevelopmentalStage & 0xF) : 0;
-            byte spawnFlags = ownedIds.Contains(pid)
+            byte spawnFlags = isOwned
                 ? ReplicaHostilityFlags.PackSpawn(1, false)
                 : p.Faction == Faction.OfPlayer
                     ? ReplicaHostilityFlags.PackSpawn(3, true)
@@ -1344,6 +1363,28 @@ public static class ReplicaHostSampler
                 Flags = spawnFlags,
                 Label = p.LabelShortCap ?? p.LabelCap ?? "Pawn"
             });
+
+            if (!deltaIds.Contains(pid))
+            {
+                Vector3 pos = MovementPosition(p);
+                byte flags = BuildPawnFlags(p, p.pather?.Moving == true);
+                if (isOwned)
+                    flags = (byte)(flags & ~0x10);
+                else if (p.Faction == Faction.OfPlayer)
+                    flags = (byte)(flags | 0x10);
+
+                clipped.PawnDeltas.Add(new CompactPawnDelta
+                {
+                    ThingId = pid,
+                    X = pos.x,
+                    Z = pos.z,
+                    Rotation = p.Rotation.AsByte,
+                    HealthPercent = (byte)Math.Clamp((int)(p.health.summaryHealth.SummaryHealthPercent * 100f), 0, 100),
+                    MoodPercent = (byte)(p.needs?.mood != null ? Math.Clamp((int)(p.needs.mood.CurLevelPercentage * 100f), 0, 100) : 50),
+                    Flags = flags
+                });
+                deltaIds.Add(pid);
+            }
         }
 
         // Hide enemy pawns that step back out of LOS or despawn (true Anti-MapHack).
@@ -1625,12 +1666,20 @@ public static class ReplicaHostSampler
     private static byte BuildPawnFlags(Pawn p, bool moving)
     {
         byte flags = 0;
-        if (p.Drafted) flags |= 0x01;
+        if (Combat.WarClientManager.TryGetInvader(p.thingIDNumber, out var inv))
+        {
+            if (inv.Drafted) flags |= 0x01;
+            if (inv.FireAtWill) flags |= 0x20;
+        }
+        else
+        {
+            if (p.Drafted) flags |= 0x01;
+            if (p.drafter?.FireAtWill == true) flags |= 0x20;
+        }
         if (p.Downed) flags |= 0x02;
         if (p.Dead) flags |= 0x04;
         if (moving) flags |= 0x08;
         if (p.HostileTo(Faction.OfPlayer)) flags |= 0x10;
-        if (p.drafter?.FireAtWill == true) flags |= 0x20;
         return flags;
     }
 

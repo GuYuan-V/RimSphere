@@ -121,15 +121,14 @@ public sealed class TransportersArrivalAction_RimSphereSupport : TransportersArr
 
                     if (thing is Pawn p)
                     {
-                        if (!p.Dead && p.Faction == Faction.OfPlayer && p.RaceProps.Humanlike &&
-                            !PawnTransferService.TryGetGuestOwner(p.thingIDNumber, out _))
+                        if (IsEligiblePlayerPawn(p))
                         {
                             container.Remove(p);
                             pawns.Add(p);
                         }
                         else
                         {
-                            // Keep non-eligible pawns (e.g. animals/guests) safe and refund them home.
+                            // Keep non-eligible pawns (e.g. guests/other factions) safe and refund them home.
                             container.Remove(p);
                             cargoItems.Add(p);
                         }
@@ -198,7 +197,7 @@ public sealed class TransportersArrivalAction_RimSphereSupport : TransportersArr
             else if (refundOnlyPawns.Count > 0)
             {
                 RefundToHome(refundOnlyPawns.Cast<Thing>().ToList());
-                Messages.Message("非本方殖民者无法随支援派遣，已自动退回本基地。", MessageTypeDefOf.NeutralEvent, false);
+                Messages.Message("非本方人员/动物无法随行，已自动退回本基地。", MessageTypeDefOf.NeutralEvent, false);
             }
         }
         catch (Exception ex)
@@ -313,6 +312,11 @@ public sealed class TransportersArrivalAction_RimSphereSupport : TransportersArr
             string.Equals(p.PlayerId, ownerPlayerId, StringComparison.OrdinalIgnoreCase));
     }
 
+    private static bool IsEligiblePlayerPawn(Pawn p) =>
+        p != null && !p.Dead && p.Faction == Faction.OfPlayer &&
+        (p.RaceProps.Humanlike || p.RaceProps.Animal) &&
+        !PawnTransferService.TryGetGuestOwner(p.thingIDNumber, out _);
+
     private static void InspectPayload(IEnumerable<IThingHolder> pods, out int colonistCount, out int itemCount)
     {
         colonistCount = 0;
@@ -328,8 +332,7 @@ public sealed class TransportersArrivalAction_RimSphereSupport : TransportersArr
                 if (t == null) continue;
                 if (t is Pawn p)
                 {
-                    if (!p.Dead && p.Faction == Faction.OfPlayer && p.RaceProps.Humanlike &&
-                        !PawnTransferService.TryGetGuestOwner(p.thingIDNumber, out _))
+                    if (IsEligiblePlayerPawn(p))
                         colonistCount++;
                 }
                 else

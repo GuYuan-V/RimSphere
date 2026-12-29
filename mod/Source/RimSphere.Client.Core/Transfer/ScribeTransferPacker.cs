@@ -172,6 +172,11 @@ public static class ScribeTransferPacker
             Ensure(ref pawn.styleObserver, static p => new Pawn_StyleObserverTracker(p));
         }
 
+        if (pawn.RaceProps?.Animal == true)
+        {
+            Ensure(ref pawn.training, static p => new Pawn_TrainingTracker(p));
+        }
+
         if (pawn.needs?.AllNeeds is { } allNeeds && allNeeds.RemoveAll(static n => n == null) > 0)
         {
             try { pawn.needs.BindDirectNeedFields(); }
@@ -183,15 +188,18 @@ public static class ScribeTransferPacker
     {
         totalMarketValue = 0;
         var names = new List<string>();
+        bool hasAnimal = false;
         foreach (var p in pawns)
         {
             if (p == null) continue;
+            if (p.RaceProps?.Animal == true) hasAnimal = true;
             totalMarketValue += (int)p.MarketValue;
             names.Add(p.LabelShortCap ?? p.Name?.ToStringShort ?? "Colonist");
         }
+        string unitWord = hasAnimal ? "个单位" : "人";
         summary = names.Count <= 3
             ? string.Join("、", names)
-            : $"{string.Join("、", names.Take(3))} 等 {names.Count} 人";
+            : $"{string.Join("、", names.Take(3))} 等 {names.Count} {unitWord}";
 
         string xml = SerializeToScrubbedXml(pawns, isPawnPayload: true);
         return CompressBrotli(Encoding.UTF8.GetBytes(xml));

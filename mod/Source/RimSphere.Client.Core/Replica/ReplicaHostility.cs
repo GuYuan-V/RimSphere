@@ -112,13 +112,20 @@ internal static class ReplicaHostility
         string.Equals(battle.TargetSettlementKey, ReplicaClientManager.ActiveSettlementKey, StringComparison.OrdinalIgnoreCase) &&
         string.Equals(battle.AttackerPlayerId, RimSphereRuntime.LocalPlayerId, StringComparison.OrdinalIgnoreCase);
 
+    private static Faction? FindAttackerHostileFaction(bool allowShadow) =>
+        Find.FactionManager?.FirstFactionOfDef(FactionDefOf.Pirate)
+        ?? Find.FactionManager?.AllFactions?.FirstOrDefault(f =>
+            f != null && !f.IsPlayer && !f.Hidden && !f.defeated && f.HostileTo(Faction.OfPlayer) && f.def.humanlikeFaction)
+        ?? Find.FactionManager?.RandomEnemyFaction(allowHidden: false, allowDefeated: false, allowNonHumanlike: true)
+        ?? (allowShadow ? GetShadowFaction("", "", FactionRelationKind.Hostile) : null);
+
     // Safe to pass into PawnGenerator.GeneratePawn (never returns an unregistered shadow faction).
     public static Faction? FactionFor(byte spawnFlags)
     {
         return ReplicaHostilityFlags.FactionTag(spawnFlags) switch
         {
             1 => Faction.OfPlayer,
-            3 when IsAttackerView => Find.FactionManager?.FirstFactionOfDef(FactionDefOf.Pirate),
+            3 when IsAttackerView => FindAttackerHostileFaction(allowShadow: false),
             _ => null
         };
     }
@@ -132,7 +139,7 @@ internal static class ReplicaHostility
         if (tag == 1) return Faction.OfPlayer;
         if (tag == 3)
             return IsAttackerView
-                ? Find.FactionManager?.FirstFactionOfDef(FactionDefOf.Pirate)
+                ? FindAttackerHostileFaction(allowShadow: true)
                 : GetShadowFaction("", "", FactionRelationKind.Hostile);
         if (tag == 2)
             return GetShadowFaction("", "", hostile ? FactionRelationKind.Hostile : FactionRelationKind.Neutral);
@@ -198,6 +205,12 @@ internal static class ReplicaHostility
 
     internal static void SyncHostilityFlip(Map? map, Pawn pawn, bool hostile)
     {
+        if (IsAttackerView && pawn.Faction != Faction.OfPlayer)
+        {
+            if (hostile && (pawn.Faction == null || !pawn.Faction.HostileTo(Faction.OfPlayer)))
+                ApplyPawnFaction(map, pawn, FindAttackerHostileFaction(allowShadow: true));
+            return;
+        }
         if (pawn.Faction == null || pawn.Faction == Faction.OfPlayer || pawn.IsPrisonerOfColony || !IsShadowFaction(pawn.Faction))
             return;
         if (!ShadowPlayerRelations.TryGetValue(pawn.Faction, out var rel)) return;
