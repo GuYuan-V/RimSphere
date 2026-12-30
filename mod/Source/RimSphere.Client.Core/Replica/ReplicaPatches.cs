@@ -1,4 +1,5 @@
 using System.Reflection;
+using System.Reflection.Emit;
 using HarmonyLib;
 using RimWorld;
 using RimWorld.Planet;
@@ -7,7 +8,7 @@ using Verse;
 
 namespace RimSphere.Client.Replica;
 
-// ================= HOST-SIDE ZERO-OVERHEAD EVENT HOOKS =================
+// Host event hooks
 
 [HarmonyPatch(typeof(Thing), nameof(Thing.SpawnSetup))]
 public static class Patch_HostThingSpawned
@@ -144,7 +145,7 @@ public static class Patch_HostExplosion
     }
 }
 
-// ================= CLIENT-SIDE FROZEN REPLICA ISOLATION =================
+// Replica simulation guards
 
 // MapPreTick/MapPostTick don't cover TickList, History or GameEnder. The temporary
 // co-op Game must render frames and drain network traffic but never simulate a colony.
@@ -154,7 +155,13 @@ public static class Patch_ReplicaClock
     [HarmonyPriority(Priority.First)]
     public static bool Prefix(ref int ___ticksThisFrame, ref TimeSpeed ___curTimeSpeed)
     {
-        if (!ReplicaClientManager.ShouldIsolatePureCoopReplica) return true;
+        HomeClock.CheckHome();
+        if (!ReplicaClientManager.ShouldIsolatePureCoopReplica)
+        {
+            if (!HomeClock.Frozen) return true;
+            ___ticksThisFrame = 0;
+            return false;
+        }
         // This is a remote display state, not a local player speed command. The public
         // setter can reject changes during screen fades or while a modal is open.
         if (ReplicaClientManager.HostSpeed is TimeSpeed speed) ___curTimeSpeed = speed;
@@ -168,7 +175,8 @@ public static class Patch_ReplicaSingleTick
 {
     [HarmonyPriority(Priority.First)]
     public static bool Prefix() =>
-        Current.ProgramState != ProgramState.Playing || !ReplicaClientManager.ShouldIsolatePureCoopReplica;
+        Current.ProgramState != ProgramState.Playing ||
+        (!ReplicaClientManager.ShouldIsolatePureCoopReplica && !HomeClock.Frozen);
 }
 
 // Removing the temporary starting pawns can trigger a game-over check outside the tick loop.
@@ -190,12 +198,12 @@ public static class Patch_ReplicaTimeControls
 {
     private static string SpeedText(TimeSpeed? speed) => speed switch
     {
-        TimeSpeed.Paused => "已暂停",
-        TimeSpeed.Normal => "正常",
-        TimeSpeed.Fast => "快速",
-        TimeSpeed.Superfast => "超快",
-        TimeSpeed.Ultrafast => "极速",
-        _ => "跟随"
+        TimeSpeed.Paused => RimText.Get("已暂停"),
+        TimeSpeed.Normal => RimText.Get("正常"),
+        TimeSpeed.Fast => RimText.Get("快速"),
+        TimeSpeed.Superfast => RimText.Get("超快"),
+        TimeSpeed.Ultrafast => RimText.Get("极速"),
+        _ => RimText.Get("跟随")
     };
 
     [HarmonyPriority(Priority.First)]
@@ -207,19 +215,23 @@ public static class Patch_ReplicaTimeControls
 
         bool waiting = !ReplicaClientManager.HasActiveReplica ||
             Time.realtimeSinceStartup - ReplicaClientManager.LastHostFrameRealtime > 3f;
-        string ownerTag = pureCoop ? "房主" : "对方";
-        string label = waiting ? $"等待{ownerTag}同步" : ReplicaClientManager.HostSpeed switch
+        string ownerTag = pureCoop ? RimText.Get("房主") : RimText.Get("对方");
+        string label = waiting ? string.Format(RimText.Get("等待{0}同步"), ownerTag) : ReplicaClientManager.HostSpeed switch
         {
-            TimeSpeed.Paused => $"{ownerTag}已暂停",
-            TimeSpeed.Normal => $"{ownerTag} · 正常",
-            TimeSpeed.Fast => $"{ownerTag} · 快速",
-            TimeSpeed.Superfast => $"{ownerTag} · 超快",
-            TimeSpeed.Ultrafast => $"{ownerTag} · 极速",
-            _ => $"跟随{ownerTag}"
+            TimeSpeed.Paused => string.Format(RimText.Get("{0}已暂停"), ownerTag),
+            TimeSpeed.Normal => string.Format(RimText.Get("{0} · 正常"), ownerTag),
+            TimeSpeed.Fast => string.Format(RimText.Get("{0} · 快速"), ownerTag),
+            TimeSpeed.Superfast => string.Format(RimText.Get("{0} · 超快"), ownerTag),
+            TimeSpeed.Ultrafast => string.Format(RimText.Get("{0} · 极速"), ownerTag),
+            _ => string.Format(RimText.Get("跟随{0}"), ownerTag)
         };
+        var localSpeed = Find.TickManager?.CurTimeSpeed;
+        string home = HomeClock.Applies
+            ? string.Format(RimText.Get("共管时自家{0}，切回后恢复「{1}」。"), HomeClock.Description, SpeedText(localSpeed))
+            : string.Format(RimText.Get("自家在后台保持「{0}」。"), SpeedText(localSpeed));
         string tip = pureCoop
-            ? "共管时由房主控制暂停和速度。"
-            : $"对方基地的暂停与倍速由对方房主控制。\n你的本基地当前在后台保持「{SpeedText(Find.TickManager?.CurTimeSpeed)}」运行，切回自己基地可随时调节本基地速度。";
+            ? RimText.Get("共管时由房主控制暂停和速度。")
+            : string.Format(RimText.Get("对方基地的暂停与倍速由对方房主控制。\n{0}"), home);
         TextAnchor anchor = Text.Anchor;
         try
         {
@@ -274,20 +286,89 @@ public static class Patch_ReplicaPuppetTweener
 }
 
 /// <summary>
-/// Hard safety guarantee: close any open replica map right before saving so replica data can NEVER pollute a save file.
+/// Only an independent game may save. Its real maps are selected at serialization time.
 /// </summary>
 [HarmonyPatch(typeof(GameDataSaveLoader), nameof(GameDataSaveLoader.SaveGame))]
 public static class Patch_NeverSaveReplicaMap
 {
+    internal static bool CanSaveHome => !ReplicaClientManager.ShouldIsolatePureCoopReplica &&
+        (!ReplicaClientManager.HasActiveReplica ||
+            Patch_SaveHomeMaps.Ready && ReplicaClientManager.GetLocalHomeMap() != null);
     public static bool Prefix()
     {
-        if (ReplicaClientManager.ShouldIsolatePureCoopReplica) return false;
-        if (ReplicaClientManager.HasActiveReplica)
+        if (CanSaveHome) return true;
+        if (ReplicaClientManager.HasActiveReplica && !ReplicaClientManager.ShouldIsolatePureCoopReplica)
+            Messages.Message(RimText.Get("无法安全保存本地地图，请先退出共管再保存。"), MessageTypeDefOf.RejectInput, false);
+        return false;
+    }
+}
+
+// Both vanilla saves and the managed SafeSaver path serialize Game.ExposeData.
+// WorldObjectsHolder omits parents with saved=false. Game writes a separate map list.
+// Thing.Map uses a live index into Find.Maps: never swap this list, even temporarily.
+[HarmonyPatch(typeof(Game), nameof(Game.ExposeData))]
+internal static class Patch_SaveHomeMaps
+{
+    internal static bool Ready { get; private set; }
+
+    // Only replace the two by-ref arguments passed to Scribe. All game and mod
+    // components continue to see the original map indices throughout the save.
+    private static ref List<Map> SaveMaps(ref List<Map> live, ref List<Map> saved)
+    {
+        if (Scribe.mode != LoadSaveMode.Saving || !live.Any(ReplicaClientManager.IsReplicaMap)) return ref live;
+        saved = live.Where(m => !ReplicaClientManager.IsReplicaMap(m)).ToList();
+        return ref saved;
+    }
+
+    private static ref sbyte SaveIndex(ref sbyte live, Game game, ref sbyte saved)
+    {
+        if (Scribe.mode != LoadSaveMode.Saving || !game.Maps.Any(ReplicaClientManager.IsReplicaMap)) return ref live;
+        var selected = game.CurrentMap;
+        if (selected == null || ReplicaClientManager.IsReplicaMap(selected))
+            selected = ReplicaClientManager.GetLocalHomeMap();
+        int index = 0;
+        foreach (var map in game.Maps)
         {
-            Log.Message("[RimSphere.Replica] Closing transient live-replica map before saving local game.");
-            ReplicaClientManager.CloseReplica(notifyServer: true);
+            if (ReplicaClientManager.IsReplicaMap(map)) continue;
+            if (map == selected)
+            {
+                saved = checked((sbyte)index);
+                return ref saved;
+            }
+            index++;
         }
-        return true;
+        throw new InvalidOperationException(RimText.Get("没有可保存的本地地图。"));
+    }
+
+    private static IEnumerable<CodeInstruction> Transpiler(IEnumerable<CodeInstruction> instructions, ILGenerator generator)
+    {
+        var maps = AccessTools.Field(typeof(Game), "maps");
+        var current = AccessTools.Field(typeof(Game), nameof(Game.currentMapIndex));
+        var code = instructions.ToList();
+        Ready = code.Count(i => i.LoadsField(maps, byAddress: true)) == 1 &&
+                code.Count(i => i.LoadsField(current, byAddress: true)) == 1;
+        if (!Ready)
+        {
+            Log.Warning("[RimSphere] 未找到游戏地图存档字段，共管期间禁用存档。");
+            return code;
+        }
+        var output = new List<CodeInstruction>(code.Count + 5);
+        foreach (var instruction in code)
+        {
+            output.Add(instruction);
+            if (instruction.LoadsField(maps, byAddress: true))
+            {
+                output.Add(new CodeInstruction(OpCodes.Ldloca, generator.DeclareLocal(typeof(List<Map>))));
+                output.Add(CodeInstruction.Call(typeof(Patch_SaveHomeMaps), nameof(SaveMaps)));
+            }
+            else if (instruction.LoadsField(current, byAddress: true))
+            {
+                output.Add(new CodeInstruction(OpCodes.Ldarg_0));
+                output.Add(new CodeInstruction(OpCodes.Ldloca, generator.DeclareLocal(typeof(sbyte))));
+                output.Add(CodeInstruction.Call(typeof(Patch_SaveHomeMaps), nameof(SaveIndex)));
+            }
+        }
+        return output;
     }
 }
 
@@ -536,7 +617,6 @@ public static class Patch_ReplicaAlertsOnGUI
 {
     private static readonly Texture2D AlertBGTex = SolidColorMaterials.NewSolidColorTexture(Color.white);
     private static readonly Texture2D AlertBGTexHighlight = SolidColorMaterials.NewSolidColorTexture(new Color(1f, 1f, 1f, 0.14f));
-    private static readonly Color HighAlertBg = new(0.65f, 0.15f, 0.15f, 0.85f);
 
     public static bool Prefix()
     {
@@ -582,7 +662,6 @@ public static class Patch_ReplicaAlertsOnGUI
                 Color bg = a.Priority switch
                 {
                     2 => Alert_Critical.BgColor(),
-                    1 => HighAlertBg,
                     _ => Color.clear
                 };
                 if (bg.a > 0.001f)

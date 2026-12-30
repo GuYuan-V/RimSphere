@@ -82,12 +82,12 @@ internal static partial class ReplicaBillSync
                 .FirstOrDefault(p => p.thingIDNumber == row.Worker);
             if (pawn == null || pawn.Map != map || pawn.Faction != Faction.OfPlayer ||
                 (!guest && !pawn.IsColonist && !pawn.IsColonyMech))
-                throw new InvalidDataException("指定的工作者不在本殖民地。");
+                throw new InvalidDataException(RimText.Get("指定的工作者不在本殖民地。"));
         }
         var output = Slot(map, row.OutputId, guest);
         var include = Slot(map, row.IncludeId, guest);
         if (row.OutputId != 0 && output == null || row.IncludeId != 0 && include == null)
-            throw new InvalidDataException("指定的存储位置不可用。");
+            throw new InvalidDataException(RimText.Get("指定的存储位置不可用。"));
         // A recipe can have non-configurable exclusions and custom filter options outside
         // the UI. Start from its real allowances and change only the controls we mirror.
         var filter = new ThingFilter();
@@ -103,7 +103,7 @@ internal static partial class ReplicaBillSync
             if (def == null || (!guest && recipe.fixedIngredientFilter != null &&
                 !recipe.fixedIngredientFilter.Allows(def) && !recipe.defaultIngredientFilter.Allows(def) &&
                 original?.Allows(def) != true))
-                throw new InvalidDataException("清单所选材料不符合配方限制。");
+                throw new InvalidDataException(RimText.Get("清单所选材料不符合配方限制。"));
             if (!filter.Allows(def)) filter.SetAllow(def, true);
         }
         foreach (var special in DefDatabase<SpecialThingFilterDef>.AllDefsListForReading)
@@ -113,7 +113,7 @@ internal static partial class ReplicaBillSync
         foreach (string name in row.Filter.BlockedSpecial)
         {
             if (DefDatabase<SpecialThingFilterDef>.GetNamedSilentFail(name) is not { configurable: true } def)
-                throw new InvalidDataException("材料筛选选项不可用。");
+                throw new InvalidDataException(RimText.Get("材料筛选选项不可用。"));
             filter.SetAllow(def, false);
         }
         return new(row, pawn, output, include, filter);
@@ -163,23 +163,24 @@ internal static partial class ReplicaBillSync
             bill.ingredientFilter.CopyAllowancesFrom(ready.Filter);
     }
 
+    // Resolve the recipe and workbench before changing a bill.
     public static string? Execute(Map map, RemoteCommandPacket cmd)
     {
         if (map.Disposed || ReplicaClientManager.IsReplicaMap(map) || cmd.Kind != RemoteCommandKind.EditBill ||
             cmd.BillEdit is not { Valid: true } edit || cmd.RequestId.Length is < 1 or > 64 ||
             string.IsNullOrEmpty(cmd.SenderPlayerId) ||
             !string.Equals(ReplicaHostSampler.FriendlyStreamKey(map), cmd.SettlementKey, StringComparison.OrdinalIgnoreCase))
-            return "工作台指令无效。";
+            return RimText.Get("工作台指令无效。");
         var table = Worktables(map).FirstOrDefault(t => t.thingIDNumber == edit.ThingId);
-        if (table == null) return "工作台已移走。";
+        if (table == null) return RimText.Get("工作台已移走。");
         Cursors.GetValue(map, static _ => new Cursor()).Next = table.thingIDNumber;
         Table current;
         try { current = Publish(table); }
-        catch (InvalidDataException) { return "此工作台含有不支持的清单，请由房主操作。"; }
+        catch (InvalidDataException) { return RimText.Get("此工作台含有不支持的清单，请由房主操作。"); }
         switch (edit.Check(current, cmd.RequestId))
         {
             case ReplicaBillEdit.Result.Duplicate: return null;
-            case ReplicaBillEdit.Result.Outdated: return "清单已被房主或其他玩家修改，请重试。";
+            case ReplicaBillEdit.Result.Outdated: return RimText.Get("清单已被房主或其他玩家修改，请重试。");
         }
 
         var stack = table.BillStack;
@@ -187,8 +188,9 @@ internal static partial class ReplicaBillSync
         var order = new List<(Bill_Production Bill, Prepared? Ready)>();
         try
         {
-            var before = Decode(current.Data);
-            var after = Decode(edit.Data, editing: true);
+            var catalog = BillCatalog();
+            var before = Decode(current.Data, catalog);
+            var after = Decode(edit.Data, catalog, editing: true);
             if (!PreservesHostRows(before, after)) return HostOnlyMessage;
             var rowsById = before.ToDictionary(r => r.Id);
             foreach (var row in after)
@@ -197,7 +199,7 @@ internal static partial class ReplicaBillSync
                 if (row.Id > 0)
                 {
                     if (!existing.TryGetValue(row.Id, out var old) || old.recipe.defName != row.Recipe)
-                        return "清单条目已变化，请重试。";
+                        return RimText.Get("清单条目已变化，请重试。");
                     bill = old;
                     // Reorders and edits to another row must not call mod setters or replace a
                     // custom ingredient filter on a retained, unchanged production order.
@@ -212,19 +214,27 @@ internal static partial class ReplicaBillSync
                     var recipe = DefDatabase<RecipeDef>.GetNamedSilentFail(row.Recipe);
                     if (recipe == null || !table.def.AllRecipes.Contains(recipe) || !recipe.AvailableNow ||
                         !recipe.AvailableOnNow(table) || recipe.MakeNewBill() is not Bill_Production created)
-                        return "该工作台目前无法制作此配方。";
+                        return RimText.Get("该工作台目前无法制作此配方。");
                     bill = created;
                 }
                 if (HasHostOnlyState(bill)) return HostOnlyMessage;
                 if (row.Name != (CustomName(bill) ?? string.Empty) &&
                     (row.Name.Any(char.IsControl) || row.Name.IndexOfAny(['<', '>']) >= 0))
-                    return "清单名称不支持控制字符和富文本。";
+                    return RimText.Get("清单名称不支持控制字符和富文本。");
                 if (row.Mode == Repeat.Target && !bill.recipe.WorkerCounter.CanCountProducts(bill))
-                    return "该配方不支持目标数量。";
+                    return RimText.Get("该配方不支持目标数量。");
                 order.Add((bill, Prepare(map, row, bill.recipe, false, bill.ingredientFilter)));
             }
+            // New permanent host IDs can take more bytes than the guest's temporary
+            // handles. Check the actual outbound table before changing the live stack.
+            if (after.Any(row => row.Id < 0))
+            {
+                for (int i = 0; i < after.Length; i++)
+                    if (after[i].Id < 0) after[i] = after[i] with { Id = checked(LoadId(order[i].Bill) + 1) };
+                _ = Encode(after, catalog);
+            }
         }
-        catch (InvalidDataException ex) { return $"生产清单未更改：{ex.Message}"; }
+        catch (InvalidDataException ex) { return string.Format(RimText.Get("生产清单未更改：{0}"), ex.Message); }
 
         // Preserve live bill references, including unfinished products and existing worker jobs.
         var retained = order.Select(x => x.Bill).ToHashSet();

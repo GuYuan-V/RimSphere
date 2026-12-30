@@ -106,29 +106,65 @@ internal static partial class Trial
         Log($"TRAVEL_DLC active={ModsConfig.OdysseyActive} shuttle={def != null} official={string.Join(",", dlc)}");
         SingleAssert("ODYSSEY", ModsConfig.OdysseyActive && def != null);
         if (!ModsConfig.OdysseyActive || def == null) yield break;
+        static bool CanPilot(Pawn candidate) => candidate.Spawned && !candidate.Downed && candidate.CanTakeOrder &&
+            !StatDefOf.PilotingAbility.Worker.IsDisabledFor(candidate) &&
+            candidate.GetStatValue(StatDefOf.PilotingAbility) > 0.1f;
+        var candidates = map.mapPawns.FreeColonistsSpawned.Where(p => !p.Downed && p.CanTakeOrder)
+            .OrderByDescending(p => p.skills?.GetSkill(SkillDefOf.Intellectual)?.Level ?? 0).ToArray();
+        var pilot = candidates.FirstOrDefault(CanPilot);
+        // Progression: Education disables PilotingAbility until the pawn has
+        // orbital proficiency. Use its own training API on the disposable
+        // fixture, never override the stat worker or bypass boarding checks.
+        if (pilot == null && checkSingle && owner && Environment.GetCommandLineArgs().Contains("-quicktest") &&
+            AccessTools.TypeByName("ProgressionEducation.ProficiencyUtility") is { } training &&
+            training.Assembly.GetType("ProgressionEducation.DefsOf") is { } definitions &&
+            definitions.GetField("PE_VehicleTrack")?.GetValue(null) is { } track &&
+            definitions.GetField("PE_OrbitalPilotingTier")?.GetValue(null) is { } tier &&
+            training.GetMethod("GrantTier", [typeof(Pawn), track.GetType(), tier.GetType()]) is { } train)
+        {
+            foreach (var candidate in candidates)
+            {
+                if (candidate.story?.traits == null || !candidate.RaceProps.Humanlike) continue;
+                train.Invoke(null, [candidate, track, tier]);
+                if (!CanPilot(candidate)) continue;
+                pilot = candidate;
+                Log($"TRAVEL_PILOT_TRAINED id={pilot.thingIDNumber} tier=PE_OrbitalPilotingTier");
+                break;
+            }
+        }
+        SingleAssert("SHUTTLE_PILOT_QUALIFIED", pilot != null && CanPilot(pilot));
+        if (pilot == null) { Log($"TRAVEL_NO_PILOT available={candidates.Length}"); yield break; }
+        Log($"TRAVEL_PILOT id={pilot.thingIDNumber} ability={pilot.GetStatValue(StatDefOf.PilotingAbility)}");
         IntVec3 Pad()
         {
             // Skyfaller placement can divert to a better nearby cell even if the
             // targeting check was accepted. Use a clear pad for the exact-cell test.
-            var candidates = GenRadial.RadialCellsAround(map.Center, 40, true).Where(c =>
-                c.InBounds(map) && !c.Fogged(map) && c.DistanceToSquared(map.Center) >= 100 &&
-                RoyalTitlePermitWorker_CallShuttle.ShuttleCanLandHere(c, map, def, Rot4.East).Accepted &&
-                GenSpawn.CanSpawnAt(def, c, map, Rot4.East, false) &&
-                GenAdj.OccupiedRect(c, Rot4.East, def.size).All(x => x.GetFirstPawn(map) == null &&
-                    x.GetEdifice(map) == null && !x.GetThingList(map).Any(t => t.def.preventDroppingThingsOn)));
-            foreach (var cell in candidates.Take(1))
+            var center = pilot.Spawned ? pilot.Position : map.Center;
+            foreach (var cell in GenRadial.RadialCellsAround(center, 58, true))
             {
-                foreach (var pos in GenAdj.OccupiedRect(cell, Rot4.East, def.size))
-                    if (pos.GetPlant(map) is { def.selectable: true } plant) plant.Destroy(DestroyMode.Vanish);
+                // An adjacent pilot boards synchronously. Require an actual
+                // walk so the in-progress duplicate and launch guards run.
+                if (!cell.InBounds(map) || cell.DistanceToSquared(map.Center) < 100 ||
+                    cell.DistanceToSquared(center) < 144 || cell.CloseToEdge(map, 10))
+                    continue;
+                var footprint = GenAdj.OccupiedRect(cell, Rot4.East, def.size);
+                if (!footprint.All(x => CanPrepareGround(map, x))) continue;
+                if (pilot.Spawned && !map.reachability.CanReach(pilot.Position, cell, Verse.AI.PathEndMode.OnCell,
+                    TraverseParms.For(pilot))) continue;
+                PrepareGround(map, footprint);
+                if (!RoyalTitlePermitWorker_CallShuttle.ShuttleCanLandHere(cell, map, def, Rot4.East).Accepted ||
+                    !GenSpawn.CanSpawnAt(def, cell, map, Rot4.East, false) ||
+                    footprint.Any(x => x.GetFirstPawn(map) != null || x.GetEdifice(map) != null ||
+                        x.GetThingList(map).Any(t => t.def.preventDroppingThingsOn))) continue;
                 return cell;
             }
             throw new InvalidOperationException("No empty shuttle pad on the quicktest map");
         }
-        var pilot = map.mapPawns.FreeColonistsSpawned.First(p => !p.Downed && p.CanTakeOrder &&
-            !StatDefOf.PilotingAbility.Worker.IsDisabledFor(p) && p.GetStatValue(StatDefOf.PilotingAbility) > 0.1f);
         var shuttle = (Building_PassengerShuttle)ThingMaker.MakeThing(def);
         shuttle.SetFaction(Faction.OfPlayer);
-        GenSpawn.Spawn(shuttle, Pad(), map, Rot4.East);
+        var startPad = Pad();
+        Log($"TRAVEL_BOARD origin={pilot.Position} pad={startPad}");
+        GenSpawn.Spawn(shuttle, startPad, map, Rot4.East);
         var hold = shuttle.TransporterComp;
         var tank = shuttle.RefuelableComp;
         if (shuttle.FuelLevel > 0f) tank.ConsumeFuel(shuttle.FuelLevel);

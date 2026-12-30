@@ -60,6 +60,8 @@ internal static class ReplicaQuestSync
 
     internal static int SyncedCount => Synced.Count;
 
+    internal static IReadOnlyList<ReplicaQuestEntry> SnapshotSynced() => Synced.ToArray();
+
     internal static ReplicaQuestEntry? FindSynced(int id)
     {
         for (int i = 0; i < Synced.Count; i++)
@@ -147,6 +149,7 @@ internal static class ReplicaQuestSync
         return h;
     }
 
+    // Collect tasks visible to the current colony.
     public static ReplicaQuests? Capture(Map map, bool initial)
     {
         if (map == null || map.Disposed || ReplicaClientManager.ShouldIsolatePureCoopReplica ||
@@ -238,6 +241,7 @@ internal static class ReplicaQuestSync
         return payload;
     }
 
+    // Build a task entry with its targets and choices.
     private static ReplicaQuestEntry? BuildEntry(Map map, Quest q)
     {
         var flags = ReplicaQuestFlags.None;
@@ -454,11 +458,11 @@ internal static class ReplicaQuestSync
                     }
                     break;
                 case Reward_Goodwill rg:
-                    lines.Add(Clip($"{rg.faction?.Name ?? "派系"} {"Goodwill".Translate()} {rg.amount:+#;-#;0}", ReplicaQuests.MaxShortTextLength));
+                    lines.Add(Clip($"{rg.faction?.Name ?? RimText.Get("派系")} {"Goodwill".Translate()} {rg.amount:+#;-#;0}", ReplicaQuests.MaxShortTextLength));
                     return;
                 case Reward_RoyalFavor rf:
                     string favorLabel = rf.faction?.def?.royalFavorLabel?.CapitalizeFirst() ?? "RoyalFavor".Translate().ToString();
-                    lines.Add(Clip($"{rf.faction?.Name ?? "派系"} {favorLabel} {rf.amount:+#;-#;0}", ReplicaQuests.MaxShortTextLength));
+                    lines.Add(Clip($"{rf.faction?.Name ?? RimText.Get("派系")} {favorLabel} {rf.amount:+#;-#;0}", ReplicaQuests.MaxShortTextLength));
                     return;
                 case Reward_Pawn rp:
                     if (rp.pawn != null)
@@ -490,6 +494,7 @@ internal static class ReplicaQuestSync
             _selectedId = -1;
     }
 
+    // Resolve a task choice on the host.
     public static string? Execute(Map map, RemoteCommandPacket cmd)
     {
         if (ReplicaClientManager.ShouldIsolatePureCoopReplica || map.Disposed || !map.IsPlayerHome ||
@@ -497,22 +502,22 @@ internal static class ReplicaQuestSync
             string.IsNullOrEmpty(cmd.SettlementKey) ||
             !string.Equals(Current.Game?.GetComponent<RimSphereGameComponent>()?.SettlementKey,
                 cmd.SettlementKey, StringComparison.OrdinalIgnoreCase))
-            return "任务请求与当前殖民地不匹配。";
+            return RimText.Get("任务请求与当前殖民地不匹配。");
 
         if (cmd.ClickedThingIds.Count != 1)
-            return "任务参数无效。";
+            return RimText.Get("任务参数无效。");
 
         int questId = cmd.ClickedThingIds[0];
         Quest? q = Find.QuestManager.QuestsListForReading.FirstOrDefault(x => x != null && x.id == questId);
         if (q == null || q.hidden)
-            return "房主当前没有该任务。";
+            return RimText.Get("房主当前没有该任务。");
 
         switch (cmd.Label)
         {
             case "dismiss":
             case "undismiss":
             {
-                if (q.Historical) return "已结束的任务无法忽略或恢复。";
+                if (q.Historical) return RimText.Get("已结束的任务无法忽略或恢复。");
                 bool val = cmd.Label == "dismiss";
                 q.dismissed = val;
                 foreach (var sub in q.GetSubquests())
@@ -522,7 +527,7 @@ internal static class ReplicaQuestSync
             }
             case "delete":
             {
-                if (!q.Historical) return "只能删除已结束的历史任务。";
+                if (!q.Historical) return RimText.Get("只能删除已结束的历史任务。");
                 q.hiddenInUI = true;
                 ForceNextCapture(map);
                 return null;
@@ -530,10 +535,10 @@ internal static class ReplicaQuestSync
             case "accept":
             {
                 if (q.State != QuestState.NotYetAccepted)
-                    return "该任务当前不可接受。";
+                    return RimText.Get("该任务当前不可接受。");
                 AcceptanceReport report = QuestUtility.CanAcceptQuest(q);
                 if (!report.Accepted)
-                    return string.IsNullOrEmpty(report.Reason) ? "房主尚未满足该任务的接受条件。" : report.Reason;
+                    return string.IsNullOrEmpty(report.Reason) ? RimText.Get("房主尚未满足该任务的接受条件。") : report.Reason;
 
                 var choicePart = q.PartsListForReading.OfType<QuestPart_Choice>().FirstOrDefault();
                 QuestPart_Choice.Choice? chosen = null;
@@ -541,7 +546,7 @@ internal static class ReplicaQuestSync
                 if (choicePart != null && choicePart.choices.Count > 0)
                 {
                     if (cmd.IntValue < 0 || cmd.IntValue >= choicePart.choices.Count)
-                        return "请选择有效的奖励方案。";
+                        return RimText.Get("请选择有效的奖励方案。");
                     chosen = choicePart.choices[cmd.IntValue];
                     requiresAccepter = false;
                     foreach (var part in q.PartsListForReading)
@@ -565,15 +570,15 @@ internal static class ReplicaQuestSync
                 if (requiresAccepter)
                 {
                     if (cmd.PawnIds.Count != 1)
-                        return "该任务需要指定接受者。";
+                        return RimText.Get("该任务需要指定接受者。");
                     int pawnId = cmd.PawnIds[0];
                     if (RemoteControlHost.IsPawnLockedToHost(pawnId))
-                        return "该殖民者已被房主锁定，无法替他接受任务。";
+                        return RimText.Get("该殖民者已被房主锁定，无法替他接受任务。");
                     accepter = map.mapPawns?.FreeColonistsSpawned?.FirstOrDefault(p => p.thingIDNumber == pawnId)
                         ?? PawnsFinder.AllMapsCaravansAndTravellingTransporters_Alive_FreeColonists_NoSuspended
                             .FirstOrDefault(p => p.thingIDNumber == pawnId);
                     if (accepter == null || !QuestUtility.CanPawnAcceptQuest(accepter, q))
-                        return "所选殖民者当前无法接受该任务。";
+                        return RimText.Get("所选殖民者当前无法接受该任务。");
                 }
 
                 if (choicePart != null && chosen != null)
@@ -585,7 +590,7 @@ internal static class ReplicaQuestSync
                 return null;
             }
             default:
-                return "不支持的任务操作。";
+                return RimText.Get("不支持的任务操作。");
         }
     }
 
@@ -599,7 +604,7 @@ internal static class ReplicaQuestSync
             : ReplicaClientManager.CurrentPermissions.CanCancelQuests();
         if (!allowed)
         {
-            Messages.Message(isAccept ? "没有自行接受任务的权限。" : "没有忽略或删除任务的权限。", MessageTypeDefOf.RejectInput, false);
+            Messages.Message(isAccept ? RimText.Get("没有自行接受任务的权限。") : RimText.Get("没有忽略或删除任务的权限。"), MessageTypeDefOf.RejectInput, false);
             return;
         }
         var cmd = new RemoteCommandPacket
@@ -619,7 +624,7 @@ internal static class ReplicaQuestSync
     {
         if (!ReplicaClientManager.CurrentPermissions.CanAcceptQuests())
         {
-            Messages.Message("没有自行接受任务的权限。", MessageTypeDefOf.RejectInput, false);
+            Messages.Message(RimText.Get("没有自行接受任务的权限。"), MessageTypeDefOf.RejectInput, false);
             return;
         }
         if (!requiresAccepter)
@@ -643,7 +648,7 @@ internal static class ReplicaQuestSync
             }
         }
         if (options.Count == 0)
-            Messages.Message("当前没有可替房主接受任务的殖民者。", MessageTypeDefOf.RejectInput, false);
+            Messages.Message(RimText.Get("当前没有可替房主接受任务的殖民者。"), MessageTypeDefOf.RejectInput, false);
         else
             Find.WindowStack.Add(new FloatMenu(options));
     }
@@ -680,6 +685,7 @@ internal static class ReplicaQuestSync
         ];
     }
 
+    // Draw the host's task list from the latest snapshot.
     internal static void DrawMirrorWindow(Rect rect)
     {
         EnsureIcons();
@@ -693,7 +699,7 @@ internal static class ReplicaQuestSync
         left.yMax -= rewardsBtn.height + 4f;
 
         if (Widgets.ButtonText(rewardsBtn, "ChooseRewards".Translate()))
-            Messages.Message("奖励偏好由房主统一配置。", MessageTypeDefOf.NeutralEvent, false);
+            Messages.Message(RimText.Get("奖励偏好由房主统一配置。"), MessageTypeDefOf.NeutralEvent, false);
 
         // Left list + tabs + search
         Rect listBox = left;
@@ -812,7 +818,7 @@ internal static class ReplicaQuestSync
         if (Mouse.IsOver(dismissRect))
             TooltipHandler.TipRegion(dismissRect, canCancelPerm
                 ? (hist ? "DeleteQuest".Translate() : (dismissed ? "UnDismissQuest".Translate() : "DismissQuest".Translate()))
-                : "需「忽略/删除任务」权限");
+                : RimText.Get("需「忽略/删除任务」权限"));
 
         curY += Text.LineHeight + 22f;
         float beforeButtonsY = curY;
@@ -827,7 +833,7 @@ internal static class ReplicaQuestSync
                 PromptAccept(selected, -1, (selected.Flags & ReplicaQuestFlags.RequiresAccepter) != 0);
             GUI.color = Color.white;
             if (!canAcceptPerm)
-                TooltipHandler.TipRegion(btn, "需「自行接受任务」权限");
+                TooltipHandler.TipRegion(btn, RimText.Get("需「自行接受任务」权限"));
             else if ((selected.Flags & ReplicaQuestFlags.CanAccept) == 0 && !string.IsNullOrEmpty(selected.UnmetReason))
                 TooltipHandler.TipRegion(btn, selected.UnmetReason);
             curY += 44f;
@@ -859,7 +865,7 @@ internal static class ReplicaQuestSync
         {
             GUI.color = TimeLimitColor;
             Text.Anchor = TextAnchor.MiddleRight;
-            Widgets.Label(new Rect(0f, rightY, viewDetail.width, 22f), $"接受者：{selected.AccepterName}");
+            Widgets.Label(new Rect(0f, rightY, viewDetail.width, 22f), string.Format(RimText.Get("接受者：{0}"), selected.AccepterName));
             Text.Anchor = TextAnchor.UpperLeft;
             GUI.color = Color.white;
             rightY += 22f;
@@ -918,7 +924,7 @@ internal static class ReplicaQuestSync
             for (int c = 0; c < selected.Choices.Count; c++)
             {
                 var ch = selected.Choices[c];
-                string text = ch.RewardLines.Count > 0 ? string.Join("、", ch.RewardLines) : "（奖励详情见任务描述）";
+                string text = ch.RewardLines.Count > 0 ? string.Join("、", ch.RewardLines) : RimText.Get("（奖励详情见任务描述）");
                 if (ch.TotalMarketValue > 0f)
                     text += $"\n{"TotalValue".Translate(ch.TotalMarketValue.ToStringMoney("F0"))}";
                 var resolvedDefs = new List<ThingDef>();
@@ -941,7 +947,7 @@ internal static class ReplicaQuestSync
                         PromptAccept(selected, ch.Index, ch.RequiresAccepter);
                     GUI.color = Color.white;
                     if (!canAcceptPerm)
-                        TooltipHandler.TipRegion(acceptBtn, "需「自行接受任务」权限");
+                        TooltipHandler.TipRegion(acceptBtn, RimText.Get("需「自行接受任务」权限"));
                 }
                 float contentY = card.y + 8f;
                 if (resolvedDefs.Count > 0)
@@ -971,7 +977,7 @@ internal static class ReplicaQuestSync
             if (jumpCell.InBounds(repMap))
             {
                 if (!drewJump) { curY += 12f; drewJump = true; }
-                if (Widgets.ButtonText(new Rect(jumpX, curY, 160f, 26f), "跳转至任务目标"))
+                if (Widgets.ButtonText(new Rect(jumpX, curY, 160f, 26f), RimText.Get("跳转至任务目标")))
                 {
                     Find.CameraDriver?.JumpToCurrentMapLoc(jumpCell);
                     Find.MainTabsRoot?.EscapeCurrentTab();
@@ -982,7 +988,7 @@ internal static class ReplicaQuestSync
         if (selected.JumpWorldTileId >= 0)
         {
             if (!drewJump) { curY += 12f; drewJump = true; }
-            if (Widgets.ButtonText(new Rect(jumpX, curY, 160f, 26f), "在世界地图查看"))
+            if (Widgets.ButtonText(new Rect(jumpX, curY, 160f, 26f), RimText.Get("在世界地图查看")))
             {
                 CameraJumper.TryJump(new GlobalTargetInfo(new PlanetTile(selected.JumpWorldTileId)));
                 Find.MainTabsRoot?.EscapeCurrentTab();
@@ -1067,6 +1073,9 @@ internal static class ReplicaQuestSync
     [HarmonyPatch(typeof(MainTabWindow_Quests), nameof(MainTabWindow_Quests.DoWindowContents))]
     private static class Patch_MirrorQuestsWindow
     {
+        // A themed window may replace the vanilla tab at priority 800. Only
+        // pure mirrors have a remote quest list. Leave all other tabs alone.
+        [HarmonyPriority(Priority.First + 1)]
         public static bool Prefix(Rect __0)
         {
             if (!ReplicaClientManager.ShouldIsolatePureCoopReplica || !ReplicaClientManager.HasActiveReplica)

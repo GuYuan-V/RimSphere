@@ -13,7 +13,7 @@ public interface IRimSphereCompatModule
 
 public interface IRimSphereCompatHost
 {
-    /// <summary>Declares a mod packageId as safe client-only UI/visual/localization so it never triggers core mod mismatch.</summary>
+    /// <summary>Declare a client-only UI, visual or language package.</summary>
     void RegisterClientOptionalMod(string packageId);
 
     /// <summary>Registers a gizmo type name or prefix to ignore or map during remote gizmo projection.</summary>
@@ -26,8 +26,9 @@ public interface IRimSphereCompatHost
     void LogWarning(string message);
 }
 
-public sealed class CompatRegistry : IRimSphereCompatHost
+public sealed partial class CompatRegistry : IBuildingSettingsHost
 {
+    private readonly HashSet<string> _moduleIds = new(StringComparer.OrdinalIgnoreCase);
     private readonly List<IRimSphereCompatModule> _loadedModules = new();
     private readonly HashSet<string> _extraClientOptionalMods = new(StringComparer.OrdinalIgnoreCase);
     private readonly Dictionary<string, bool> _gizmoRules = new(StringComparer.OrdinalIgnoreCase);
@@ -48,39 +49,68 @@ public sealed class CompatRegistry : IRimSphereCompatHost
 
     public bool TryRegisterModule(IRimSphereCompatModule module, Func<string, bool> isModActive)
     {
+        if (_pending != null) return false;
+        string id = "?";
         try
         {
-            if (!string.IsNullOrEmpty(module.TargetModPackageId) && !isModActive(module.TargetModPackageId))
+            id = module.ModuleId.Trim();
+            string target = module.TargetModPackageId?.Trim() ?? "";
+            if (target.Length != 0 && !isModActive(target))
                 return false;
+            if (id.Length == 0 || _moduleIds.Contains(id))
+                throw new InvalidOperationException("Missing or duplicate adapter ID.");
 
+            var pending = _pending = new Registration(id, target);
             module.Initialize(this);
+            _pending = null;
+            // Publish atomically after Initialize. A failed adapter must not leave
+            // working command handles, mod exemptions or transfer rules behind.
+            _extraClientOptionalMods.UnionWith(pending.Optional);
+            _scrubNodes.UnionWith(pending.Nodes);
+            foreach (var pair in pending.Rules) _gizmoRules[pair.Key] = pair.Value;
+            foreach (var setting in pending.Settings)
+            {
+                if (!_settings.TryGetValue(setting.ComponentType, out var list))
+                    _settings.Add(setting.ComponentType, list = []);
+                list.Add(setting);
+                setting.Published = true;
+                _settingCount++;
+            }
+            foreach (var channel in pending.Channels)
+            {
+                _channels.Add(channel.Schema, channel);
+                channel.Published = true;
+                if (channel.CanRead) HasMirrors = true;
+            }
+            if (pending.Channels.Count != 0) _readers.Clear();
+            _moduleIds.Add(id);
             _loadedModules.Add(module);
-            LogInfo($"Loaded compat adapter '{module.ModuleId}' for '{module.TargetModPackageId}'.");
             return true;
         }
         catch (Exception ex)
         {
-            LogWarning($"Compat adapter '{module.ModuleId}' failed safely and was skipped: {ex.Message}");
+            LogWarning($"Compat adapter '{id}' failed safely and was skipped: {ex.Message}");
             return false;
         }
+        finally { _pending = null; }
     }
 
     public void RegisterClientOptionalMod(string packageId)
     {
         if (!string.IsNullOrWhiteSpace(packageId))
-            _extraClientOptionalMods.Add(packageId.Trim().ToLowerInvariant());
+            (_pending?.Optional ?? _extraClientOptionalMods).Add(packageId.Trim().ToLowerInvariant());
     }
 
     public void RegisterGizmoProjectionRule(string typeOrKeyPrefix, bool allowRemoteTrigger)
     {
         if (!string.IsNullOrWhiteSpace(typeOrKeyPrefix))
-            _gizmoRules[typeOrKeyPrefix.Trim()] = allowRemoteTrigger;
+            (_pending?.Rules ?? _gizmoRules)[typeOrKeyPrefix.Trim()] = allowRemoteTrigger;
     }
 
     public void RegisterPawnTransferScrubNode(string xmlNodeName)
     {
         if (!string.IsNullOrWhiteSpace(xmlNodeName))
-            _scrubNodes.Add(xmlNodeName.Trim());
+            (_pending?.Nodes ?? _scrubNodes).Add(xmlNodeName.Trim());
     }
 
     public void LogInfo(string message) => _infoSink?.Invoke("[RimSphere.Compat] " + message);

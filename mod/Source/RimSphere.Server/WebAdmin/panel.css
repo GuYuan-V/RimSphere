@@ -107,6 +107,7 @@ svg.symbols,
 }
 button,
 input,
+select,
 textarea {
   font: inherit;
   color: inherit;
@@ -147,6 +148,7 @@ input[type="checkbox"] {
   margin: 0 5px 0 0;
 }
 input:focus-visible,
+select:focus-visible,
 button:focus-visible {
   outline: 2px solid var(--accent);
   outline-offset: 2px;

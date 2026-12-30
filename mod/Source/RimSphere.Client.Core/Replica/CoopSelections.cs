@@ -53,6 +53,7 @@ internal static class CoopSelections
         ? map == ReplicaClientManager.ActiveMap ? ReplicaClientManager.ActiveSettlementKey : string.Empty
         : ReplicaHostSampler.FriendlyStreamKey(map) ?? string.Empty;
 
+    // Publish changes to the local selection.
     public static void Tick()
     {
         double now = Time.realtimeSinceStartupAsDouble;
@@ -161,7 +162,7 @@ internal static class CoopSelections
             return;
         }
         string name = UI.ChatInbox.PlainText(packet.SenderName, 28);
-        if (string.IsNullOrWhiteSpace(name)) name = "玩家";
+        if (string.IsNullOrWhiteSpace(name)) name = RimText.Get("玩家");
         Color tint = Color.HSVToRGB(HueFor(packet.SenderId) / 360f, 0.67f, 1f);
         Peers[packet.SenderId] = new(name, tint, packet, Time.realtimeSinceStartupAsDouble + 4.5);
     }

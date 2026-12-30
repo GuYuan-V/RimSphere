@@ -24,6 +24,7 @@
   "SaveUploadSlots": 1,
   "WorldInitialized": false,
   "CoopJoinRejectCooldownSeconds": 30,
+  "HomeClock": "pause",
   "RequiredGameVersionPrefix": "1.7",
   "DatabasePath": "server_data/rimsphere.db",
   "AdminPlayerIds": [],

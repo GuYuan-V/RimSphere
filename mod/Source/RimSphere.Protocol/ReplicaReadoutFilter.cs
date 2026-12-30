@@ -26,11 +26,12 @@ public sealed class ReplicaReadoutFilter
             if (!requested && refresh != 0 && forecast == _forecast) status.Forecast = null;
             _forecast = forecast;
         }
-        // One complete page including its ID interval. Missing IDs in an
-        // updated page can be removals, so never emit a subset of its rows.
+        // Keep periodic full coverage. Between repairs both bounds and all
+        // rows in the changed interval must be replaced together.
         if (status.Items is { } items)
         {
-            if (!requested && refresh != 1 && items.SameContents(_items)) status.Items = null;
+            if (!requested && refresh != 1)
+                status.Items = items.SameContents(_items) ? null : items.ChangedInterval(_items);
             _items = items;
         }
         if (status.Zones is { } zones)

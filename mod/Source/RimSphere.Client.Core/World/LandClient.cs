@@ -41,14 +41,14 @@ internal static class LandClient
         _nextScan = 0;
     }
 
-    internal static string? Blocked(PlanetTile tile)
+    internal static string? Blocked(PlanetTile tile, bool preview = false)
     {
         if (!Independent || !tile.Valid) return null;
-        if (_enabled && !_ready) return "正在同步服务器的地块列表，请稍后再试。";
+        if (_enabled && !_ready) return preview ? null : RimText.Get("正在同步服务器的地块列表，请稍后再试。");
         if (_claims.TryGetValue(Site(tile), out var claim)) return claim.Occupied;
         if (!_enabled && Runtime.Settlements.FirstOrDefault(s =>
             s.TileId == tile.tileId && s.LayerId == tile.Layer.LayerID) is { } legacy)
-            return $"此地已由 {legacy.OwnerName} 的「{legacy.SettlementName}」占用。";
+            return string.Format(RimText.Get("此地已由 {0} 的「{1}」占用。"), legacy.OwnerName, legacy.SettlementName);
         return null;
     }
 
@@ -73,7 +73,7 @@ internal static class LandClient
     internal static string? LocalConflict()
     {
         if (!_enabled || !Independent || Current.ProgramState != ProgramState.Playing) return null;
-        if (!_ready) return "正在同步服务器的地块列表，请稍后再试。";
+        if (!_ready) return RimText.Get("正在同步服务器的地块列表，请稍后再试。");
         var key = Current.Game?.GetComponent<RimSphereGameComponent>()?.SettlementKey;
         foreach (var site in Homes().Keys)
             if (_claims.TryGetValue(site, out var c) && (c.Player != Runtime.LocalPlayerId || c.Key != key))
@@ -91,7 +91,7 @@ internal static class LandClient
         var homes = Homes();
         if (homes.Count > LandPacket.MaxHomes)
         {
-            Reject($"每个存档最多登记 {LandPacket.MaxHomes} 个据点。");
+            Reject(string.Format(RimText.Get("每个存档最多登记 {0} 个据点。"), LandPacket.MaxHomes));
             return;
         }
         if (Runtime.Transport.Send(new LandPacket
@@ -102,48 +102,35 @@ internal static class LandClient
         })) _reported = homes;
     }
 
-    internal static IEnumerable<SettlementInfoDto> WithAdditionalMarkers(IReadOnlyList<SettlementInfoDto> settlements)
+    internal static IEnumerable<(SettlementInfoDto Info, string AdditionalHomeOf)> WithAdditionalMarkers(
+        IReadOnlyList<SettlementInfoDto> settlements)
     {
         var emittedSites = new HashSet<HomeTile>();
+        var listed = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
         foreach (var row in settlements)
         {
-            emittedSites.Add(new HomeTile(row.LayerId, row.TileId));
-            yield return row;
+            var site = new HomeTile(row.LayerId, row.TileId);
+            if (!emittedSites.Add(site)) continue;
+            listed.Add(row.SettlementKey);
+            yield return (row, "");
         }
         if (!_ready) yield break;
-        var active = settlements.ToDictionary(s => s.SettlementKey, StringComparer.OrdinalIgnoreCase);
         foreach (var c in _claims.Values)
         {
-            if (emittedSites.Contains(c.Site)) continue;
-            emittedSites.Add(c.Site);
-            if (active.TryGetValue(c.Key, out var primary))
+            if (!emittedSites.Add(c.Site)) continue;
+            // An additional home of a listed colony accepts cargo only. For unlisted
+            // offline colonies keep the real key for deferred cargo deliveries.
+            bool additional = listed.Contains(c.Key);
+            yield return (new SettlementInfoDto
             {
-                if (primary.TileId == c.Site.Tile && primary.LayerId == c.Site.Layer) continue;
-                // Visual only. Membership, traffic and diplomacy retain the save's real key.
-                yield return new SettlementInfoDto
-                {
-                    SettlementKey = $"#home/{c.Site.Layer}/{c.Site.Tile}/{c.Key}",
-                    SettlementName = c.Name,
-                    OwnerPlayerId = c.Player,
-                    OwnerName = c.Owner,
-                    LayerId = c.Site.Layer,
-                    TileId = c.Site.Tile
-                };
-            }
-            else
-            {
-                // Offline claimed settlement: keep visible on the shared planet so occupied tiles are clear.
-                yield return new SettlementInfoDto
-                {
-                    SettlementKey = c.Key,
-                    SettlementName = c.Name,
-                    OwnerPlayerId = c.Player,
-                    OwnerName = c.Owner,
-                    LayerId = c.Site.Layer,
-                    TileId = c.Site.Tile,
-                    ColonistCount = -1
-                };
-            }
+                SettlementKey = additional ? $"#home/{c.Site.Layer}/{c.Site.Tile}/{c.Key}" : c.Key,
+                SettlementName = c.Name,
+                OwnerPlayerId = c.Player,
+                OwnerName = c.Owner,
+                LayerId = c.Site.Layer,
+                TileId = c.Site.Tile,
+                ColonistCount = -1
+            }, additional ? c.Key : "");
         }
     }
 
@@ -158,11 +145,11 @@ internal static class LandClient
         if (_resuming == site) return true;
         if (Blocked(tile) is { } why) { Reject(why); return false; }
         if (!_enabled) return true;
-        if (_pending != null) { Reject("正在等待服务器确认选址。"); return false; }
+        if (_pending != null) { Reject(RimText.Get("正在等待服务器确认选址。")); return false; }
         var pending = new Attempt(site, ++_serial, Environment.TickCount64 + 15000, resume);
         if (Runtime.Transport.Send(new LandPacket { Op = LandOp.Reserve, Request = pending.Id, Site = site }))
             _pending = pending;
-        else Reject("无法向服务器确认选址，请重试。");
+        else Reject(RimText.Get("无法向服务器确认选址，请重试。"));
         return false;
     }
 
@@ -199,24 +186,27 @@ internal static class LandClient
         finally { _resuming = null; }
     }
 
+    // Roster and directory updates can arrive together, even while a world is
+    // being generated. Reconcile once after the main-thread event drain.
+    internal static void ScheduleRefresh() => _refresh = true;
+
     internal static void Update()
     {
-        if (!_enabled) return;
+        if (!_enabled && !_refresh) return;
         long now = Environment.TickCount64;
         if (_pending is { } p && now >= p.Until)
         {
             Cancel();
-            Reject("服务器确认选址超时，请重试。");
+            Reject(RimText.Get("服务器确认选址超时，请重试。"));
         }
-        if (Current.Game?.World == null || Runtime.WaitingForSave) return;
-        bool inSiteSelection = Find.WindowStack?.IsOpen<Page_SelectStartingSite>() == true;
-        if (Current.ProgramState != ProgramState.Playing && !inSiteSelection) return;
+        if (Current.Game?.World?.worldObjects == null || Current.Game.World.grid == null) return;
+        if ((Current.ProgramState != ProgramState.Playing || Runtime.WaitingForSave) && !WorldPointers.ChoosingSite) return;
         if (_refresh)
         {
             _refresh = false;
             SharedWorldSync.SyncRemoteSettlements(Runtime.Settlements, Runtime.LocalPlayerId);
         }
-        if (Current.ProgramState != ProgramState.Playing || !Independent || now < _nextScan) return;
+        if (!_enabled || Runtime.WaitingForSave || Current.ProgramState != ProgramState.Playing || !Independent || now < _nextScan) return;
         _nextScan = now + 1500;
         var current = Homes();
         if (current.Count > 0 && (current.Count != _reported.Count ||

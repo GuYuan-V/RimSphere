@@ -45,12 +45,12 @@ internal static partial class ReplicaZoneSync
         {
             if (((IStorageGroupMember)item).StorageGroupTag != tag || !BoundShelf(item, out int id))
             {
-                reason = "请选择已同步且储存类型相同的货架。";
+                reason = RimText.Get("请选择已同步且储存类型相同的货架。");
                 canUnlink = false;
                 break;
             }
             if (item.storageGroup != null && item.storageGroup != group)
-                reason = "请先选择已有联组，再选择独立货架。跨组操作请先脱组。";
+                reason = RimText.Get("请先选择已有联组，再选择独立货架。跨组操作请先脱组。");
             if (item.storageGroup != group) canUnlink = false;
             ids.Add(id);
             if (item == shelf || item.storageGroup == null) link.Add(id);
@@ -74,7 +74,7 @@ internal static partial class ReplicaZoneSync
             if (disabled != null) button.Disable(disabled);
             else if (label != "SelectAllLinked" &&
                      !ReplicaClientManager.CurrentPermissions.CanPlanZones())
-                button.Disable("需要区域与储存权限。");
+                button.Disable(RimText.Get("需要区域与储存权限。"));
             return button;
         }
         if (reason == null && link.Count < 2)
@@ -82,7 +82,7 @@ internal static partial class ReplicaZoneSync
         yield return Button("LinkStorageSettings", () => Send(ZoneAction.ShelfLink, link.ToArray()), reason);
         if (group == null || binding == null) yield break;
         yield return Button("UnlinkStorageSettings", () => Send(ZoneAction.ShelfUnlink, ids.ToArray()),
-            canUnlink ? null : "请只选择同一个联组中的货架。");
+            canUnlink ? null : RimText.Get("请只选择同一个联组中的货架。"));
         yield return Button("SelectAllLinked", () =>
         {
             if (!Active(map) || !BoundGroup(group, binding)) return;

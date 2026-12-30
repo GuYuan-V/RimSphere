@@ -1,7 +1,7 @@
 #Requires -Version 7.3
 param(
     [ValidatePattern('^[A-Za-z0-9][A-Za-z0-9._-]*$')]
-    [string]$Version = '0.1.4',
+    [string]$Version = '0.1.9',
     [ValidateSet('win-x64', 'linux-x64')]
     [string[]]$Platform = @('win-x64', 'linux-x64'),
     [switch]$Gui,

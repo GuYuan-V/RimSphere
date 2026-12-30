@@ -41,8 +41,8 @@ internal static class SteamRoomDirectory
         string lab = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),
             "RimSphere", "CoopLab") + Path.DirectorySeparatorChar;
         if (Path.GetFullPath(GenFilePaths.SaveDataFolderPath).StartsWith(lab, StringComparison.OrdinalIgnoreCase))
-            return "本机测试台不使用 Steam 列表";
-        if (!SteamManager.Initialized || !Api.Online()) return "Steam 未登录，可用局域网或直连";
+            return RimText.Get("本机测试台不使用 Steam 列表");
+        if (!SteamManager.Initialized || !Api.Online()) return RimText.Get("Steam 未登录，可用局域网或直连");
         return null;
     }
 
@@ -51,20 +51,20 @@ internal static class SteamRoomDirectory
         Stop();
         try
         {
-            if (!RimSphereRuntime.CanAdvertiseRoom) { HostStatus = "当前不能公开此服"; return; }
+            if (!RimSphereRuntime.CanAdvertiseRoom) { HostStatus = RimText.Get("当前不能公开此服"); return; }
             if (Unavailable() is { } reason) { HostStatus = reason; return; }
             // Keep our own validated copy. Never serialize a game or server config.
             if (!PublicRoomListing.TryDecode(PublicRoomListing.Encode(info), out var room))
             {
-                HostStatus = "请检查公网地址和端口";
+                HostStatus = RimText.Get("请检查公网地址和端口");
                 return;
             }
 
-            HostStatus = "正在登记到 Steam 列表…";
+            HostStatus = RimText.Get("正在登记到 Steam 列表…");
             _listing = new Listing(room);
             Api.Create(_listing);
         }
-        catch (Exception) { Withdraw("Steam 登记失败，仍可直连"); }
+        catch (Exception) { Withdraw(RimText.Get("Steam 登记失败，仍可直连")); }
     }
 
     internal static void Stop() => Withdraw("");
@@ -82,34 +82,34 @@ internal static class SteamRoomDirectory
         if (_listing == null && _query == null) return;
         long now = Environment.TickCount64;
         if (_query is { } query && now >= query.Deadline)
-            Finish(query, [], "Steam 搜索超时，请刷新重试");
+            Finish(query, [], RimText.Get("Steam 搜索超时，请刷新重试"));
         if (_listing is not { } listing) return;
         try
         {
             if (!RimSphereRuntime.CanAdvertiseRoom) { Stop(); return; }
             if (listing.Lobby == 0)
             {
-                if (now >= listing.Deadline) Withdraw("Steam 登记超时，请重试");
+                if (now >= listing.Deadline) Withdraw(RimText.Get("Steam 登记超时，请重试"));
                 return;
             }
             if (now < listing.CheckAt) return;
             listing.CheckAt = now + 3000;
             if (!SteamManager.Initialized || !Api.Refresh(listing))
-                Withdraw("Steam 列表已断开，请重新登记");
+                Withdraw(RimText.Get("Steam 列表已断开，请重新登记"));
         }
-        catch (Exception) { Withdraw("Steam 列表不可用，仍可直连"); }
+        catch (Exception) { Withdraw(RimText.Get("Steam 列表不可用，仍可直连")); }
     }
 
     internal static void Search(Action<List<LanServerBeacon>, string> complete)
     {
-        if (_query is { } older) Finish(older, [], "已重新搜索");
+        if (_query is { } older) Finish(older, [], RimText.Get("已重新搜索"));
         var query = _query = new Query(complete);
         try
         {
             if (Unavailable() is { } reason) { Finish(query, [], reason); return; }
             Api.Request(query);
         }
-        catch (Exception) { Finish(query, [], "Steam 列表不可用，可用局域网或直连"); }
+        catch (Exception) { Finish(query, [], RimText.Get("Steam 列表不可用，可用局域网或直连")); }
     }
 
     private static void Finish(Query query, List<LanServerBeacon> rooms, string status)
@@ -131,13 +131,13 @@ internal static class SteamRoomDirectory
             // The dispatcher retains each result until completion. Never cancel
             // it on Stop or timeout: a late success still needs LeaveLobby.
             var call = SteamMatchmaking.CreateLobby(ELobbyType.k_ELobbyTypePrivate, 2);
-            if (call == SteamAPICall_t.Invalid) { Withdraw("Steam 登记失败，仍可直连"); return; }
+            if (call == SteamAPICall_t.Invalid) { Withdraw(RimText.Get("Steam 登记失败，仍可直连")); return; }
             var callback = CallResult<LobbyCreated_t>.Create((result, failed) =>
             {
                 ulong id = result.m_ulSteamIDLobby;
                 if (failed || result.m_eResult != EResult.k_EResultOK || id == 0)
                 {
-                    if (_listing == listing) Withdraw("Steam 登记失败，仍可直连");
+                    if (_listing == listing) Withdraw(RimText.Get("Steam 登记失败，仍可直连"));
                     return;
                 }
                 if (_listing != listing) { Leave(id); return; }
@@ -151,12 +151,12 @@ internal static class SteamRoomDirectory
                         !SteamMatchmaking.SetLobbyData(lobby, PublicRoomListing.MarkerKey, PublicRoomListing.MarkerValue) ||
                         !SteamMatchmaking.SetLobbyType(lobby, ELobbyType.k_ELobbyTypePublic))
                     {
-                        Withdraw("未能公开到 Steam 列表，请重试");
+                        Withdraw(RimText.Get("未能公开到 Steam 列表，请重试"));
                         return;
                     }
-                    HostStatus = "已登记到 Steam 列表";
+                    HostStatus = RimText.Get("已登记到 Steam 列表");
                 }
-                catch (Exception) { Withdraw("Steam 登记失败，仍可直连"); }
+                catch (Exception) { Withdraw(RimText.Get("Steam 登记失败，仍可直连")); }
             });
             callback.Set(call);
         }
@@ -202,13 +202,13 @@ internal static class SteamRoomDirectory
             SteamMatchmaking.AddRequestLobbyListDistanceFilter(ELobbyDistanceFilter.k_ELobbyDistanceFilterWorldwide);
             SteamMatchmaking.AddRequestLobbyListResultCountFilter(Limit);
             var call = SteamMatchmaking.RequestLobbyList();
-            if (call == SteamAPICall_t.Invalid) { Finish(query, [], "Steam 搜索失败"); return; }
+            if (call == SteamAPICall_t.Invalid) { Finish(query, [], RimText.Get("Steam 搜索失败")); return; }
             var callback = CallResult<LobbyMatchList_t>.Create((result, failed) =>
             {
                 if (_query != query) return;
                 if (failed || Environment.TickCount64 >= query.Deadline)
                 {
-                    Finish(query, [], "Steam 搜索失败，请刷新重试");
+                    Finish(query, [], RimText.Get("Steam 搜索失败，请刷新重试"));
                     return;
                 }
                 var rooms = new List<LanServerBeacon>();
@@ -225,8 +225,8 @@ internal static class SteamRoomDirectory
                         rooms.Add(room);
                     }
                 }
-                catch (Exception) { Finish(query, [], "Steam 列表读取失败"); return; }
-                Finish(query, rooms, rooms.Count == 0 ? "Steam 未找到公开服务器" : $"Steam 找到 {rooms.Count} 个服务器");
+                catch (Exception) { Finish(query, [], RimText.Get("Steam 列表读取失败")); return; }
+                Finish(query, rooms, rooms.Count == 0 ? RimText.Get("Steam 未找到公开服务器") : string.Format(RimText.Get("Steam 找到 {0} 个服务器"), rooms.Count));
             });
             query.Callback = callback;
             callback.Set(call);

@@ -33,22 +33,25 @@ try
     foreach (var p in runs)
     {
         bool manual = mode == "serve";
+        string? session = manual ? args.ElementAtOrDefault(2) : null;
+        if (session != null && !Directory.Exists(session)) throw new DirectoryNotFoundException(session);
+        bool fixedPorts = manual && session == null;
         await using var server = new RimSphereServerHost(new ServerConfig
         {
-            BindAddress = "127.0.0.1", Port = manual ? 35770 : 0, MaxPlayers = 2,
+            BindAddress = "127.0.0.1", Port = fixedPorts ? 35770 : 0, MaxPlayers = 2,
             DatabasePath = ":memory:", EnableLanDiscovery = false, EnforceModPolicy = manual,
             ServerName = "本机双端测试", ServerDescription = "本机弱网模拟测试房间",
             EnableMotionPreview = true
         }, _ => { }, sessionOnlySettlements: true);
         server.Start();
         await using var link = new LoopbackLink(server.BoundPort, p.Delay, p.Jitter, p.Loss, p.Kbps,
-            listenPort: manual ? 35771 : 0);
+            listenPort: fixedPorts ? 35771 : 0);
         Console.WriteLine($"[{p.Name}] 单向 {p.Delay} ± {p.Jitter} ms，快传丢包 {p.Loss}%，" +
             (p.Kbps == 0 ? "不限速" : $"限速 {p.Kbps} kbit/s"));
         if (manual)
         {
-            string? session = args.ElementAtOrDefault(2);
-            if (session != null && !Directory.Exists(session)) throw new DirectoryNotFoundException(session);
+            if (session != null)
+                File.WriteAllLines(Path.Combine(session, "ports.txt"), [server.BoundPort.ToString(), link.Port.ToString()]);
             Console.WriteLine($"房主直连 127.0.0.1:{server.BoundPort}    队友走模拟网络 127.0.0.1:{link.Port}");
             if (session == null) Console.WriteLine("按 G 模拟 1.75 秒下行中断，按 Q 退出测试。请先让两个游戏断开连接。");
             else stop.CancelAfter(TimeSpan.FromMinutes(8));

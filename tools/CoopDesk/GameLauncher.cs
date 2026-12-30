@@ -20,20 +20,24 @@ internal sealed class GameLauncher
     private readonly SemaphoreSlim gate = new(1, 1);
     private Process? ownerGame, friendGame;
     private string? activeGame;
-    private bool activeFull;
+    private ModLaunchMode activeMode;
 
     public string GameDir { get; set; } = @"D:\SteamLibrary\steamapps\common\RimWorld";
     public string? RunPath { get; private set; }
     public bool OwnerRunning => Running(ownerGame);
     public bool FriendRunning => Running(friendGame);
+    public string DailyConfigDir => Daily;
     public int ActiveCount
     {
         get
         {
-            try { return ReadList(File.ReadAllBytes(Path.Combine(Daily, "ModsConfig.xml"))).Length; }
+            try { return ModProfileBuilder.ReadActiveIds(File.ReadAllBytes(Path.Combine(Daily, "ModsConfig.xml"))).Length; }
             catch { return 0; }
         }
     }
+
+    public ModProfilePreview PreviewMode(ModLaunchMode mode) =>
+        ModProfileBuilder.BuildPreview(mode, GameDir, Daily);
 
     private static bool Running(Process? game)
     {
@@ -41,7 +45,7 @@ internal sealed class GameLauncher
         catch (InvalidOperationException) { return false; }
     }
 
-    public async Task StartAsync(bool full, bool owner, bool friend, CancellationToken token)
+    public async Task StartAsync(ModLaunchMode mode, bool owner, bool friend, CancellationToken token)
     {
         if (!owner && !friend) return;
         await gate.WaitAsync(token);
@@ -51,16 +55,20 @@ internal sealed class GameLauncher
             if (!File.Exists(Path.Combine(game, "RimWorld.exe")) ||
                 !File.Exists(Path.Combine(game, @"Mods\RimSphere\1.7\Assemblies\RimSphere.dll")))
                 throw new InvalidOperationException("请检查游戏目录和星环共境的安装位置。");
+            int launchModCount;
             if (OwnerRunning || FriendRunning)
             {
-                if (full != activeFull || !StringComparer.OrdinalIgnoreCase.Equals(activeGame, game))
-                    throw new InvalidOperationException("补开游戏时请保持相同的模组和游戏目录。两端都退出后可以切换。");
+                if (mode != activeMode || !StringComparer.OrdinalIgnoreCase.Equals(activeGame, game))
+                    throw new InvalidOperationException("补开游戏时请保持相同的模组模式和游戏目录。两端都退出后可以切换。");
+                launchModCount = mode == ModLaunchMode.Minimal ? 3 : 120;
             }
             else
             {
-                RunPath = await Task.Run(() => CreateRun(full, token), token);
+                var created = await Task.Run(() => CreateRun(mode, game, token), token);
+                RunPath = created.RunPath;
+                launchModCount = created.ModCount;
                 activeGame = game;
-                activeFull = full;
+                activeMode = mode;
             }
             token.ThrowIfCancellationRequested();
             bool startOwner = owner && !OwnerRunning;
@@ -72,7 +80,8 @@ internal sealed class GameLauncher
             }
             if (startOwner && startFriend)
             {
-                await Task.Delay(TimeSpan.FromSeconds(full ? 12 : 3), token);
+                int waitSeconds = launchModCount <= 20 ? 3 : launchModCount <= 100 ? 6 : 12;
+                await Task.Delay(TimeSpan.FromSeconds(waitSeconds), token);
                 if (!OwnerRunning) throw new InvalidOperationException("房主启动后已退出，请查看测试目录下的 Owner\\output.log。");
             }
             if (startFriend)
@@ -96,14 +105,6 @@ internal sealed class GameLauncher
         }
     }
 
-    private static string[] ReadList(byte[] data)
-    {
-        using var stream = new MemoryStream(data);
-        using var reader = XmlReader.Create(stream, new XmlReaderSettings { DtdProcessing = DtdProcessing.Prohibit });
-        return XDocument.Load(reader).Element("ModsConfigData")?.Element("activeMods")?.Elements("li")
-            .Select(x => x.Value.Trim()).Where(x => x.Length > 0).ToArray() ?? [];
-    }
-
     // Copy only the five audio sliders. Never import save paths or identity settings.
     private static string AudioPreferences()
     {
@@ -123,23 +124,15 @@ internal sealed class GameLauncher
         catch (Exception e) when (e is IOException or UnauthorizedAccessException or XmlException) { return ""; }
     }
 
-    private static string CreateRun(bool full, CancellationToken token)
+    private static (string RunPath, int ModCount) CreateRun(ModLaunchMode mode, string gameDir, CancellationToken token)
     {
-        byte[] list;
-        if (full)
-        {
-            list = File.ReadAllBytes(Path.Combine(Daily, "ModsConfig.xml"));
-            var ids = ReadList(list);
-            if (!ids.Contains("rimsphere.multiplayer", StringComparer.OrdinalIgnoreCase) ||
-                !ids.Contains("brrainz.harmony", StringComparer.OrdinalIgnoreCase))
-                throw new InvalidOperationException("日常配置缺少星环共境或 Harmony。未启用精简配置。");
-        }
-        else list = Encoding.UTF8.GetBytes(Minimal);
+        byte[] list = ModProfileBuilder.BuildModsConfigXml(mode, gameDir, Daily, out var preview);
 
         var run = Path.Combine(Lab, $"Play-{DateTime.Now:yyyyMMdd-HHmmss-fff}-{Guid.NewGuid():N}");
         if (run.Contains('=') || Directory.Exists(run))
             throw new InvalidOperationException("无法新建独立测试目录，请检查目录名称中是否包含等号。");
         var audio = AudioPreferences();
+        bool copyPrefs = mode != ModLaunchMode.Minimal;
         foreach (var role in new[] { "Owner", "Friend" })
         {
             token.ThrowIfCancellationRequested();
@@ -147,7 +140,7 @@ internal sealed class GameLauncher
             var config = Path.Combine(run, role, "Config");
             Directory.CreateDirectory(config);
             File.WriteAllBytes(Path.Combine(config, "ModsConfig.xml"), list);
-            if (full) CopyPreferences(config, token);
+            if (copyPrefs) CopyPreferences(config, token);
             File.WriteAllText(Path.Combine(config, "Prefs.xml"), $"""
                 <?xml version="1.0" encoding="utf-8"?>
                 <PrefsData>
@@ -170,7 +163,7 @@ internal sealed class GameLauncher
                 </SettingsBlock>
                 """);
         }
-        return run;
+        return (run, preview.ActiveIds.Count);
     }
 
     private static void CopyPreferences(string config, CancellationToken token)
@@ -202,25 +195,6 @@ internal sealed class GameLauncher
             File.WriteAllBytes(Path.Combine(destination, Path.GetFileName(source)), data);
         }
     }
-
-    private const string Minimal = """
-        <?xml version="1.0" encoding="utf-8"?>
-        <ModsConfigData>
-          <version>1.7.5041 rev1065</version>
-          <activeMods>
-            <li>brrainz.harmony</li>
-            <li>ludeon.rimworld</li>
-            <li>rimsphere.multiplayer</li>
-          </activeMods>
-          <knownExpansions>
-            <li>ludeon.rimworld.royalty</li>
-            <li>ludeon.rimworld.ideology</li>
-            <li>ludeon.rimworld.biotech</li>
-            <li>ludeon.rimworld.anomaly</li>
-            <li>ludeon.rimworld.odyssey</li>
-          </knownExpansions>
-        </ModsConfigData>
-        """;
 
     // Let the game own real log handles so it can outlive the desktop tool.
     // Restrict inheritance to these three handles, including when another thread is busy.

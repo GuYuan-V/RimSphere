@@ -58,13 +58,12 @@ internal static partial class ReplicaPawnSync
                     typeof(MinifiedThing).IsAssignableFrom(def.thingClass)) continue;
                 var stuff = def.MadeFromStuff ? DefDatabase<ThingDef>.GetNamedSilentFail(item.Stuff) ??
                     GenStuff.DefaultStuffFor(def) : null;
-                t = ThingMaker.MakeThing(def, stuff);
+                t = ReplicaItemSync.MakeDisplayThing(def, stuff);
             }
             inventoryChanged |= t.stackCount != item.Count;
             t.stackCount = item.Count;
             if (t.def.useHitPoints && item.HitPoints > 0 && t.HitPoints != item.HitPoints) t.HitPoints = item.HitPoints;
-            if (item.Quality <= 6 && t.TryGetComp<CompQuality>() is { } quality && (byte)quality.Quality != item.Quality)
-                quality.SetQuality((QualityCategory)item.Quality, null);
+            ReplicaItemSync.ApplyDisplayQuality(t, item.Quality);
             switch (item.Slot)
             {
                 case ReplicaHeldSlot.Apparel when t is Apparel apparel && pawn.apparel != null:
@@ -140,6 +139,7 @@ internal static partial class ReplicaPawnSync
         ApplyEquipment(binding, row);
     }
 
+    // Restore injuries against the matching body parts.
     private static void ApplyHealth(Binding binding, ReplicaPawnDetails row, bool corpse = false)
     {
         var p = binding.Pawn;

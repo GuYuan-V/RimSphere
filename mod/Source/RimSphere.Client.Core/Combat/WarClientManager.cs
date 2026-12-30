@@ -69,10 +69,22 @@ public static class WarClientManager
         return false;
     }
 
+    // Captured invaders keep their record for ransom. The record alone must
+    // never grant control, sight or a combat AI after capture or recruitment.
+    internal static bool IsDeployedInvader(Pawn pawn) =>
+        pawn.Spawned && !pawn.Dead && !pawn.IsPrisoner && !pawn.IsSlaveOfColony && pawn.Faction != Faction.OfPlayer;
+
+    internal static bool TryGetDeployedInvader(Pawn pawn, out ActiveInvaderRecord record) =>
+        TryGetInvader(pawn.thingIDNumber, out record) && IsDeployedInvader(pawn);
+
+    internal static bool CanCommandInvader(Pawn pawn) =>
+        IsDeployedInvader(pawn) && !pawn.Downed && !pawn.InMentalState;
+
     public static bool SetInvaderDrafted(Pawn pawn, bool drafted)
     {
-        if (pawn == null || !TryGetInvader(pawn.thingIDNumber, out var rec))
+        if (pawn == null || !CanCommandInvader(pawn) || !TryGetInvader(pawn.thingIDNumber, out var rec))
             return false;
+        if (rec.Drafted == drafted) return true;
         rec.Drafted = drafted;
         if (pawn.drafter != null)
             pawn.drafter.FireAtWill = rec.FireAtWill;
@@ -82,13 +94,15 @@ public static class WarClientManager
 
     public static bool SetInvaderFireAtWill(Pawn pawn, bool fireAtWill)
     {
-        if (pawn == null || !TryGetInvader(pawn.thingIDNumber, out var rec))
+        if (pawn == null || !CanCommandInvader(pawn) || !TryGetInvader(pawn.thingIDNumber, out var rec))
             return false;
+        if (rec.FireAtWill == fireAtWill) return true;
         rec.FireAtWill = fireAtWill;
         if (pawn.drafter != null)
             pawn.drafter.FireAtWill = fireAtWill;
-        if (rec.Drafted && pawn.jobs?.curJob?.def is { } jd && (jd == JobDefOf.Wait || jd == JobDefOf.Wait_Combat))
-            pawn.jobs.StopAll(ifLayingKeepLaying: false);
+        if (rec.Drafted && pawn.jobs?.curJob is { playerForced: false, def: var jd } &&
+            (jd == JobDefOf.Wait || jd == JobDefOf.Wait_Combat))
+            pawn.jobs.EndCurrentJob(JobCondition.InterruptForced);
         return true;
     }
 
@@ -102,10 +116,10 @@ public static class WarClientManager
             if (!string.Equals(rec.AttackerPlayerId, attackerPlayerId, StringComparison.OrdinalIgnoreCase))
                 continue;
 
-            ids.Add(rec.LocalThingId);
             Pawn? p = map.mapPawns?.AllPawnsSpawned?.FirstOrDefault(x => x.thingIDNumber == rec.LocalThingId);
-            if (p != null && p.Spawned && !p.Dead)
+            if (p != null && IsDeployedInvader(p))
             {
+                ids.Add(rec.LocalThingId);
                 var pos = p.DrawPos;
                 obs.Add(new FogOfWarFilter.ObserverPos(pos.x, pos.z));
             }
@@ -114,68 +128,37 @@ public static class WarClientManager
         return (ids, obs);
     }
 
-    public static bool LaunchWarAttack(SettlementInfoDto target, List<Pawn> squad)
-    {
-        if (!RimSphereRuntime.IsConnected || squad.Count == 0) return false;
-        Map? home = Find.Maps?.FirstOrDefault(m => m.IsPlayerHome && !ReplicaClientManager.IsReplicaMap(m));
-        if (home == null) return false;
-
-        try
-        {
-            var pawnUids = squad.Select(p => $"{RimSphereRuntime.LocalPlayerId}_p_{p.thingIDNumber}").ToList();
-            byte[] packed = ScribeTransferPacker.PackPawns(squad, out int mv, out string summary);
-            string nonce = Guid.NewGuid().ToString("N");
-            string backupB64 = Convert.ToBase64String(packed);
-
-            var comp = Current.Game.GetComponent<RimSphereGameComponent>();
-            for (int i = 0; i < squad.Count; i++)
-            {
-                Pawn p = squad[i];
-                comp.AwayPawns.Add(new AwayPawnRecord
-                {
-                    PawnUid = pawnUids[i],
-                    DisplayName = p.LabelShortCap ?? "Raider",
-                    TargetPlayerId = target.OwnerPlayerId,
-                    TargetSettlementKey = target.SettlementKey,
-                    TargetColonyName = target.SettlementName,
-                    BackupPayloadBase64 = backupB64
-                });
-                if (p.Spawned) p.DeSpawn(DestroyMode.Vanish);
-            }
-
-            PawnTransferService.TrackPendingOutbound(nonce, TransferKind.WarAttackPawns, pawnUids, packed);
-            RimSphereRuntime.Transport.Send(new WarAttackRequestPacket
-            {
-                ClientNonce = nonce,
-                TargetPlayerId = target.OwnerPlayerId,
-                TargetSettlementKey = target.SettlementKey,
-                PawnUids = pawnUids,
-                DeclaredMarketValue = mv,
-                Summary = summary,
-                PayloadBlob = packed
-            });
-
-            Messages.Message($"正在向「{target.SettlementName}」发起在线实时进攻（{summary}）...", MessageTypeDefOf.ThreatBig, false);
-            return true;
-        }
-        catch (Exception ex)
-        {
-            Log.Error($"[RimSphere.War] LaunchWarAttack failed: {ex}");
-            Messages.Message($"发起进攻失败：{ex.Message}", MessageTypeDefOf.RejectInput, false);
-            return false;
-        }
-    }
+    public static bool LaunchWarAttack(SettlementInfoDto target, List<Pawn> squad) =>
+        squad.All(p => p.Spawned && ExchangeLedger.LocalMap(p.Map)) &&
+        LaunchLoadedWarAttack(target.OwnerPlayerId, target.SettlementKey, target.SettlementName, squad);
 
     public static bool LaunchLoadedWarAttack(string targetPlayerId, string targetSettlementKey, string targetColonyName, List<Pawn> squad)
     {
         if (!RimSphereRuntime.IsConnected || squad.Count == 0) return false;
         try
         {
-            var pawnUids = squad.Select(p => $"{RimSphereRuntime.LocalPlayerId}_p_{p.thingIDNumber}").ToList();
+            if (RimSphereRuntime.WaitingForSave || RimSphereRuntime.ActiveMode != PlayMode.Independent ||
+                ReplicaClientManager.ShouldIsolatePureCoopReplica || squad.Distinct().Count() != squad.Count ||
+                squad.Any(p => p.Dead || p.Faction != Faction.OfPlayer || PawnTransferService.TryGetGuestOwner(p.thingIDNumber, out _)))
+                return false;
+            var pawnUids = squad.Select(ExchangeLedger.PawnUid).ToList();
             byte[] packed = ScribeTransferPacker.PackPawns(squad, out int mv, out string summary);
             string nonce = Guid.NewGuid().ToString("N");
             string backupB64 = Convert.ToBase64String(packed);
 
+            if (packed.Length > ProtocolConstants.MaxControlPayloadBytes - 8192) return false;
+            if (!RimSphereRuntime.Transport.Send(new WarAttackRequestPacket
+            {
+                ClientNonce = nonce,
+                TargetPlayerId = targetPlayerId,
+                TargetSettlementKey = targetSettlementKey,
+                PawnUids = pawnUids,
+                DeclaredMarketValue = mv,
+                Summary = summary,
+                PayloadBlob = packed
+            })) return false;
+
+            PawnTransferService.TrackPendingOutbound(nonce, TransferKind.WarAttackPawns, pawnUids, packed);
             var comp = Current.Game.GetComponent<RimSphereGameComponent>();
             for (int i = 0; i < squad.Count; i++)
             {
@@ -187,37 +170,26 @@ public static class WarClientManager
                     TargetPlayerId = targetPlayerId,
                     TargetSettlementKey = targetSettlementKey,
                     TargetColonyName = targetColonyName,
-                    BackupPayloadBase64 = backupB64
+                    BackupIndex = i, BackupPayloadBase64 = backupB64
                 });
                 if (p.Spawned) p.DeSpawn(DestroyMode.Vanish);
                 if (Find.WorldPawns != null && Find.WorldPawns.Contains(p))
                     Find.WorldPawns.RemovePawn(p);
             }
 
-            PawnTransferService.TrackPendingOutbound(nonce, TransferKind.WarAttackPawns, pawnUids, packed);
-            RimSphereRuntime.Transport.Send(new WarAttackRequestPacket
-            {
-                ClientNonce = nonce,
-                TargetPlayerId = targetPlayerId,
-                TargetSettlementKey = targetSettlementKey,
-                PawnUids = pawnUids,
-                DeclaredMarketValue = mv,
-                Summary = summary,
-                PayloadBlob = packed
-            });
-
             Find.ColonistBar?.MarkColonistsDirty();
-            Messages.Message($"已向「{targetColonyName}」发射进攻部队（{summary}）！", MessageTypeDefOf.ThreatBig, false);
+            Messages.Message(string.Format(RimText.Get("已向「{0}」发射进攻部队（{1}）！"), targetColonyName, summary), MessageTypeDefOf.ThreatBig, false);
             return true;
         }
         catch (Exception ex)
         {
             Log.Error($"[RimSphere.War] LaunchLoadedWarAttack failed: {ex}");
-            Messages.Message($"发射进攻失败：{ex.Message}", MessageTypeDefOf.RejectInput, false);
+            Messages.Message(string.Format(RimText.Get("发射进攻失败：{0}"), ex.Message), MessageTypeDefOf.RejectInput, false);
             return false;
         }
     }
 
+    // Bind arriving attackers to the live battle.
     public static void OnInvadersDelivered(TransferDeliverPacket pkt)
     {
         Map? home = Find.Maps?.FirstOrDefault(m => m.IsPlayerHome && !ReplicaClientManager.IsReplicaMap(m));
@@ -265,7 +237,6 @@ public static class WarClientManager
                                      (!inv.RaceProps.Animal || !inv.RaceProps.packAnimal);
                 Job holdJob = JobMaker.MakeJob(canAutoAttack ? JobDefOf.Wait_Combat : JobDefOf.Wait);
                 holdJob.expiryInterval = 180;
-                holdJob.checkOverrideOnExpire = true;
                 inv.jobs?.StartJob(holdJob, JobCondition.InterruptForced);
                 spawned.Add(inv);
             }
@@ -275,15 +246,16 @@ public static class WarClientManager
 
             ReplicaHostSampler.RefreshHostileSnapshotFor(pkt.FromPlayerId);
 
-            RimSphereRuntime.Transport.Send(new TransferAckPacket { TransferId = pkt.TransferId, Accepted = true });
+            DeliveryLedger.Confirm(pkt.TransferId);
             Find.LetterStack.ReceiveLetter(
-                $"【玩家进攻】{pkt.FromPlayerName} 攻打你的殖民地！",
-                $"敌对玩家 {pkt.FromPlayerName} 率领 {pkt.Summary} 已从地图边缘突入你的殖民地！\n交战期间无法暂停游戏，请立即组织防御。",
+                string.Format(RimText.Get("【玩家进攻】{0} 攻打你的殖民地！"), pkt.FromPlayerName),
+                string.Format(RimText.Get("敌对玩家 {0} 率领 {1} 已从地图边缘突入你的殖民地！\n交战期间无法暂停游戏，请立即组织防御。"), pkt.FromPlayerName, pkt.Summary),
                 LetterDefOf.ThreatBig,
-                new LookTargets(spawned));
+                new LookTargets(entry, home));
         }
         catch (Exception ex)
         {
+            if (DeliveryLedger.Received(pkt.TransferId)) return;
             Log.Error($"[RimSphere.War] OnInvadersDelivered failed: {ex}");
             RimSphereRuntime.Transport.Send(new TransferAckPacket { TransferId = pkt.TransferId, Accepted = false, Detail = ex.Message });
         }
@@ -304,9 +276,10 @@ public static class WarClientManager
             BattleId = ActiveBattle.BattleId,
             PawnUids = myAway
         });
-        Messages.Message("已发出战场撤离指令：存活且未倒地的出征人员与随行动物将携带背包战利品撤回本基地。", MessageTypeDefOf.NeutralEvent, false);
+        Messages.Message(RimText.Get("已发出战场撤离指令：存活且未倒地的出征人员与随行动物将携带背包战利品撤回本基地。"), MessageTypeDefOf.NeutralEvent, false);
     }
 
+    // Resolve retreat for the current encounter.
     public static void OnWarRetreatRequest(WarRetreatRequestPacket req)
     {
         if (ActiveBattle == null || !string.Equals(ActiveBattle.BattleId, req.BattleId, StringComparison.OrdinalIgnoreCase))
@@ -336,7 +309,7 @@ public static class WarClientManager
                 continue;
             }
 
-            if (p.Downed || p.IsPrisoner)
+            if (p.Downed || p.IsPrisoner || p.IsSlaveOfColony || p.Faction == Faction.OfPlayer)
             {
                 // Captured/downed invader stays for Prisoner Ransom!
                 capturedUids.Add(rec.PawnUid);
@@ -345,19 +318,13 @@ public static class WarClientManager
 
             extractedPawns.Add(p);
             extractedUids.Add(rec.PawnUid);
-            hosted.Remove(rec);
         }
 
         if (extractedPawns.Count > 0)
         {
             byte[] packed = ScribeTransferPacker.PackPawns(extractedPawns, out int mv, out string summary);
-            foreach (var p in extractedPawns)
-            {
-                try { Verse.AI.Group.LordUtility.GetLord(p)?.RemovePawn(p); } catch { }
-                if (p.Spawned) p.DeSpawn(DestroyMode.Vanish);
-            }
-
-            RimSphereRuntime.Transport.Send(new TransferPreparePacket
+            if (packed.Length > ProtocolConstants.MaxControlPayloadBytes - 8192 ||
+                !RimSphereRuntime.Transport.Send(new TransferPreparePacket
             {
                 ClientNonce = Guid.NewGuid().ToString("N"),
                 Kind = TransferKind.PawnReturn,
@@ -365,9 +332,19 @@ public static class WarClientManager
                 TargetSettlementKey = ActiveBattle.TargetSettlementKey,
                 PawnUids = extractedUids,
                 DeclaredMarketValue = mv,
-                Summary = $"战后撤回：{summary}",
+                Summary = string.Format(RimText.Get("战后撤回：{0}"), summary),
                 PayloadBlob = packed
-            });
+            }))
+            {
+                Messages.Message(RimText.Get("返程申请无法发出，请恢复连接后重试。"), MessageTypeDefOf.RejectInput, false);
+                return;
+            }
+            hosted.RemoveAll(h => extractedUids.Contains(h.PawnUid));
+            foreach (var p in extractedPawns)
+            {
+                try { Verse.AI.Group.LordUtility.GetLord(p)?.RemovePawn(p); } catch { }
+                if (p.Spawned) p.DeSpawn(DestroyMode.Vanish);
+            }
         }
 
         RimSphereRuntime.Transport.Send(new WarSettlementReportPacket
@@ -377,7 +354,7 @@ public static class WarClientManager
             ExtractedPawnUids = extractedUids,
             DeadPawnUids = deadUids,
             CapturedPawnUids = capturedUids,
-            Summary = $"战报：成功撤回 {extractedUids.Count} 个单位 · 倒地/被俘无法撤离 {capturedUids.Count} 个单位 · 阵亡 {deadUids.Count} 个单位"
+            Summary = string.Format(RimText.Get("战报：成功撤回 {0} 个单位 · 倒地/被俘无法撤离 {1} 个单位 · 阵亡 {2} 个单位"), extractedUids.Count, capturedUids.Count, deadUids.Count)
         });
     }
 
@@ -435,7 +412,7 @@ public static class WarClientManager
         }
         catch (Exception ex)
         {
-            Messages.Message($"生成俘虏赎回单失败：{ex.Message}", MessageTypeDefOf.RejectInput, false);
+            Messages.Message(string.Format(RimText.Get("生成俘虏赎回单失败：{0}"), ex.Message), MessageTypeDefOf.RejectInput, false);
             return false;
         }
     }
@@ -451,7 +428,7 @@ public static class WarClientManager
             .Sum(t => t.stackCount);
         if (silver < offer.RansomSilver)
         {
-            Messages.Message($"信标范围内白银不足（需 {offer.RansomSilver}，当前 {silver}）。", MessageTypeDefOf.RejectInput, false);
+            Messages.Message(string.Format(RimText.Get("信标范围内白银不足（需 {0}，当前 {1}）。"), offer.RansomSilver, silver), MessageTypeDefOf.RejectInput, false);
             return false;
         }
 
@@ -466,7 +443,7 @@ public static class WarClientManager
 
     public static void OnWarBattleStatus(WarBattleStatusPacket status)
     {
-        Messages.Message($"【星环战报】{status.Summary}", MessageTypeDefOf.ThreatBig, false);
+        Messages.Message(string.Format(RimText.Get("【星环战报】{0}"), status.Summary), MessageTypeDefOf.ThreatBig, false);
 
         if (status.Phase is WarBattlePhase.Active or WarBattlePhase.DefenderDisconnectedGrace or WarBattlePhase.AttackerDisconnectedGrace)
         {
@@ -483,7 +460,7 @@ public static class WarClientManager
             // Defender combat-logged -> restore attacker's squad cleanly from departure backup!
             PawnTransferService.RestoreAwayPawnsFromBackupLocally(
                 status.TargetSettlementKey,
-                "防守方战斗中断线判负，出征小人已按出发快照安全归队。");
+                RimText.Get("防守方战斗中断线判负，出征小人已按出发快照安全归队。"));
         }
         else if (iAmAttacker && status.DeadPawnUids.Count > 0)
         {

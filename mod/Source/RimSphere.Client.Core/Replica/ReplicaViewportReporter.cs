@@ -12,10 +12,11 @@ internal sealed class ReplicaViewportReporter(string key, uint snapshot)
     private bool _warned;
     private bool _enabled = true;
     internal string Status => !_enabled
-        ? (_sent.IsEmpty ? "已关闭，使用全图" : "正在请求全图更新")
-        : _sent.IsEmpty ? "已开启，暂未上报视野" :
-            $"已上报 {_sent.Width} × {_sent.Height} 格，房主按队友视野合并更新";
+        ? (_sent.IsEmpty ? RimText.Get("已关闭，使用全图") : RimText.Get("正在请求全图更新"))
+        : _sent.IsEmpty ? RimText.Get("已开启，暂未上报视野") :
+            string.Format(RimText.Get("已上报 {0} × {1} 格，房主按队友视野合并更新"), _sent.Width, _sent.Height);
 
+    // Report the visible region when the camera changes.
     internal void Tick(bool ready)
     {
         long now = Environment.TickCount64;

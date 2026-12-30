@@ -69,6 +69,12 @@ internal static partial class Trial
         {
             var comp = battery.GetComp<CompPowerBattery>();
             comp.SetStoredEnergyPct(.5f);
+            var compFields = typeof(Viewer).Assembly.GetType("RimSphere.Client.Compat.ComponentFields", true)!;
+            var fields = new ReplicaFields();
+            AccessTools.Method(compFields, "Capture").Invoke(null, [map, fields, true]);
+            var slot = battery.AllComps.IndexOf(comp);
+            SingleAssert("MOD_COMPONENT_SCAN", fields.Components.Any(c => c.Id == battery.thingIDNumber &&
+                c.Slot == slot && c.Values.Length == 1 && c.Values[0] == BitConverter.SingleToInt32Bits(comp.StoredEnergy)));
             map.powerNetManager.UpdatePowerNetsAndConnections_First();
             var events = WorkSample(map);
             var row = events.Single(e => e.Kind == MapDeltaEventKind.PowerDevice && e.ThingId == battery.thingIDNumber);
@@ -105,6 +111,33 @@ internal static partial class Trial
         SingleAssert("MIRROR_DIG_RESTORE", map.designationManager.DesignationAt(cell, DesignationDefOf.Mine) != null);
         Receive(new() { Kind = MapDeltaEventKind.MiningPage });
         SingleAssert("MIRROR_DIG_CLEAR", map.designationManager.DesignationAt(cell, DesignationDefOf.Mine) == null);
+        const int stockId = 360015;
+        Receive(new() { Kind = MapDeltaEventKind.ThingSpawned, ThingId = stockId, DefName = "Silver",
+            IntValue = 75, CellX = 12, CellZ = 13 });
+        var coins = OpsResolve(stockId)!;
+        void Stack(int count, string defName = "Silver") => Receive(new()
+            { Kind = MapDeltaEventKind.ThingUpdated, ThingId = stockId, DefName = defName, IntValue = count });
+        SingleAssert("MIRROR_SILVER_SPAWN", coins.stackCount == 75);
+        Stack(1);
+        Stack(1);
+        SingleAssert("MIRROR_SILVER_SINGLE", coins.stackCount == 1);
+        Stack(42);
+        Stack(0);
+        Stack(19, "WoodLog");
+        Stack(int.MaxValue);
+        SingleAssert("MIRROR_SILVER_MERGE_AND_GUARDS", coins.stackCount == 42);
+        var reconcile = AccessTools.Method(typeof(Viewer), "ReconcileItem");
+        var row = new ReplicaItems.Row(stockId, "Silver", "", 12, 13, 0, 31, -1, 0);
+        reconcile.Invoke(null, [map, row]);
+        SingleAssert("MIRROR_SILVER_RECONCILE", coins.Spawned && coins.stackCount == 31 && OpsResolve(stockId) == coins);
+        coins.DeSpawn();
+        var pocket = colonist.inventory.innerContainer;
+        SingleAssert("MIRROR_SILVER_STOW", pocket.TryAdd(coins, false));
+        reconcile.Invoke(null, [map, row with { Count = 5 }]);
+        SingleAssert("MIRROR_SILVER_HELD_PROTECTED", !coins.Spawned && pocket.Contains(coins) && coins.stackCount == 31);
+        pocket.Remove(coins);
+        coins.Destroy();
+        Receive(new() { Kind = MapDeltaEventKind.ThingDespawned, ThingId = stockId });
         const int lampId = 360002, cableId = 360003, batteryId = 360004;
         Building Spawn(string def, int id, ushort x)
         {
@@ -198,17 +231,47 @@ internal static partial class Trial
         SingleAssert("MIRROR_GRID_TOTALS", text.Contains("10277") && text.Contains("4794"));
         SingleAssert("MIRROR_BATTERY_CHARGE", Math.Abs(battery.GetComp<CompPowerBattery>().StoredEnergy - 120) < 0.1f);
         var alert = new RemoteAlertDto { Label = "Target" };
+        // Mirror the beginning of a new right panel. Other alert mods may
+        // already have populated the previous list and its target indices.
+        AccessTools.Method(WorkType("ReplicaAlertNavigation"), "BeginPanel").Invoke(null, null);
+        Viewer.SyncedHostAlerts.Clear();
         Viewer.SyncedHostAlerts.Add(alert);
         Receive(new() { Kind = MapDeltaEventKind.AlertTarget, ThingId = remote, IntValue = 0 });
         Receive(new() { Kind = MapDeltaEventKind.AlertTarget, ThingId = batteryId, IntValue = 0 });
         var jump = AccessTools.Method(WorkType("ReplicaAlertNavigation"), "Jump");
+        var discoveries = ModsConfig.IsActive("ferny.discoveries") ? DiscoverySnapshot() : null;
         jump.Invoke(null, [map, alert]);
         SingleAssert("MIRROR_ALERT_PAWN", Find.Selector.IsSelected(colonist));
         jump.Invoke(null, [map, alert]);
+        if (!Find.Selector.IsSelected(battery))
+            Log($"ALERT_SELECTION map={map == Find.CurrentMap} spawned={battery.Spawned} selectable={battery.def.selectable} fog={battery.Position.Fogged(map)} selected={Find.Selector.SingleSelectedThing?.def?.defName}");
         SingleAssert("MIRROR_ALERT_CYCLE", Find.Selector.IsSelected(battery));
+        if (discoveries != null)
+        {
+            SingleAssert("MIRROR_DISCOVERIES_UNCHANGED", discoveries.SetEquals(DiscoverySnapshot()));
+            SingleAssert("MIRROR_DISCOVERIES_SELECTION", Find.Selector.SingleSelectedThing == battery);
+        }
         Find.Selector.ClearSelection();
         Viewer.SyncedHostAlerts.Clear();
         foreach (var id in new[] { lampId, cableId, batteryId, doorId, heaterId, coolerId })
             Receive(new() { Kind = MapDeltaEventKind.ThingDespawned, ThingId = id });
+    }
+
+    // Compare the actual mod's persistent records and pending reselection.
+    // Never pre-discover the target, dismiss its popup or select it ourselves.
+    private static HashSet<(string Field, string Value)> DiscoverySnapshot()
+    {
+        var tracker = AccessTools.TypeByName("Discoveries.DiscoveryTracker");
+        var state = new HashSet<(string, string)>();
+        foreach (var key in new[] { "discoveredThingDefNames", "discoveredXenotypeDefNames",
+                     "discoveredCustomXenotypes", "discoveredResearchProjectDefNames", "discoveredFactionDefNames" })
+        {
+            var entries = (IEnumerable<string>)AccessTools.Field(tracker, key).GetValue(null)!;
+            foreach (string value in entries) state.Add((key, value));
+        }
+        var queue = AccessTools.TypeByName("Discoveries.DiscoveryQueue");
+        if (AccessTools.Field(queue, "thingToReselect").GetValue(null) is Thing target)
+            state.Add(("pending", target.ThingID));
+        return state;
     }
 }

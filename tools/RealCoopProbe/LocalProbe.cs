@@ -33,6 +33,14 @@ public sealed class LocalProbe : Mod
 internal static partial class Trial
 {
     private static bool owner, connected, joined, approved, exiting;
+    private static bool independent;
+    private static bool checkExchange, checkPods;
+    private static bool checkModMismatch, loggedManifest;
+    private const string ContainerMod = "andromeda.packablecontainers", AmmoMod = "ferny.progressionammunition";
+    private const string AmbrosiaMod = "frozensnowfox.growableambrosia";
+    private static string GuestOnlyMod = ContainerMod;
+    private static Map? originalHome;
+    private static PlayMode GuestMode => independent ? PlayMode.Independent : PlayMode.PureCoop;
     private static bool checkSession, checkLetters, createdBody, sawBody, returning;
     private static long returnedAt;
     private static string folder = "", run = "", endpoint = "";
@@ -40,11 +48,14 @@ internal static partial class Trial
     private static int steps, reports, frames;
     private static readonly Dictionary<Pawn, IntVec3> previous = new();
     private static long Now => Environment.TickCount64 - start;
+    private static long runTimeout = 420000;
 
     internal static void Begin(DirectoryInfo dir, bool isOwner)
     {
         folder = dir.FullName;
         run = dir.Parent!.FullName;
+        if (File.Exists(Path.Combine(run, "workshop.txt")))
+            runTimeout = File.Exists(Path.Combine(run, "check-single.flag")) ? 1750000 : 950000;
         if (File.Exists(Path.Combine(run, "check-single.flag")))
         {
             if (!isOwner || !dir.Parent.Name.StartsWith("Probe-", StringComparison.Ordinal) ||
@@ -55,6 +66,17 @@ internal static partial class Trial
         checkSession = dir.Parent.Name.StartsWith("Probe-", StringComparison.Ordinal) &&
             File.Exists(Path.Combine(run, "check-session.flag"));
         owner = isOwner;
+        checkBattle = dir.Parent.Name.StartsWith("Probe-", StringComparison.Ordinal) &&
+            File.Exists(Path.Combine(run, "check-battle.flag")) &&
+            Directory.EnumerateFiles(run, "check-*.flag").Count() == 1 &&
+            Environment.GetCommandLineArgs().Contains("-quicktest") == owner;
+        checkAlerts = dir.Parent.Name.StartsWith("Probe-", StringComparison.Ordinal) &&
+            File.Exists(Path.Combine(run, "check-alerts.flag")) &&
+            (!owner || Environment.GetCommandLineArgs().Contains("-quicktest"));
+        checkModMismatch = dir.Parent.Name.StartsWith("Probe-", StringComparison.Ordinal) &&
+            File.Exists(Path.Combine(run, "check-mod-mismatch.flag"));
+        if (checkModMismatch && File.Exists(Path.Combine(run, "check-ammo-mismatch.flag"))) GuestOnlyMod = AmmoMod;
+        else if (checkModMismatch && File.Exists(Path.Combine(run, "check-ambrosia-mismatch.flag"))) GuestOnlyMod = AmbrosiaMod;
         checkCargo = dir.Parent.Name.StartsWith("Probe-", StringComparison.Ordinal) &&
             File.Exists(Path.Combine(run, "check-cargo.flag")) &&
             (!owner || Environment.GetCommandLineArgs().Contains("-quicktest"));
@@ -67,10 +89,31 @@ internal static partial class Trial
         checkFullOps = !checkSession && dir.Parent.Name.StartsWith("Probe-", StringComparison.Ordinal) &&
             File.Exists(Path.Combine(run, "check-fullops.flag")) &&
             (!owner || Environment.GetCommandLineArgs().Contains("-quicktest"));
-        endpoint = owner ? "127.0.0.1:35770" : "127.0.0.1:35771";
+        checkUiParity = !checkSession && dir.Parent.Name.StartsWith("Probe-", StringComparison.Ordinal) &&
+            File.Exists(Path.Combine(run, "check-uiparity.flag")) &&
+            (!owner || Environment.GetCommandLineArgs().Contains("-quicktest"));
+        if (!checkSingle)
+        {
+            string[] ports = File.ReadAllLines(Path.Combine(run, "ports.txt"));
+            if (ports.Length != 2 || !ushort.TryParse(ports[owner ? 0 : 1], out var port) || port == 0)
+                throw new InvalidDataException("Invalid isolated test endpoints");
+            endpoint = "127.0.0.1:" + port;
+        }
+        checkCaravan = dir.Parent.Name.StartsWith("Probe-", StringComparison.Ordinal) &&
+            Environment.GetCommandLineArgs().Contains("-quicktest") && File.Exists(Path.Combine(run, "check-caravan.flag"));
+        checkExchange = dir.Parent.Name.StartsWith("Probe-", StringComparison.Ordinal) &&
+            Environment.GetCommandLineArgs().Contains("-quicktest") && File.Exists(Path.Combine(run, "check-exchange.flag"));
+        checkPods = dir.Parent.Name.StartsWith("Probe-", StringComparison.Ordinal) &&
+            Environment.GetCommandLineArgs().Contains("-quicktest") && File.Exists(Path.Combine(run, "check-pods.flag"));
+        independent = checkExchange || checkPods || checkCaravan || checkFullOps && Environment.GetCommandLineArgs().Contains("-quicktest") &&
+            File.Exists(Path.Combine(run, "check-independent.flag"));
         start = Environment.TickCount64;
         Log("begin role=" + dir.Name);
         var patch = new Harmony("rimsphere.localprobe");
+        if (checkBattle) { InstallBattleProbe(patch); MeasureTraffic(patch); }
+        if (checkSingle)
+            patch.Patch(AccessTools.Method(typeof(FleckManager), nameof(FleckManager.CreateFleck)),
+                postfix: new HarmonyMethod(typeof(Trial), nameof(CountLightning)));
         if (checkFullOps) AttachFullOpsHooks(patch);
         if (dir.Parent.Name.StartsWith("Probe-", StringComparison.Ordinal) &&
             File.Exists(Path.Combine(run, "check-forecast.flag")) &&
@@ -86,18 +129,32 @@ internal static partial class Trial
     }
 
     private static bool AllowConnect(string address, PlayMode mode) =>
-        !checkSingle && address == endpoint && mode == (owner ? PlayMode.Independent : PlayMode.PureCoop);
+        !checkSingle && address == endpoint && mode == (owner ? PlayMode.Independent : GuestMode);
 
     private static bool Approve(CoopJoinRequestPacket req)
     {
+        // Only automate the first approval. Resume requests go through the real
+        // owner's remembered visit and the server's membership check.
+        if (checkFullOps && approved) return true;
         var home = Current.Game?.GetComponent<RimSphereGameComponent>();
         if (!approved && owner && Client.IsConnected && home?.CoopOpen == true &&
             req.TargetSettlementKey == home.SettlementKey && req.RequesterName == "Guest" &&
             Client.Players.Count(p => p.Online && p.DisplayName == "Guest") == 1 &&
             Client.Players.Any(p => p.Online && p.DisplayName == "Guest" &&
-                p.PlayerId == req.RequesterPlayerId && p.Mode == PlayMode.PureCoop))
+                p.PlayerId == req.RequesterPlayerId && p.Mode == GuestMode))
         {
-            approved = Client.Transport.Send(new CoopJoinDecisionPacket
+            if (checkFullOps)
+            {
+                SeedArrivalGas(Find.CurrentMap);
+                var access = typeof(Client).Assembly.GetType("RimSphere.Client.UI.CoopAccess", true)!;
+                if (AccessTools.Method(access, "Request").Invoke(null, [req]) is not true) return false;
+                var editor = AccessTools.Inner(access, "Editor");
+                var popup = Find.WindowStack.Windows.Single(w => w.GetType() == editor);
+                approved = AccessTools.Method(editor, "Decide").Invoke(popup, [true, null]) is true;
+                AccessTools.Field(editor, "_answered").SetValue(popup, approved);
+                popup.Close(false);
+            }
+            else approved = Client.Transport.Send(new CoopJoinDecisionPacket
             {
                 TargetSettlementKey = req.TargetSettlementKey,
                 RequesterPlayerId = req.RequesterPlayerId, Approved = true,
@@ -114,6 +171,7 @@ internal static partial class Trial
     {
         long now = Now;
         if (exiting) return;
+        if (checkBattle && battleWindow != 0 && lastFrame != 0) battleFrameTimes.Add(now - lastFrame);
         if (lastFrame > 0) maxFrame = Math.Max(maxFrame, now - lastFrame);
         lastFrame = now;
         frames++;
@@ -121,7 +179,7 @@ internal static partial class Trial
         nextPoll = now + 50;
         try
         {
-            if (now > 420000) { Finish("timeout"); return; }
+            if (now > runTimeout) { Finish("timeout"); return; }
             if (File.Exists(Path.Combine(run, "stop.flag")) || File.Exists(Path.Combine(folder, "stop.flag")))
             { Finish("stop"); return; }
             if (owner && !checkSingle && File.Exists(Path.Combine(run, "Friend", "finished.flag")))
@@ -132,10 +190,59 @@ internal static partial class Trial
                 return;
             }
             bool playing = Current.ProgramState == ProgramState.Playing && Current.Game != null;
+            if (exchangeReload != null)
+            {
+                if (playing && Find.CurrentMap != null && Find.CurrentMap != exchangeReload) VerifyReceiptReload(Find.CurrentMap);
+                return;
+            }
+            if (reloadingHome)
+            {
+                if (!playing || Find.CurrentMap == originalHome) return;
+                var home = Find.CurrentMap;
+                var secondary = Find.Maps.SingleOrDefault(m => m.Tile.tileId == expectedSecondTile && m.IsPlayerHome);
+                if (Viewer.HasActiveReplica || Find.Maps.Count != 2 || home?.IsPlayerHome != true ||
+                    secondary == null || secondary.listerThings.ThingsOfDef(ThingDefOf.Gold).Sum(t => t.stackCount) != secondGold ||
+                    home.Tile.tileId != expectedHomeTile || Current.Game!.GetComponent<RimSphereGameComponent>().SaveGuid != expectedGuid ||
+                    !home.mapPawns.FreeColonistsSpawned.Select(p => p.thingIDNumber).OrderBy(x => x).SequenceEqual(expectedPeople))
+                { Finish("reloaded wrong home"); return; }
+                VerifyMedicineReload(home);
+                Log($"OPS_HOME_RELOADED maps={Find.Maps.Count} people={expectedPeople.Length} gold={secondGold}");
+                Finish("completed");
+                return;
+            }
+            if (!loggedManifest)
+            {
+                var live = LoadedModManager.RunningModsListForReading.Select(m => m.PackageId).ToArray();
+                bool Active(string id) => live.Contains(id, StringComparer.OrdinalIgnoreCase);
+                Log($"LIVE_MODS totalWithProbe={live.Length} ammo={Active(AmmoMod)} containers={Active(ContainerMod)} smartCombat={Active("lordfelix.smartcombat")}");
+                loggedManifest = true;
+                if (checkModMismatch) Log($"MISMATCH_PACKAGE id={GuestOnlyMod} active={Active(GuestOnlyMod)}");
+                if (checkModMismatch && Active(GuestOnlyMod) == owner)
+                { Finish("guest-only mod fixture unavailable"); return; }
+                if (checkModMismatch && GuestOnlyMod == AmbrosiaMod)
+                {
+                    bool present = DefDatabase<ResearchProjectDef>.GetNamedSilentFail("FSFAmbrosiaResearch") != null;
+                    Log("AMBROSIA_RESEARCH present=" + present);
+                    if (present == owner) { Finish("ambrosia research fixture mismatch"); return; }
+                }
+                if (checkModMismatch && GuestOnlyMod == AmmoMod)
+                {
+                    var assign = DefDatabase<PawnTableDef>.GetNamed("Assign");
+                    bool present = assign.columns.Any(c => c.defName == "PA_AmmoCarry" &&
+                        c.workerClass?.FullName == "ProgressionAmmunition.PawnColumnWorker_CarryAmmo");
+                    Log("AMMO_ASSIGN_COLUMN present=" + present);
+                    if (present == owner) { Finish("ammo assignment column mismatch"); return; }
+                }
+            }
             if (checkSingle)
             {
                 if (Client.IsConnected || Client.IsConnecting) { Finish("unexpected connection"); return; }
-                if (playing) TickSingle();
+                if (playing && Find.CurrentMap is { IsPlayerHome: true } home)
+                {
+                    if (!WorkshopReloadReady(home)) return;
+                    VerifyWorkshopContent(home);
+                    TickSingle();
+                }
                 return;
             }
             if (returning)
@@ -150,26 +257,45 @@ internal static partial class Trial
                 else if (now > returnedAt + 15000) Finish("menu still connected");
                 return;
             }
-            Map? map = playing ? (owner ? Find.CurrentMap : Viewer.ActiveMap) : null;
+            Map? map = playing ? (owner || checkExchange || checkPods ? Find.CurrentMap : Viewer.ActiveMap) : null;
+            if (checkFullOps && !owner && opsStage == 34)
+            {
+                CheckReconnect(map);
+                return;
+            }
             if (now >= nextReport)
             {
                 nextReport = now + 1000;
                 Report(map);
             }
             if (owner && map is not { IsPlayerHome: true }) return;
+            if (owner) VerifyWorkshopContent(map!);
             if (owner && checkForecast && !forecastPrepared) PrepareForecast();
             if (owner && checkOrders && !PrepareOrders(map!)) return;
             if (owner && checkFullOps && !PrepareFullOps(map!)) return;
+            if (owner && checkUiParity && !PrepareUiParity(map!)) return;
             if (owner && checkCargo && cargoBody == null) PrepareCargo(map!);
+            if (owner && checkAlerts && alertItem == null) PrepareAlerts(map!);
+            if (checkCaravan && owner && !caravanReady) PrepareCaravan(map!);
+            if (checkPods && TickOfflineRecall(map, now)) return;
             if (!Client.IsConnected)
             {
                 if (connected) { Finish("disconnected"); return; }
-                if (Client.IsConnecting || now < retry || (!owner && Current.ProgramState != ProgramState.Entry)) return;
+                if (Client.IsConnecting || now < retry) return;
+                if (!owner && independent)
+                {
+                    if (!playing || Find.CurrentMap is not { IsPlayerHome: true } local) return;
+                    originalHome = local;
+                    if (checkCaravan && !caravanReady) PrepareCaravan(local);
+                    Resume();
+                    Find.TickManager.CurTimeSpeed = TimeSpeed.Paused;
+                }
+                else if (!owner && Current.ProgramState != ProgramState.Entry) return;
                 retry = now + 3000;
                 RimSphereMod.Settings.AutoReconnectOnLoad = false;
                 if (owner) Current.Game!.GetComponent<RimSphereGameComponent>().CoopOpen = true;
                 Log("connect " + endpoint);
-                Client.Connect(endpoint, owner ? "Owner" : "Guest", "", owner ? PlayMode.Independent : PlayMode.PureCoop);
+                Client.Connect(endpoint, owner ? "Owner" : "Guest", "", owner ? PlayMode.Independent : GuestMode);
                 return;
             }
             if (!connected)
@@ -177,6 +303,38 @@ internal static partial class Trial
                 connected = true;
                 Log("connected");
                 retry = now + 3000;
+            }
+            if (checkExchange || checkPods)
+            {
+                if (map == null || Client.Players.Count < 2 || Client.Settlements.Count(s => s.ColonistCount >= 0) < 2) return;
+                if (entered == 0)
+                {
+                    Resume();
+                    entered = now;
+                    Log("LAB_READY");
+                }
+                if (checkExchange) CheckExchange(map, now - entered);
+                else CheckPods(map, now - entered);
+                return;
+            }
+            if (checkModMismatch && !owner && joined)
+            {
+                if (Viewer.HasActiveReplica || playing) { Finish("unexpected entry with mismatched gameplay mod"); return; }
+                var popup = Find.WindowStack.Windows.OfType<RimSphere.Client.UI.Dialog_ModMismatch>().SingleOrDefault();
+                if (popup == null)
+                {
+                    if (now > retry) Finish("missing mod mismatch dialog");
+                    return;
+                }
+                var detail = AccessTools.Field(popup.GetType(), "_detail").GetValue(popup) as string;
+                var report = AccessTools.Field(popup.GetType(), "_report").GetValue(popup) as ModCompatibilityReport;
+                if (detail == null || report == null || !popup.IsOpen || !detail.Contains("多出 " + GuestOnlyMod) ||
+                    report.ExtraCoreMods.Count != 1 ||
+                    !GuestOnlyMod.Equals(report.ExtraCoreMods[0].PackageId, StringComparison.OrdinalIgnoreCase))
+                { Finish("unexpected mismatch report " + detail); return; }
+                Log("MOD_JOIN_DENIED_DIALOG " + GuestOnlyMod);
+                Finish("completed");
+                return;
             }
             if (owner)
             {
@@ -194,7 +352,7 @@ internal static partial class Trial
                     Client.RegisterOrSyncLocalHomeSettlement();
                     retry = now + 5000;
                 }
-                if (!checkOrders && !checkForecast && !checkLetters && !checkCargo && !checkFullOps && now >= lastWalk + 500)
+                if (!checkBattle && !checkOrders && !checkForecast && !checkLetters && !checkCargo && !checkFullOps && !checkUiParity && !checkAlerts && !checkCaravan && now >= lastWalk + 500)
                 {
                     lastWalk = now;
                     KeepWalking(map!);
@@ -206,10 +364,11 @@ internal static partial class Trial
                 if (home == null) return;
                 Log("request join");
                 joined = true;
+                if (checkModMismatch) retry = now + 20000;
                 Client.RequestCoopJoin(home.SettlementKey);
                 return;
             }
-            if (map == null || map.Disposed || !map.mapPawns.FreeColonistsSpawned.Any()) return;
+            if (map == null || map.Disposed || ((!checkBattle || entered == 0) && !map.mapPawns.FreeColonistsSpawned.Any())) return;
             if (entered == 0)
             {
                 entered = now;
@@ -221,11 +380,15 @@ internal static partial class Trial
                 if (previous.TryGetValue(pawn, out var pos) && pos != pawn.Position) steps++;
                 previous[pawn] = pawn.Position;
             }
+            if (checkBattle) { CheckBattle(map, now); return; }
             if (checkLetters) { CheckLetters(map, now - entered); return; }
+            if (checkCaravan) { CheckCaravan(map, now - entered); return; }
+            if (checkAlerts) { CheckAlerts(map, now - entered); return; }
             if (checkCargo) { CheckCargo(map, now - entered); return; }
             if (checkForecast) { CheckForecast(map, now - entered); return; }
             if (checkOrders) { CheckOrders(map, now - entered); return; }
             if (checkFullOps) { CheckFullOps(map, now - entered); return; }
+            if (checkUiParity) { CheckUiParity(map, now - entered); return; }
             if (owner) return;
             long elapsed = now - entered;
             if (checkSession && elapsed > 3500 && !sawBody)

@@ -92,7 +92,7 @@ public static class RimSphereLog
     public static string FormatAllForCopy()
     {
         var sb = new StringBuilder();
-        sb.AppendLine($"=== RimSphere 运行日志 ({DateTime.Now:yyyy-MM-dd HH:mm:ss}) ===");
+        sb.AppendLine(string.Format(RimText.Get("=== RimSphere 运行日志 ({0}) ==="), DateTime.Now.ToString("yyyy-MM-dd HH:mm:ss")));
         lock (Sync)
         {
             foreach (var e in Entries)

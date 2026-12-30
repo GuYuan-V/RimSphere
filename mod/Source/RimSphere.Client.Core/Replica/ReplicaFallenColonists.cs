@@ -79,6 +79,7 @@ internal static class ReplicaFallenColonists
         return pawn;
     }
 
+    // Reconcile fallen colonists with the host roster.
     internal static void Sync(Map map, IReadOnlyDictionary<int, ReplicaCargo.Row> rows, IntVec3? requestedCell = null)
     {
         if (!ReplicaClientManager.CurrentReplica(map)) return;
@@ -100,14 +101,22 @@ internal static class ReplicaFallenColonists
         }
 
         int requested = 0;
+        int autoNonColonists = 0;
+        bool hasCrowd = ReplicaPawnSync.HasCrowd(map);
+        const int maxAutoNonColonistCorpses = 48;
         foreach (var row in rows.Values)
         {
             if (row.Type != ReplicaCargo.Kind.Corpse || row.Corpse is not { } look ||
                 row.Id == look.PawnId || ReplicaClientManager.TryResolveRemoteThing(look.PawnId, out _)) continue;
-            // Map generation can leave hundreds of skeletons. Give these a real
-            // body on first selection instead of generating them all at login.
-            if (!look.Colonist && !Bodies.ContainsKey(row.Id) && !RecentlyRemoved.ContainsKey(look.PawnId) &&
-                (requestedCell is not { } at || row.X != at.x || row.Z != at.z || requested++ >= 8)) continue;
+            // Materialize up to 48 unfogged non-colonist corpses on normal maps so CorpseTab & Gene Ledger
+            // match the host immediately, while keeping mass-battle crowd optimization intact.
+            bool isRequested = requestedCell is { } at && row.X == at.x && row.Z == at.z && requested < 8;
+            if (!look.Colonist && !Bodies.ContainsKey(row.Id) && !RecentlyRemoved.ContainsKey(look.PawnId))
+            {
+                if (isRequested) requested++;
+                else if (!hasCrowd && autoNonColonists < maxAutoNonColonistCorpses) autoNonColonists++;
+                else continue;
+            }
             var cell = new IntVec3(row.X, 0, row.Z);
             if (!cell.InBounds(map) || cell.Fogged(map)) continue;
             try
@@ -126,8 +135,10 @@ internal static class ReplicaFallenColonists
                 ReplicaForbidState.Apply(entry.Body, row.Forbidden);
                 if (row.HitPoints > 0 && entry.Body.def.useHitPoints && entry.Body.HitPoints != row.HitPoints)
                     entry.Body.HitPoints = row.HitPoints;
-                if (row.Native is { DeathTick: >= 0 } time) entry.Body.timeOfDeath = time.DeathTick;
+                if (row.Native is { } time && time.DeathTick != ReplicaCargo.UnsetDeathTick)
+                    entry.Body.timeOfDeath = time.DeathTick;
                 SetStage(entry.Body, look, row.Native);
+                ApplyStory(map, entry.Body, row.Story);
                 if (row.Native?.Body is { } contents)
                     ReplicaPawnSync.ApplyCorpseContents(entry.Body.InnerPawn, contents);
                 if (Rebuilt.ContainsKey(entry.Body)) Rebuilt[entry.Body] = row.Native?.Body != null;
@@ -156,10 +167,11 @@ internal static class ReplicaFallenColonists
         {
             // Joining after a death: never assign an enemy, animal or old
             // skeleton to the player's faction. No new relationships or gear.
-            if (kind?.race != race || (!look.Colonist && row.Native?.Body == null)) return null;
+            if (kind?.race != race) return null;
             generated = true;
             pawn = PawnGenerator.GeneratePawn(new PawnGenerationRequest(kind, look.Colonist ? Faction.OfPlayer : null,
                 PawnGenerationContext.NonPlayer, forceGenerateNewPawn: true, canGeneratePawnRelations: false,
+                fixedBiologicalAge: ReplicaClientManager.FixedKindAge(kind),
                 fixedGender: look.Gender is 1 or 2 ? (Gender)look.Gender : null,
                 allowFood: false, allowAddictions: false, forceNoGear: true));
             if (pawn.def != race || pawn.Spawned || pawn.Destroyed) return null;
@@ -178,6 +190,8 @@ internal static class ReplicaFallenColonists
                 if (look.SkinColorRgba != 0) pawn.story.skinColorOverride = ColorOf(look.SkinColorRgba);
             }
         }
+        if (pawn.story != null && row.Story is { } story)
+            ApplyBackstory(pawn, story);
         if (pawn.IsColonist != look.Colonist) return null;
         if (!string.IsNullOrWhiteSpace(look.Name)) pawn.Name = new NameSingle(look.Name);
         if (row.Native is { AgeTicks: >= 0 } age) pawn.ageTracker.AgeBiologicalTicks = age.AgeTicks;
@@ -186,6 +200,7 @@ internal static class ReplicaFallenColonists
             pawn.playerSettings ??= new Pawn_PlayerSettings(pawn);
             pawn.playerSettings.displayOrder = look.DisplayOrder;
         }
+        ReplicaWorldIsolation.Mark(pawn);
         if (!pawn.Dead) pawn.health.SetDead();
         var corpse = (Corpse)ThingMaker.MakeThing(race.race.corpseDef);
         corpse.InnerPawn = pawn;
@@ -206,6 +221,60 @@ internal static class ReplicaFallenColonists
             if (corpse.Map == map) corpse.DeSpawn();
             throw;
         }
+    }
+
+    private static void ApplyBackstory(Pawn pawn, ReplicaCargo.CorpseStory story)
+    {
+        if (pawn.story == null) return;
+        if (story.ChildhoodDef.Length > 0 && DefDatabase<BackstoryDef>.GetNamedSilentFail(story.ChildhoodDef) is { } ch &&
+            pawn.story.Childhood != ch)
+            pawn.story.Childhood = ch;
+        if (story.AdulthoodDef.Length > 0 && DefDatabase<BackstoryDef>.GetNamedSilentFail(story.AdulthoodDef) is { } ad &&
+            pawn.story.Adulthood != ad)
+            pawn.story.Adulthood = ad;
+        else if (story.AdulthoodDef.Length == 0 && pawn.story.Adulthood != null)
+            pawn.story.Adulthood = null;
+        string wantTitle = story.CustomTitle;
+        if ((pawn.story.title ?? string.Empty) != wantTitle)
+            pawn.story.title = wantTitle.Length > 0 ? wantTitle : null;
+    }
+
+    private static void ApplyStory(Map map, Corpse body, ReplicaCargo.CorpseStory? story)
+    {
+        if (story == null) return;
+        ApplyBackstory(body.InnerPawn, story);
+        var manager = map.designationManager;
+        if (manager == null) return;
+        var wanted = story.Designations;
+        bool prev = Control.WildlifeOrders.ApplyingHostDesignations;
+        Control.WildlifeOrders.ApplyingHostDesignations = true;
+        try
+        {
+            List<Designation>? remove = null;
+            foreach (var existing in manager.AllDesignationsOn(body))
+            {
+                if (existing?.def == null || existing.def.targetType != TargetType.Thing) continue;
+                bool keep = false;
+                if (wanted != null)
+                    for (int i = 0; i < wanted.Length; i++)
+                        if (wanted[i] == existing.def.defName) { keep = true; break; }
+                if (!keep) (remove ??= []).Add(existing);
+            }
+            if (remove != null)
+                for (int i = 0; i < remove.Count; i++) manager.RemoveDesignation(remove[i]);
+
+            if (wanted != null)
+            {
+                for (int i = 0; i < wanted.Length; i++)
+                {
+                    var def = DefDatabase<DesignationDef>.GetNamedSilentFail(wanted[i]);
+                    if (def == null || def.targetType != TargetType.Thing) continue;
+                    if (manager.DesignationOn(body, def) == null)
+                        manager.AddDesignation(new Designation(body, def));
+                }
+            }
+        }
+        finally { Control.WildlifeOrders.ApplyingHostDesignations = prev; }
     }
 
     private static Color ColorOf(uint c) => new((c >> 24) / 255f, ((c >> 16) & 255) / 255f,

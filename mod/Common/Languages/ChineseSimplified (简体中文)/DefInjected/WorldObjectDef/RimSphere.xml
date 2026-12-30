@@ -1,0 +1,9 @@
+<?xml version="1.0" encoding="utf-8"?>
+<LanguageData>
+  <RimSphere_RemoteSettlement.label>玩家殖民地</RimSphere_RemoteSettlement.label>
+  <RimSphere_RemoteSettlement.description>共享星球上另一位玩家的殖民地。殖民地仿真独立运行在其本机，支持跨殖民地运营、支援与在线攻防。</RimSphere_RemoteSettlement.description>
+  <RimSphere_LiveReplicaParent.label>实时镜像地图</RimSphere_LiveReplicaParent.label>
+  <RimSphere_LiveReplicaParent.description>用于实时观看与共管其他玩家殖民地的冻结镜像地图（不写入本地存档）。</RimSphere_LiveReplicaParent.description>
+  <RimSphere_TravelMarker.label>共管远行队</RimSphere_TravelMarker.label>
+  <RimSphere_TravelMarker.description>房主星球上正在行动的队伍或运输机。</RimSphere_TravelMarker.description>
+</LanguageData>

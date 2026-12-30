@@ -11,13 +11,18 @@ namespace RimSphere.Client.Replica;
 /// <summary>Project host work orders into the native worktable. Never run a production job on the viewer.</summary>
 internal static partial class ReplicaBillSync
 {
-    private const string HostOnlyMessage = "这项生产清单含有模组专用设置或特殊引用，请由房主修改。";
+    private static string HostOnlyMessage => RimText.Get("这项生产清单含有模组专用设置或特殊引用，请由房主修改。");
     private static readonly AccessTools.FieldRef<Bill, int> LoadId = AccessTools.FieldRefAccess<Bill, int>("loadID");
     private static readonly AccessTools.FieldRef<Bill_Production, string> CustomName =
         AccessTools.FieldRefAccess<Bill_Production, string>("playerCustomName");
     private static readonly AccessTools.FieldRef<Dialog_BillConfig, Bill_Production> DialogBill =
         AccessTools.FieldRefAccess<Dialog_BillConfig, Bill_Production>("bill");
     private static readonly ConditionalWeakTable<ThingFilter, ReplicaStorageFilter> Filters = new();
+    private sealed record EncodedStack(Row[] Rows, byte[] Data, IngredientCatalog Catalog);
+    private static readonly ConditionalWeakTable<Building_WorkTable, EncodedStack> Encoded = new();
+    private static IngredientCatalog? _catalog;
+    private static object? _catalogSource;
+    private static int _catalogCount;
     private static readonly Dictionary<int, Table> Latest = new();
     private static readonly Dictionary<int, View> Views = new();
     private static Map? _map;
@@ -38,6 +43,20 @@ internal static partial class ReplicaBillSync
     }
 
     private sealed record Pending(string Token, long At, Bill[] Order);
+
+    // Called on the game thread, after all mod and implied definitions have loaded.
+    private static IngredientCatalog BillCatalog()
+    {
+        var defs = DefDatabase<ThingDef>.AllDefsListForReading;
+        if (_catalog == null || !ReferenceEquals(_catalogSource, defs) || _catalogCount != defs.Count)
+        {
+            _catalog = new IngredientCatalog(defs.Select(d => d.defName)
+                .Where(s => s is { Length: > 0 and <= 256 } && !s.Any(char.IsControl)));
+            _catalogSource = defs;
+            _catalogCount = defs.Count;
+        }
+        return _catalog;
+    }
 
     // Use only local, already loaded types. No name or constructor is supplied by a peer.
     // Fortified's environmental order delegates its checks to the host bench and recipe.
@@ -65,7 +84,7 @@ internal static partial class ReplicaBillSync
     }
 
     private static int IdOf(Thing thing, bool guest) => guest
-        ? ReplicaClientManager.TryGetRemoteId(thing, out int id) ? id : throw new InvalidDataException("未找到远程对象。")
+        ? ReplicaClientManager.TryGetRemoteId(thing, out int id) ? id : throw new InvalidDataException(RimText.Get("未找到远程对象。"))
         : thing.thingIDNumber;
 
     private static int GroupId(ISlotGroup? group, bool guest) => group switch
@@ -73,7 +92,7 @@ internal static partial class ReplicaBillSync
         null => 0,
         SlotGroup { parent: Zone_Stockpile z } => -(guest ? ReplicaZoneSync.BillZoneId(z) : z.ID) - 1,
         SlotGroup { parent: Building_Storage building } => IdOf(building, guest),
-        _ => throw new InvalidDataException("该仓储组暂不支持同步。")
+        _ => throw new InvalidDataException(RimText.Get("该仓储组暂不支持同步。"))
     };
 
     private static Row ReadRow(Bill_Production bill, View? view)
@@ -95,11 +114,11 @@ internal static partial class ReplicaBillSync
         var mode = bill.repeatMode == BillRepeatModeDefOf.Forever ? Repeat.Forever :
             bill.repeatMode == BillRepeatModeDefOf.TargetCount ? Repeat.Target :
             bill.repeatMode == BillRepeatModeDefOf.RepeatCount ? Repeat.Count :
-            throw new InvalidDataException("不支持该配方的重复模式。");
+            throw new InvalidDataException(RimText.Get("不支持该配方的重复模式。"));
         var output = bill.GetStoreMode() == BillStoreModeDefOf.SpecificStockpile ? Store.Specific :
             bill.GetStoreMode() == BillStoreModeDefOf.DropOnFloor ? Store.Floor :
             bill.GetStoreMode() == BillStoreModeDefOf.BestStockpile ? Store.Best :
-            throw new InvalidDataException("不支持该配方的存放模式。");
+            throw new InvalidDataException(RimText.Get("不支持该配方的存放模式。"));
         return new Row(id, bill.recipe.defName, flags, mode, bill.repeatCount, bill.targetCount,
             bill.unpauseWhenYouHave, bill.ingredientSearchRadius, worker, (byte)bill.allowedSkillRange.min,
             (byte)bill.allowedSkillRange.max, output, GroupId(bill.GetSlotGroup(), guest),
@@ -114,10 +133,17 @@ internal static partial class ReplicaBillSync
         var rows = new Row[stack.Count];
         for (int i = 0; i < rows.Length; i++)
         {
-            if (stack[i] is not Bill_Production bill) throw new InvalidDataException("不支持特殊生产清单。");
+            if (stack[i] is not Bill_Production bill) throw new InvalidDataException(RimText.Get("不支持特殊生产清单。"));
             rows[i] = ReadRow(bill, view);
         }
-        return Encode(rows);
+        // ReadFilter reuses immutable arrays only after checking the live ThingFilter.
+        // Avoid re-encoding thousands of names on every poll of an unchanged table.
+        var catalog = BillCatalog();
+        if (Encoded.TryGetValue(table, out var last) && last.Catalog == catalog &&
+            rows.AsSpan().SequenceEqual(last.Rows)) return last.Data;
+        var bytes = Encode(rows, catalog);
+        Encoded.AddOrUpdate(table, new(rows, bytes, catalog));
+        return bytes;
     }
 
     public static void Clear()
@@ -169,9 +195,10 @@ internal static partial class ReplicaBillSync
         }
     }
 
+    // Associate a local bill with its host row.
     private static void Bind(View view, Table state)
     {
-        var rows = Decode(state.Data);
+        var rows = Decode(state.Data, BillCatalog());
         bool keepInput = false;
         if (view.Sent is { } sent)
         {
@@ -183,7 +210,7 @@ internal static partial class ReplicaBillSync
                 for (int i = 0; i < rows.Length; i++)
                     if (sent.Order[i].recipe.defName == rows[i].Recipe) view.Ids[sent.Order[i]] = rows[i].Id;
             }
-            else Messages.Message("房主的清单已变化，已重新同步。", MessageTypeDefOf.RejectInput, false);
+            else Messages.Message(RimText.Get("房主的清单已变化，已重新同步。"), MessageTypeDefOf.RejectInput, false);
         }
         if (keepInput)
         {
@@ -199,7 +226,7 @@ internal static partial class ReplicaBillSync
         foreach (var row in rows)
         {
             var recipe = DefDatabase<RecipeDef>.GetNamedSilentFail(row.Recipe) ??
-                         throw new InvalidDataException("本机缺少配方 " + row.Recipe);
+                         throw new InvalidDataException(RimText.Get("本机缺少配方 ") + row.Recipe);
             // Do not allocate world IDs or invoke work/recipe execution when displaying a host bill.
             if (current.GetValueOrDefault(row.Id) is not Bill_Production bill || bill.recipe != recipe ||
                 HasHostOnlyState(bill))
@@ -246,7 +273,7 @@ internal static partial class ReplicaBillSync
             {
                 if (now - sent.At < 5000) continue;
                 view.Sent = null;
-                Restore(id, view, "未收到清单确认，已恢复房主设置。");
+                Restore(id, view, RimText.Get("未收到清单确认，已恢复房主设置。"));
                 continue;
             }
             if (multiTable && Find.Selector.IsSelected(view.Table)) view.LastOpen = now;
@@ -256,8 +283,9 @@ internal static partial class ReplicaBillSync
             {
                 var data = ReadTable(view.Table, view);
                 if (data.AsSpan().SequenceEqual(view.Baseline)) continue;
-                if (!CanEdit(view.Table)) { Restore(id, view, "没有更改生产清单的权限。"); continue; }
-                if (view.HostOnly.Count != 0 && !PreservesHostRows(Decode(view.Baseline), Decode(data, true)))
+                if (!CanEdit(view.Table)) { Restore(id, view, RimText.Get("没有更改生产清单的权限。")); continue; }
+                if (view.HostOnly.Count != 0 && !PreservesHostRows(Decode(view.Baseline, BillCatalog()),
+                    Decode(data, BillCatalog(), editing: true)))
                 {
                     Restore(id, view, HostOnlyMessage);
                     continue;
@@ -272,7 +300,7 @@ internal static partial class ReplicaBillSync
                     BillEdit = new() { ThingId = id, BaseRevision = view.Revision, Data = data }
                 });
             }
-            catch (Exception ex) { Restore(id, view, $"清单不能同步：{ex.Message}"); }
+            catch (Exception ex) { Restore(id, view, string.Format(RimText.Get("清单不能同步：{0}"), ex.Message)); }
         }
     }
 

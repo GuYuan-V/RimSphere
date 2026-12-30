@@ -124,6 +124,7 @@ public sealed class ReplicaQuests
             w.Rewind(start);
     }
 
+    // Decode task entries and their interaction targets.
     internal static ReplicaQuests? ReadTail(ref BinaryPackReader r)
     {
         var probe = r;

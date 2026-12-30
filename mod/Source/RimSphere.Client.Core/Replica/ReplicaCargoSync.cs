@@ -1,3 +1,4 @@
+using System.Reflection;
 using System.Runtime.CompilerServices;
 using System.Text;
 using HarmonyLib;
@@ -38,7 +39,11 @@ internal static partial class ReplicaCargoSync
             if (b is IThingHolder || b.AllComps.Any(c => c is IThingHolder)) candidates.Add(b);
         }
         candidates.Sort(static (x, y) => x.thingIDNumber.CompareTo(y.thingIDNumber));
-        var page = Page(Interlocked.Increment(ref _revision), first, VisibleRows(map, candidates));
+        // Deaths can produce many detailed bodies in a single battle. Rotate
+        // complete ID intervals so repeated inspections don't fill the stream.
+        int budget = !initial && map.listerThings.ThingsInGroup(ThingRequestGroup.Corpse).Count >= 12
+            ? 5 * 1024 : MaxBytes;
+        var page = Page(Interlocked.Increment(ref _revision), first, VisibleRows(map, candidates), budget);
         if (!initial) cursor.First = page.Next;
         return page;
     }
@@ -59,6 +64,7 @@ internal static partial class ReplicaCargoSync
         }
     }
 
+    // Build the contents shown for the selected carrier.
     private static Row? Describe(Thing t)
     {
         Thing subject = t;
@@ -67,6 +73,7 @@ internal static partial class ReplicaCargoSync
         string icon = t.def.defName;
         CorpseLook? appearance = null;
         NativeInfo? native = null;
+        CorpseStory? story = null;
         uint color = 0;
         switch (t)
         {
@@ -75,8 +82,8 @@ internal static partial class ReplicaCargoSync
                 subject = packed.InnerThing;
                 icon = subject.def.defName;
                 color = PackColor(subject.DrawColor);
-                native = new(subject.Stuff?.defName ?? "", subject.TryGetQuality(out var quality) ? (byte)quality : byte.MaxValue);
-                if (subject.Stuff != null) details.AppendLine("材料  " + subject.Stuff.LabelCap);
+                native = new(subject.Stuff?.defName ?? "", subject.TryGetQuality(out var quality) ? (byte)quality : byte.MaxValue, DeathTick: UnsetDeathTick);
+                if (subject.Stuff != null) details.AppendLine(RimText.Get("材料  ") + subject.Stuff.LabelCap);
                 break;
             case UnfinishedThing unfinished:
                 kind = Kind.Unfinished;
@@ -84,11 +91,11 @@ internal static partial class ReplicaCargoSync
                 if (unfinished.Recipe != null)
                 {
                     icon = unfinished.Recipe.ProducedThingDef?.defName ?? icon;
-                    details.AppendLine("配方  " + unfinished.Recipe.LabelCap);
+                    details.AppendLine(RimText.Get("配方  ") + unfinished.Recipe.LabelCap);
                 }
-                if (unfinished.Creator != null) details.AppendLine("制作者  " + unfinished.Creator.LabelShort);
+                if (unfinished.Creator != null) details.AppendLine(RimText.Get("制作者  ") + unfinished.Creator.LabelShort);
                 if (unfinished.Initialized && float.IsFinite(unfinished.workLeft))
-                    details.AppendLine($"剩余工作量  {Math.Max(0, unfinished.workLeft):0.#}");
+                    details.AppendLine(string.Format(RimText.Get("剩余工作量  {0}"), (Math.Max(0, unfinished.workLeft)).ToString("0.#")));
                 if (unfinished.ingredients != null) Contents(details, unfinished.ingredients);
                 break;
             case Corpse corpse when corpse.InnerPawn != null:
@@ -98,19 +105,20 @@ internal static partial class ReplicaCargoSync
                 {
                     appearance = CaptureCorpse(corpse);
                     float progress = corpse.TryGetComp<CompRottable>()?.RotProgress ?? -1f;
-                    native = new(DeathTick: Math.Max(-1, corpse.timeOfDeath),
+                    native = new(DeathTick: corpse.timeOfDeath,
                         RotProgress: float.IsFinite(progress) ? Math.Max(-1f, progress) : -1f,
                         AgeTicks: Math.Clamp(corpse.InnerPawn.ageTracker.AgeBiologicalTicks, 0, 6000000000000),
                         Body: ReplicaPawnSync.CaptureCorpseContents(corpse.InnerPawn));
+                    story = CaptureCorpseStory(corpse);
                 }
                 catch (Exception ex)
                 {
                     Log.WarningOnce($"[RimSphere] 使用默认遗体外观：{ex.Message}", 508105);
                 }
-                details.AppendLine("种类  " + corpse.InnerPawn.def.LabelCap);
-                if (corpse.timeOfDeath >= 0) details.AppendLine($"死亡后经过  {Math.Max(0, corpse.Age) / 2500f:0.#} 小时");
+                details.AppendLine(RimText.Get("种类  ") + corpse.InnerPawn.def.LabelCap);
+                if (corpse.timeOfDeath != UnsetDeathTick) details.AppendLine(string.Format(RimText.Get("死亡后经过  {0} 小时"), (Math.Max(0, corpse.Age) / 2500f).ToString("0.#")));
                 if (corpse.TryGetComp<CompRottable>() is { } rot)
-                    details.AppendLine(rot.Stage switch { RotStage.Fresh => "新鲜", RotStage.Rotting => "腐烂", _ => "干枯" });
+                    details.AppendLine(rot.Stage switch { RotStage.Fresh => RimText.Get("新鲜"), RotStage.Rotting => RimText.Get("腐烂"), _ => RimText.Get("干枯") });
                 break;
             case Building building when building.Faction == Faction.OfPlayer:
                 kind = Kind.Container;
@@ -140,7 +148,30 @@ internal static partial class ReplicaCargoSync
             ChatInbox.PlainText(subject.LabelCap, 179), detail,
             ReplicaForbidState.Read(t), Math.Max(1, t.stackCount),
             subject.def.useHitPoints ? subject.HitPoints : -1, subject.def.useHitPoints ? subject.MaxHitPoints : -1,
-            appearance, color, native);
+            appearance, color, native, story);
+    }
+
+    private static CorpseStory? CaptureCorpseStory(Corpse corpse)
+    {
+        var p = corpse.InnerPawn;
+        string childhood = p.story?.Childhood?.defName ?? string.Empty;
+        string adulthood = p.story?.Adulthood?.defName ?? string.Empty;
+        string title = ChatInbox.PlainText(p.story?.title ?? string.Empty, 179);
+        List<string>? desList = null;
+        if (corpse.Map?.designationManager != null)
+        {
+            foreach (var des in corpse.Map.designationManager.AllDesignationsOn(corpse))
+            {
+                string dn = des?.def?.defName ?? string.Empty;
+                if (dn.Length is 0 or > 128) continue;
+                desList ??= new List<string>(4);
+                if (!desList.Contains(dn)) desList.Add(dn);
+                if (desList.Count >= 16) break;
+            }
+        }
+        if (childhood.Length == 0 && adulthood.Length == 0 && title.Length == 0 && desList == null)
+            return null;
+        return new CorpseStory(childhood, adulthood, title, desList?.ToArray());
     }
 
     private static string InspectText(string text)
@@ -193,7 +224,7 @@ internal static partial class ReplicaCargoSync
             count++;
             if (count <= 24) text.AppendLine(ChatInbox.PlainText(item.LabelCap, 74));
         }
-        if (count > 24) text.AppendLine($"另有 {count - 24} 堆");
+        if (count > 24) text.AppendLine(string.Format(RimText.Get("另有 {0} 堆"), count - 24));
     }
 
     public static void Apply(Map map, ReplicaCargo? state)
@@ -268,7 +299,7 @@ internal static partial class ReplicaCargoSync
 
     private static string Label(Kind kind) => kind switch
     {
-        Kind.Packed => "已打包", Kind.Unfinished => "未完成", Kind.Corpse => "尸体", _ => "容器"
+        Kind.Packed => RimText.Get("已打包"), Kind.Unfinished => RimText.Get("未完成"), Kind.Corpse => RimText.Get("尸体"), _ => RimText.Get("容器")
     };
 
     private static bool CanView(IntVec3 cell) =>
@@ -350,8 +381,8 @@ internal static partial class ReplicaCargoSync
             // Never use a shared cell or defName alone to infer container ownership.
             if (selected is Building && Rows.TryGetValue(id, out var row) && row.Type == Kind.Container &&
                 row.DefName == selected.def.defName && row.X == selected.Position.x && row.Z == selected.Position.z &&
-                row.Detail.Length > 0 && __0?.Contains("内含  " + row.Detail, StringComparison.Ordinal) != true)
-                extra = new StringBuilder("内含  ").Append(row.Detail);
+                row.Detail.Length > 0 && __0?.Contains(RimText.Get("内含  ") + row.Detail, StringComparison.Ordinal) != true)
+                extra = new StringBuilder(RimText.Get("内含  ")).Append(row.Detail);
 
             if (LooseCargo.Count != 0)
             {
@@ -362,8 +393,8 @@ internal static partial class ReplicaCargoSync
                     {
                         if (extra != null) extra.Append('\n');
                         else extra = new StringBuilder();
-                        extra.Append("同格  ").Append(Label(item.Type)).Append("  ").Append(item.Label);
-                        if (item.Forbidden) extra.Append("  [禁止]");
+                        extra.Append(RimText.Get("同格  ")).Append(Label(item.Type)).Append("  ").Append(item.Label);
+                        if (item.Forbidden) extra.Append(RimText.Get("  [禁止]"));
                         if (item.Detail.Length != 0) extra.Append("  ").Append(item.Detail);
                         if (extra.Length >= 4096) break;
                     }
@@ -417,7 +448,7 @@ internal static partial class ReplicaCargoSync
                     if (group.Count > 1 && size >= 26f)
                         Widgets.Label(new Rect(icon.xMax - 24f, icon.yMax - 16f, 24f, 16f), $"×{group.Count}");
                     if (hover)
-                        TooltipHandler.TipRegion(icon, $"{Label(row.Type)}  {row.Label}\n左键查看，选中小人后右键操作");
+                        TooltipHandler.TipRegion(icon, string.Format(RimText.Get("{0}  {1}\n左键查看，选中小人后右键操作"), Label(row.Type), row.Label));
                 }
             }
             finally { GUI.color = oldColor; Text.Font = oldFont; Text.Anchor = oldAnchor; }
@@ -459,7 +490,7 @@ internal static partial class ReplicaCargoSync
         public override void DoWindowContents(Rect rect)
         {
             if (_map is not { } map || !CanView(Cell) || !LooseCargo.TryGetValue(Cell, out var contents)) return;
-            Widgets.Label(new Rect(0, 0, rect.width - 36, 26), $"物品  ({Cell.x}, {Cell.z})");
+            Widgets.Label(new Rect(0, 0, rect.width - 36, 26), string.Format(RimText.Get("物品  ({0}, {1})"), Cell.x, Cell.z));
             var area = new Rect(0, 30f, rect.width, rect.height - 67f);
             float width = area.width - 19f;
             string key = ReplicaClientManager.ActiveSettlementKey;
@@ -470,8 +501,8 @@ internal static partial class ReplicaCargoSync
             {
                 bool edit = canEdit && CanForbidLoose(map, row.Id);
                 float labelWidth = edit ? width - 76f : width;
-                string text = $"【{Label(row.Type)}】 {row.Label}" + (row.Forbidden ? "  [禁止]" : "") +
-                    (row.MaxHitPoints > 0 ? $"\n耐久  {row.HitPoints}/{row.MaxHitPoints}" : "") +
+                string text = $"【{Label(row.Type)}】 {row.Label}" + (row.Forbidden ? RimText.Get("  [禁止]") : "") +
+                    (row.MaxHitPoints > 0 ? string.Format(RimText.Get("\n耐久  {0}/{1}"), row.HitPoints, row.MaxHitPoints) : "") +
                     (row.Detail.Length > 0 ? "\n" + row.Detail : "");
                 float height = Math.Max(30f, Text.CalcHeight(text, labelWidth) + 6f);
                 lines.Add((row, text, new Rect(0, top, labelWidth, height), edit));
@@ -483,13 +514,34 @@ internal static partial class ReplicaCargoSync
             {
                 Widgets.Label(line.Bounds, line.Text);
                 if (line.Edit && Widgets.ButtonText(new Rect(width - 70f, line.Bounds.y, 70f, 30f),
-                    line.Row.Forbidden ? "允许" : "禁止"))
+                    line.Row.Forbidden ? RimText.Get("允许") : RimText.Get("禁止")))
                     ReplicaItemSync.QueueForbid(map, key, line.Row.Id, !line.Row.Forbidden);
             }
             Widgets.EndScrollView();
             var bottom = new Rect(0, rect.yMax - 31f, rect.width, 30f);
-            if (Find.Selector.SelectedPawns.Count == 0) Widgets.Label(bottom, "选中小人后，右键物品可查看可用操作。");
-            else if (Widgets.ButtonText(bottom, "查看选中小人的可用操作") && Query(Cell)) Close();
+            if (Find.Selector.SelectedPawns.Count == 0) Widgets.Label(bottom, RimText.Get("选中小人后，右键物品可查看可用操作。"));
+            if (Widgets.ButtonText(bottom, RimText.Get("查看选中小人的可用操作")) && Query(Cell)) Close();
+        }
+    }
+
+    // CorpseTab.PawnColumnWorker_Permission writes CompForbiddable.Forbidden directly,
+    // bypassing Designator_Forbid and gizmo hooks. Forward clicks to the Host on replicas.
+    [HarmonyPatch]
+    private static class CorpseTabPermissionHook
+    {
+        private static MethodBase? TargetMethod() =>
+            AccessTools.TypeByName("CorpseTab.PawnColumnWorker_Permission")
+                ?.GetMethod("SetValue", BindingFlags.Instance | BindingFlags.Public | BindingFlags.NonPublic,
+                    null, [typeof(Pawn), typeof(bool), typeof(PawnTable)], null);
+
+        private static bool Prepare() => TargetMethod() != null;
+
+        private static bool Prefix(Pawn __0, bool __1)
+        {
+            var corpse = __0?.Corpse;
+            if (corpse?.Map is not { } map || !ReplicaClientManager.IsReplicaMap(map)) return true;
+            ReplicaItemSync.QueueForbid(map, ReplicaClientManager.ActiveSettlementKey, corpse, !__1);
+            return false;
         }
     }
 }

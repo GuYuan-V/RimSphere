@@ -56,7 +56,7 @@ public static partial class ScribeXmlScrubber
     [GeneratedRegex(@"^(Faction|Map|Lord|WorldObject|Ideo|Area|Zone|Bill|Quest|Precept|TradeShip)_-?\d+$", RegexOptions.Compiled)]
     private static partial Regex StaleWorldRefPattern();
 
-    public static string Scrub(string rawXml, bool isPawnPayload, IEnumerable<string>? extraScrubNodes = null)
+    public static string Scrub(string rawXml, bool isPawnPayload, IEnumerable<string>? extraScrubNodes = null, IEnumerable<string>? keepNodes = null)
     {
         if (string.IsNullOrWhiteSpace(rawXml)) return string.Empty;
 
@@ -66,6 +66,9 @@ public static partial class ScribeXmlScrubber
 
         HashSet<string>? customNodes = extraScrubNodes != null
             ? new HashSet<string>(extraScrubNodes, StringComparer.OrdinalIgnoreCase)
+            : null;
+        HashSet<string>? keepSet = keepNodes != null
+            ? new HashSet<string>(keepNodes, StringComparer.OrdinalIgnoreCase)
             : null;
 
         // Scribe_Collections writes <items><li>...</li></items> under document root.
@@ -79,6 +82,8 @@ public static partial class ScribeXmlScrubber
             foreach (XElement child in entity.Elements().ToList())
             {
                 string name = child.Name.LocalName;
+                if (keepSet != null && keepSet.Contains(name))
+                    continue;
                 if (unsafeSet.Contains(name) || (customNodes != null && customNodes.Contains(name)))
                 {
                     child.Remove();

@@ -9,6 +9,25 @@ namespace RimSphereLab;
 
 internal static partial class Trial
 {
+    // Heavily forested quicktest maps may not contain a single naturally
+    // empty lane or pad. Prepare terrain only in the disposable test world.
+    private static bool CanPrepareGround(Map map, IntVec3 c) =>
+        c.InBounds(map) && !c.Fogged(map) && !c.Roofed(map) &&
+        c.GetThingList(map).All(t => t is Plant);
+
+    private static void PrepareGround(Map map, IEnumerable<IntVec3> cells)
+    {
+        if (!checkSingle || map != singleHome || !Environment.GetCommandLineArgs().Contains("-quicktest"))
+            throw new InvalidOperationException("Ground preparation requires the isolated quicktest.");
+        var area = cells.ToArray();
+        if (!area.All(c => CanPrepareGround(map, c))) throw new InvalidOperationException("Occupied test area.");
+        foreach (var c in area)
+        {
+            foreach (var tree in c.GetThingList(map).OfType<Plant>().ToArray()) tree.Destroy(DestroyMode.Vanish);
+            map.terrainGrid.SetTerrain(c, TerrainDefOf.Soil);
+        }
+    }
+
     // Only the private -quicktest map. No raid, explosions, world ticks or orders
     // to real colonists. The only thing advanced manually is our own projectile.
     private static void CheckSingleCombat(Map map)
@@ -21,9 +40,13 @@ internal static partial class Trial
         int tick = Find.TickManager.TicksGame;
         bool Empty(IntVec3 c) => c.InBounds(map) && !c.Fogged(map) && c.Standable(map) && !c.Roofed(map) &&
             c.GetThingList(map).Count == 0;
-        var origin = map.AllCells.First(c => !c.CloseToEdge(map, 12) && Empty(c) &&
-            Enumerable.Range(1, 7).All(i => Empty(c + new IntVec3(i, 0, 0))) &&
+        IEnumerable<IntVec3> Lane(IntVec3 c) => Enumerable.Range(0, 8).Select(i => c + new IntVec3(i, 0, 0));
+        var origin = map.AllCells.First(c => !c.CloseToEdge(map, 12) &&
+            Lane(c).All(x => CanPrepareGround(map, x)) &&
             others.Keys.All(p => p.Position.DistanceToSquared(c) > 400));
+        PrepareGround(map, Lane(origin));
+        if (!Lane(origin).All(Empty)) throw new InvalidOperationException("Obstructed test lane.");
+        Log($"COMBAT_LANE origin={origin} clear=8");
         var end = origin + new IntVec3(7, 0, 0);
         var shooter = PawnGenerator.GeneratePawn(PawnKindDefOf.Colonist, Faction.OfPlayer);
         var dummy = PawnGenerator.GeneratePawn(DefDatabase<PawnKindDef>.GetNamed("Muffalo"));
@@ -40,6 +63,7 @@ internal static partial class Trial
                 && round.projectile.explosionRadius <= 0 && round.projectile.damageDef == DamageDefOf.Bullet))
                 SingleStep("COMBAT_SHOT", () => CheckProbeShot(map, shooter, dummy));
             else Log("SINGLE SKIP COMBAT_VANILLA_SHOT rifle uses a different projectile system");
+            if (!dummy.Dead) SingleStep("COMBAT_LETHAL", () => CheckProbeLethalHit(map, shooter, dummy));
         }
         finally
         {
@@ -50,6 +74,35 @@ internal static partial class Trial
                 others.All(pair => pair.Key.Spawned && pair.Key.Map == map &&
                     pair.Key.health.summaryHealth.SummaryHealthPercent == pair.Value));
         }
+    }
+
+    private static ReplicaDeltaBatchPacket ReadCombatFrame(Map map, int offset)
+    {
+        var sessions = (IDictionary)AccessTools.Field(typeof(ReplicaHostSampler), "SessionsByMap").GetValue(null)!;
+        var session = sessions[map]!;
+        var sampler = AccessTools.Field(session.GetType(), "Shots").GetValue(session)!;
+        var frame = new ReplicaDeltaBatchPacket
+        {
+            SettlementKey = "offline-media-probe", Sequence = (uint)offset, HostTimeSpeed = 1,
+            HostTicksGame = Find.TickManager.TicksGame + offset, HostFrameMs = 1000 + offset * 17
+        };
+        AccessTools.Method(sampler.GetType(), "Flush").Invoke(sampler, [map, frame]);
+        return (ReplicaDeltaBatchPacket)PacketRegistry.DeserializePayload(frame.Type, PacketRegistry.SerializePayload(frame));
+    }
+
+    // Also exercise this hook when a combat mod replaces the rifle's projectile.
+    private static void CheckProbeLethalHit(Map map, Pawn shooter, Pawn dummy)
+    {
+        var cell = dummy.Position;
+        int id = dummy.thingIDNumber;
+        var result = dummy.TakeDamage(new DamageInfo(DamageDefOf.Cut, 1000f, 100f, -1f,
+            shooter, dummy.RaceProps.body.corePart));
+        bool Match(CombatVisualEvent e) => e.Kind == CombatVisualKind.DamagePulse && e.SourceThingId == id;
+        var last = ReadCombatFrame(map, 20);
+        SingleAssert("COMBAT_LETHAL_DAMAGE_PULSE", dummy.Dead && !dummy.Spawned &&
+            last.CombatVisuals.Any(e => Match(e) && e.Value == result.totalDamageDealt &&
+                (int)e.TargetX == cell.x && (int)e.TargetZ == cell.z));
+        SingleAssert("COMBAT_NO_STALE_DAMAGE", !ReadCombatFrame(map, 21).CombatVisuals.Any(Match));
     }
 
     private static void CheckProbeShot(Map map, Pawn shooter, Pawn dummy)
@@ -64,22 +117,6 @@ internal static partial class Trial
             throw new InvalidOperationException("Unexpected projectile on equipped assault rifle.");
         }
 
-        var sessions = (IDictionary)AccessTools.Field(typeof(ReplicaHostSampler), "SessionsByMap").GetValue(null)!;
-        var session = sessions[map]!;
-        var sampler = AccessTools.Field(session.GetType(), "Shots").GetValue(session)!;
-        var sample = AccessTools.Method(sampler.GetType(), "Flush");
-        int tick = Find.TickManager.TicksGame;
-        ReplicaDeltaBatchPacket ReadFrame(int offset)
-        {
-            var frame = new ReplicaDeltaBatchPacket
-            {
-                SettlementKey = "offline-media-probe", Sequence = (uint)offset, HostTimeSpeed = 1,
-                HostTicksGame = tick + offset, HostFrameMs = 1000 + offset * 17
-            };
-            sample.Invoke(sampler, [map, frame]);
-            return (ReplicaDeltaBatchPacket)PacketRegistry.DeserializePayload(frame.Type, PacketRegistry.SerializePayload(frame));
-        }
-
         var shot = (Projectile)GenSpawn.Spawn(ThingMaker.MakeThing(round), shooter.Position, map);
         var before = dummy.health.hediffSet.hediffs.OfType<Hediff_Injury>().Sum(i => i.Severity);
         var target = dummy.Position;
@@ -89,10 +126,10 @@ internal static partial class Trial
             var advance = AccessTools.Method(typeof(Projectile), "TickInterval", [typeof(int)]);
             // Sample before the first movement, then require a real flight and
             // exactly one recoil even when the launch frame is stationary.
-            var idle = ReadFrame(1);
+            var idle = ReadCombatFrame(map, 1);
             SingleAssert("COMBAT_LAUNCH_STILL", !idle.CombatVisuals.Any(e => e.Kind == CombatVisualKind.ProjectileFlight));
             advance.Invoke(shot, [2]);
-            var flight = ReadFrame(2);
+            var flight = ReadCombatFrame(map, 2);
             Log($"RIFLE_SAMPLE spawned={shot.Spawned} shooter={shot.Launcher == shooter} " +
                 $"from={shooter.Position} to={target} at={(shot.Spawned ? shot.ExactPosition.ToString() : "gone")} " +
                 $"speed={round.projectile.speed} marks=" + string.Join(",", flight.CombatVisuals.Select(e =>
@@ -102,11 +139,15 @@ internal static partial class Trial
                     e.StartX >= shooter.Position.x && e.StartX < shooter.Position.x + 1 &&
                     e.TargetX > e.StartX && e.TargetX < target.x && e.DurationTicks == 2));
             for (int i = 0; i < 90 && shot.Spawned; i++) advance.Invoke(shot, [1]);
-            var impact = ReadFrame(3);
+            var impact = ReadCombatFrame(map, 3);
             SingleAssert("COMBAT_RIFLE_IMPACT", !shot.Spawned && impact.CombatVisuals.Any(e =>
                 e.Kind == CombatVisualKind.ProjectileImpact && (int)e.TargetX == target.x && (int)e.TargetZ == target.z));
             SingleAssert("COMBAT_TARGET_INJURED", dummy.Dead ||
                 dummy.health.hediffSet.hediffs.OfType<Hediff_Injury>().Sum(i => i.Severity) > before);
+            bool HitDummy(CombatVisualEvent e) => e.Kind == CombatVisualKind.DamagePulse &&
+                e.SourceThingId == dummy.thingIDNumber && e.Value >= 0.5f &&
+                (int)e.TargetX == target.x && (int)e.TargetZ == target.z;
+            SingleAssert("COMBAT_RIFLE_DAMAGE_PULSE", impact.CombatVisuals.Any(HitDummy));
             var timeline = new ReplicaCombatTimeline();
             timeline.Receive(flight, flight.HostFrameMs);
             timeline.Receive(impact, impact.HostFrameMs);
@@ -116,6 +157,12 @@ internal static partial class Trial
             var pending = (List<MapDeltaEvent>)AccessTools.Field(fx.GetType(), "pending").GetValue(fx)!;
             SingleAssert("COMBAT_RIFLE_RECOIL_EVENT", pending.Count(e => e.Kind == MapDeltaEventKind.PawnEffect &&
                 e.Flags == (byte)ReplicaCue.Fire && e.ThingId == shooter.thingIDNumber) == 1);
+
+            if (dummy.Dead)
+            {
+                SingleAssert("COMBAT_LETHAL_DAMAGE_PULSE", !dummy.Spawned && impact.CombatVisuals.Any(HitDummy));
+                SingleAssert("COMBAT_NO_STALE_DAMAGE", !ReadCombatFrame(map, 4).CombatVisuals.Any(HitDummy));
+            }
         }
         finally { if (shot.Spawned) shot.Destroy(DestroyMode.Vanish); }
     }
@@ -124,8 +171,11 @@ internal static partial class Trial
     {
         var def = DefDatabase<ThingDef>.GetNamed("Turret_Mortar");
         var cell = map.AllCells.First(c => !c.CloseToEdge(map, 6) && c.DistanceToSquared(dummy.Position) is > 1600 and < 8100 &&
-            GenAdj.OccupiedRect(c, Rot4.North, def.size).All(p => p.InBounds(map) && !p.Fogged(map) &&
-                p.Standable(map) && !p.Roofed(map) && p.GetThingList(map).Count == 0));
+            GenAdj.OccupiedRect(c, Rot4.North, def.size).All(p => CanPrepareGround(map, p)));
+        var footprint = GenAdj.OccupiedRect(cell, Rot4.North, def.size);
+        PrepareGround(map, footprint);
+        if (!footprint.All(p => p.Standable(map) && p.GetThingList(map).Count == 0))
+            throw new InvalidOperationException("Obstructed test turret.");
         var mortar = (Building_Turret)ThingMaker.MakeThing(def, def.MadeFromStuff ? ThingDefOf.Steel : null);
         mortar.SetFactionDirect(Faction.OfPlayer);
         // The mortar remains unmanned and unloaded. Exercise target setting only.

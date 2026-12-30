@@ -289,6 +289,7 @@ public sealed class MapSnapshotData
     public byte? HostTimeSpeed { get; set; }
     public List<ReplicaWorkProgressDto>? WorkProgress { get; set; }
     public ReplicaColonyStatus? ColonyStatus { get; set; }
+    public ReplicaItemVisuals? ItemVisuals { get; set; }
     public int HostGameStartAbsTick { get; set; }
     public float HostTileLong { get; set; }
     public float HostTileLat { get; set; }
@@ -374,9 +375,15 @@ public sealed class MapSnapshotData
                 w.WriteList(profiles, static (b, row) => { b.WriteVarInt32(row.PawnId); b.WriteBytes(row.Profile); });
             }
         }
+        if (ItemVisuals is { Rows.Count: > 0 } visuals)
+        {
+            w.WriteByte(0xD4);
+            ReplicaItemVisuals.Write(w, visuals, ReplicaItemVisuals.MaxSnapshotRows, ReplicaItemVisuals.MaxSnapshotBytes);
+        }
         return w.ToArray();
     }
 
+    // Validate snapshot boundaries before constructing map rows.
     public static MapSnapshotData Decode(ReadOnlySpan<byte> bytes)
     {
         var r = new BinaryPackReader(bytes);
@@ -443,16 +450,30 @@ public sealed class MapSnapshotData
             snap.HostLayerId = r.ReadVarInt32();
             snap.HostRenderWorld = r.ReadBool();
             snap.FoundationGrid = GridRleCodec.ReadUInt16Rle(ref r);
-            if (r.Remaining > 0 && r.ReadByte() == 0xD3)
+            if (r.Remaining > 0)
             {
-                int count = r.ReadListCount();
-                if (count > 512) throw new InvalidDataException("Too many pawn profiles.");
-                for (int i = 0; i < count; i++)
+                var probe = r;
+                if (probe.ReadByte() == 0xD3)
                 {
-                    int id = r.ReadVarInt32();
-                    byte[] profile = r.ReadBytes();
-                    if (profile.Length > ReplicaPawns.MaxProfileBytes) throw new InvalidDataException("Oversized pawn profile.");
-                    if (snap.ColonyStatus?.Pawns?.Rows.Find(p => p.PawnId == id) is { } row) row.Profile = profile;
+                    int count = probe.ReadListCount();
+                    if (count > 512) throw new InvalidDataException("Too many pawn profiles.");
+                    for (int i = 0; i < count; i++)
+                    {
+                        int id = probe.ReadVarInt32();
+                        byte[] profile = probe.ReadBytes();
+                        if (profile.Length > ReplicaPawns.MaxProfileBytes) throw new InvalidDataException("Oversized pawn profile.");
+                        if (snap.ColonyStatus?.Pawns?.Rows.Find(p => p.PawnId == id) is { } row) row.Profile = profile;
+                    }
+                    r = probe;
+                }
+            }
+            if (r.Remaining > 0)
+            {
+                var probe = r;
+                if (probe.ReadByte() == 0xD4)
+                {
+                    snap.ItemVisuals = ReplicaItemVisuals.Read(ref probe, ReplicaItemVisuals.MaxSnapshotRows, ReplicaItemVisuals.MaxSnapshotBytes);
+                    r = probe;
                 }
             }
         }
@@ -512,7 +533,10 @@ public enum MapDeltaEventKind : byte
     NeedLevel = 17,
     PawnProfile = 18,
     PawnScribeHydrate = 19,
-    ColonyFactionName = 20
+    ColonyFactionName = 20,
+    LetterTarget = 21,
+    AnimalRoster = 22,
+    ModState = 23
 }
 
 public sealed class MapDeltaEvent

@@ -16,6 +16,7 @@ internal static partial class Trial
     private static bool checkFullOps;
     private static int opsStage;
     private static int opsColonistId, opsRaiderId, opsSpotId, opsBenchId, opsBedId, opsHeaterId;
+    private static long custodyStart;
     private static int opsBpCellPacked, opsPlanCellPacked, opsGotoCellPacked;
     private static int opsEnvCell1Packed, opsEnvCell2Packed, opsEnvCell3Packed;
     private static bool opsEnvHasPol, opsEnvHasTox, opsEnvInitialOk, opsEnvDeltaOk;
@@ -27,7 +28,7 @@ internal static partial class Trial
     private static Building_Bed? opsBed;
     private static ThingWithComps? opsRaiderWeapon;
     private static int opsRaiderApparelCount;
-    private static bool opsSawChat, opsSawGizmos, opsLockReplyReceived;
+    private static bool opsSawChat, opsSawSelection, opsSawGizmos, opsLockReplyReceived;
     private static int opsGizmoCount;
     private static HediffDef? _gunshotDef;
     private static HediffDef GunshotDef => _gunshotDef ??= DefDatabase<HediffDef>.GetNamed("Gunshot");
@@ -42,6 +43,125 @@ internal static partial class Trial
 
     private static string OpsFile(string name) => Path.Combine(run, "ops-" + name);
     private static bool OpsSeen(string name) => File.Exists(OpsFile(name));
+    // Alternate writers. A host-only return value prevents the guest's optimistic
+    // UI state from passing the test before a snapshot actually arrived.
+    private static readonly (int Priority, MedicalCareCategory Care, bool Self)[] WorkSteps =
+    [
+        (3, MedicalCareCategory.Best, false),
+        (1, MedicalCareCategory.NoMeds, true),
+        (2, MedicalCareCategory.NormalOrWorse, false),
+        (0, MedicalCareCategory.HerbalOrWorse, true),
+        (4, MedicalCareCategory.Best, false)
+    ];
+    private static long workReport;
+
+    // Include both ends of the day, disjoint bits of one assignment and
+    // adjacent hours, then validate all untouched cells as well.
+    private static TimeAssignmentDef WorkHour(int step, int hour) => (step, hour) switch
+    {
+        (1, 0 or 23) or (2, 10) => TimeAssignmentDefOf.Sleep,
+        (1, 11 or 12) or (2, 23) or (3, 0 or 11 or 23) => TimeAssignmentDefOf.Work,
+        (1, 15) or (2, 0 or 12) or (3, 13 or 14) => TimeAssignmentDefOf.Joy,
+        _ => TimeAssignmentDefOf.Anything
+    };
+
+    private static void WriteWorkHours(Pawn pawn, int step)
+    {
+        for (int h = 0; h < ReplicaWorkSchedule.HoursPerDay; h++)
+            pawn.timetable.SetAssignment(h, WorkHour(step, h));
+    }
+
+    private static void WriteWorkSettings(Pawn pawn, int step)
+    {
+        var target = WorkSteps[step];
+        pawn.workSettings.SetPriority(DefDatabase<WorkTypeDef>.GetNamed(opsWorkDef), target.Priority);
+        pawn.playerSettings.medCare = target.Care;
+        pawn.playerSettings.selfTend = target.Self;
+        WriteWorkHours(pawn, step);
+    }
+
+    private static bool MatchesWorkSettings(int step)
+    {
+        var p = owner ? opsColonist : OpsResolve(opsColonistId) as Pawn;
+        if (p?.timetable?.times?.Count != ReplicaWorkSchedule.HoursPerDay ||
+            p.workSettings?.EverWork != true || p.playerSettings == null) return false;
+        var target = WorkSteps[step];
+        int priority = p.workSettings.GetPriority(DefDatabase<WorkTypeDef>.GetNamed(opsWorkDef));
+        bool ok = Current.Game.playSettings.useWorkPriorities && priority == target.Priority &&
+            p.playerSettings.medCare == target.Care && p.playerSettings.selfTend == target.Self &&
+            p.timetable.times.Select((t, h) => t == WorkHour(step, h)).All(match => match);
+        if (ok || Now >= workReport)
+        {
+            Log($"OPS_WORK_{(ok ? "MATCH" : "WAIT")} step={step} {opsWorkDef}={priority} care={p.playerSettings.medCare} " +
+                $"self={p.playerSettings.selfTend} hours={string.Join(",", p.timetable.times.Select(t => t?.defName))}");
+            workReport = Now + 1800;
+        }
+        return ok;
+    }
+
+    // Pass a key event through the production hooks, including input gating
+    // and restoration. The headless test edits native data without drawing.
+    private static void FlushWorkPanel(bool isWork)
+    {
+        var sync = WorkType("ReplicaWorkScheduleSync");
+        MainTabWindow_PawnTable panel = isWork ? new MainTabWindow_Work() : new MainTabWindow_Schedule();
+        object?[] args = [panel, null];
+        var previous = UnityEngine.Event.current;
+        try
+        {
+            UnityEngine.Event.current = new UnityEngine.Event
+                { type = UnityEngine.EventType.KeyDown, rawType = UnityEngine.EventType.KeyDown };
+            AccessTools.Method(sync, "Prefix").Invoke(null, args);
+            try { AccessTools.Method(sync, "Postfix").Invoke(null, [args[1]]); }
+            finally { AccessTools.Method(sync, "Finalizer").Invoke(null, [args[1]]); }
+        }
+        finally { UnityEngine.Event.current = previous; }
+    }
+
+    private static Policy[][]? testPolicies;
+    private static void PreparePolicies()
+    {
+        Policy[][] tables = [
+            Current.Game.foodRestrictionDatabase.AllFoodRestrictions.Cast<Policy>().ToArray(),
+            Current.Game.drugPolicyDatabase.AllPolicies.Cast<Policy>().ToArray(),
+            Current.Game.outfitDatabase.AllOutfits.Cast<Policy>().ToArray(),
+            Current.Game.readingPolicyDatabase.AllReadingPolicies.Cast<Policy>().ToArray()
+        ];
+        // SetDefault moves policies to the front of a list. Use the host's IDs
+        // and labels as the expected result, never the guest's display order.
+        var file = OpsFile("policy-targets");
+        if (owner)
+            File.WriteAllLines(file, tables.SelectMany(t => t.Take(2)).Select(x => $"{x.id}\t{x.label}"));
+        var expected = File.ReadAllLines(file);
+        testPolicies = tables.Select((t, k) => Enumerable.Range(0, 2).Select(i =>
+            t.Single(x => $"{x.id}\t{x.label}" == expected[2*k+i])).ToArray()).ToArray();
+        if (!owner)
+        {
+            // Exercise different order deterministically in the isolated game.
+            Current.Game.drugPolicyDatabase.SetDefault((DrugPolicy)testPolicies[1][1]);
+            if (Current.Game.drugPolicyDatabase.AllPolicies[0] == testPolicies[1][0])
+                throw new InvalidOperationException("Expected a different local default");
+        }
+        Log("OPS_POLICY_TARGETS " + string.Join(" ", expected) +
+            " original defaults=" + string.Join(",", tables.Select(t => t[0].id)) +
+            " actual first drug=" + Current.Game.drugPolicyDatabase.AllPolicies[0].id);
+    }
+
+    private static void ChoosePolicies(Pawn p, int i)
+    {
+        p.foodRestriction.CurrentFoodPolicy = (FoodPolicy)testPolicies![0][i];
+        p.drugs.CurrentPolicy = (DrugPolicy)testPolicies[1][i];
+        p.outfits.CurrentApparelPolicy = (ApparelPolicy)testPolicies[2][i];
+        p.reading.CurrentPolicy = (ReadingPolicy)testPolicies[3][i];
+        p.playerSettings.hostilityResponse = i == 0 ? HostilityResponseMode.Flee : HostilityResponseMode.Ignore;
+    }
+
+    private static bool HasPolicies(Pawn p, int i) =>
+        p.foodRestriction?.CurrentFoodPolicy == testPolicies![0][i] &&
+        p.drugs?.CurrentPolicy == testPolicies[1][i] &&
+        p.outfits?.CurrentApparelPolicy == testPolicies[2][i] &&
+        p.reading?.CurrentPolicy == testPolicies[3][i] &&
+        p.playerSettings?.hostilityResponse == (i == 0 ? HostilityResponseMode.Flee : HostilityResponseMode.Ignore);
     private static void OpsMark(string name) { Log("ops " + opsStage + " " + name); File.WriteAllText(OpsFile(name), "1"); }
     private static void OpsSend(RemoteCommandPacket cmd)
     {
@@ -52,11 +172,16 @@ internal static partial class Trial
 
     private static void AttachFullOpsHooks(Harmony patch)
     {
+        var sync = WorkType("ReplicaItemSync");
+        if (!owner)
+            patch.Patch(AccessTools.Method(sync, "Reconcile"), postfix: new HarmonyMethod(typeof(Trial), nameof(CheckItemPage)));
         if (owner)
         {
             var chatAlerts = typeof(Client).Assembly.GetType("RimSphere.Client.UI.ChatAlerts", true)!;
             patch.Patch(AccessTools.Method(chatAlerts, "Receive"),
                 postfix: new HarmonyMethod(typeof(Trial), nameof(OpsOnChat)));
+            patch.Patch(AccessTools.Method(WorkType("CoopSelections"), "Receive"),
+                postfix: new HarmonyMethod(typeof(Trial), nameof(OpsOnSelection)));
         }
         else
         {
@@ -70,30 +195,66 @@ internal static partial class Trial
         if (packet.Text == "OPS_PING_CHAT") opsSawChat = true;
     }
 
+    private static void OpsOnSelection(CoopSelectionPacket packet)
+    {
+        if (packet.SenderId != Client.LocalPlayerId && packet.Targets.Any(t =>
+            t.Kind == SelectionKind.Thing && t.ThingId == opsColonist?.thingIDNumber)) opsSawSelection = true;
+    }
+
     private static void OpsOnGizmos(RemoteReplyPacket reply)
     {
         if (!reply.Success)
             Log($"OPS_REPLY_ERR req={reply.RequestId} msg={reply.Message}");
+        if (!reply.Success && reply.RequestId.StartsWith("trade-")) Finish("trade rejected " + reply.Message);
         if (reply.RequestId == "ops-lock-check")
-            opsLockReplyReceived = true;
-        if (reply.Gizmos.Count > 0)
+        {
+            if (reply.Success) Finish("locked pawn accepted");
+            else opsLockReplyReceived = true;
+        }
+        if (reply.Success && reply.RequestId == "ops-query-gizmos" && reply.Gizmos.Count > 0)
         {
             opsSawGizmos = true;
             opsGizmoCount = reply.Gizmos.Count;
         }
     }
 
+    private static void SeedArrivalGas(Map map)
+    {
+        RemoteCommandPacket.UnpackCell(opsEnvCell1Packed, out int x, out int z);
+        var a = new IntVec3(x, 0, z);
+        var b = a + new IntVec3(1, 0, 0);
+        Log($"OPS_HOST_BEFORE_ARRIVAL tox={map.gasGrid.DensityAt(a, GasType.ToxGas)} smoke={map.gasGrid.DensityAt(b, GasType.BlindSmoke)}");
+        // Some load hooks advance one tick before the pause takes effect.
+        // Seed just before snapshot capture, while the host is stationary.
+        map.gasGrid.SetDirect(a, 0, opsEnvHasTox ? (byte)255 : (byte)0, 0, 0);
+        map.gasGrid.SetDirect(b, 255, 0, 0, 0);
+        AccessTools.Field(typeof(GasGrid), "anyGasEverAdded")!.SetValue(map.gasGrid, true);
+        Log($"OPS_HOST_ARRIVAL tox={map.gasGrid.DensityAt(a, GasType.ToxGas)} smoke={map.gasGrid.DensityAt(b, GasType.BlindSmoke)}");
+    }
+
+    // Prepare targets shared by the host and guest checks.
     private static bool PrepareFullOps(Map map)
     {
-        if (opsColonist != null) return true;
+        if (opsColonist != null)
+        {
+            // A mod can resume quicktest on load. These fixtures compare the same
+            // instant on both peers, before a job runs or either gas cloud disperses.
+            if (Find.TickManager.CurTimeSpeed != TimeSpeed.Paused)
+            {
+                Log("OPS_FIXTURE_PAUSE_RESTORED ticks=" + Find.TickManager.TicksGame);
+                Find.TickManager.CurTimeSpeed = TimeSpeed.Paused;
+            }
+            return true;
+        }
         Resume();
         var capable = map.mapPawns.FreeColonistsSpawned.Where(p =>
             p.CanTakeOrder && !p.Downed && p.drafter != null && p.workSettings?.EverWork == true && p.timetable != null).ToList();
-        opsColonist = capable.FirstOrDefault(p => !p.WorkTagIsDisabled(WorkTags.Caring)) ?? capable.FirstOrDefault();
+        opsColonist = capable.FirstOrDefault(p => !p.WorkTypeIsDisabled(WorkTypeDefOf.Doctor)) ?? capable.FirstOrDefault();
         if (opsColonist == null) return false;
         opsColonist.ownership?.UnclaimBed();
         Find.TickManager.CurTimeSpeed = TimeSpeed.Paused;
         opsColonistId = opsColonist.thingIDNumber;
+        if (independent) opsStage = 17;
 
         IntVec3 FindSpot(IntVec3 near, ThingDef? def = null)
         {
@@ -126,8 +287,10 @@ internal static partial class Trial
         opsHeater.SetFactionDirect(Faction.OfPlayer);
         GenSpawn.Spawn(opsHeater, FindSpot(opsColonist.Position, opsHeater.def), map, Rot4.North);
         opsHeaterId = opsHeater.thingIDNumber;
+        if (!independent) PrepareCooler(map, def => FindSpot(opsColonist.Position, def));
+        PrepareDoorHunt(map, () => FindSpot(opsColonist.Position));
 
-        Faction hostile = Find.FactionManager.AllFactions.FirstOrDefault(f => f.HostileTo(Faction.OfPlayer)) ?? Faction.OfPirates;
+        Faction hostile = Find.FactionManager.AllFactions.FirstOrDefault(f => f.def.humanlikeFaction && !f.def.hidden && f.HostileTo(Faction.OfPlayer)) ?? Faction.OfPirates;
         opsRaider = PawnGenerator.GeneratePawn(new PawnGenerationRequest(PawnKindDefOf.Drifter, hostile,
             PawnGenerationContext.NonPlayer, forceGenerateNewPawn: true, canGeneratePawnRelations: false));
         opsRaiderWeapon = (ThingWithComps)ThingMaker.MakeThing(DefDatabase<ThingDef>.GetNamed("MeleeWeapon_Knife"), ThingDefOf.Steel);
@@ -161,22 +324,25 @@ internal static partial class Trial
         opsPlanCellPacked = RemoteCommandPacket.PackCell(planCell.x, planCell.z);
         opsGotoCellPacked = RemoteCommandPacket.PackCell(gotoCell.x, gotoCell.z);
 
-        var research = DefDatabase<ResearchProjectDef>.AllDefsListForReading.First(t =>
-            t.knowledgeCategory == null && t.baseCost > 0 && t.CanStartNow &&
-            (t.tab == null || Find.ResearchManager.TabInfoVisible(t.tab)));
-        opsProjectDef = research.defName;
         if (Find.ResearchManager.GetProject() is { } activeProj)
             Find.ResearchManager.StopProject(activeProj);
+        opsProjectDef = FixtureResearch(null, out _).defName;
+        Log($"OPS_RESEARCH_CHOICE {opsProjectDef}");
 
         var work = DefDatabase<WorkTypeDef>.AllDefsListForReading.First(w => w.visible && !opsColonist.WorkTypeIsDisabled(w));
         opsWorkDef = work.defName;
         Current.Game.playSettings.useWorkPriorities = true;
-        opsColonist.workSettings.SetPriority(work, 3);
+        if (independent) opsColonist.workSettings.SetPriority(work, 3);
+        else WriteWorkSettings(opsColonist, 0);
 
         // Seed initial Gas (ToxGas + BlindSmoke), Snow, Pollution (if Biotech), and ToxicFallout for Round 36 live sync test.
         IntVec3 envCell1 = GenRadial.RadialCellsAround(opsColonist.Position + new IntVec3(-4, 0, 0), 45, true).First(c =>
             c.InBounds(map) && c.x + 2 < map.Size.x && !c.Fogged(map) && c.Standable(map) &&
-            map.edificeGrid[c] == null && (map.terrainGrid.TerrainAt(c)?.holdSnowOrSand ?? false));
+            map.edificeGrid[c] == null && (map.terrainGrid.TerrainAt(c)?.holdSnowOrSand ?? false) &&
+            Enumerable.Range(1, 2).All(dx => {
+                var next = c + new IntVec3(dx, 0, 0);
+                return !next.Fogged(map) && next.Standable(map) && map.edificeGrid[next] == null;
+            }));
         IntVec3 envCell2 = envCell1 + new IntVec3(1, 0, 0);
         IntVec3 envCell3 = envCell1 + new IntVec3(2, 0, 0);
         opsEnvHasTox = ModsConfig.BiotechActive;
@@ -199,6 +365,8 @@ internal static partial class Trial
         opsEnvCell3Packed = RemoteCommandPacket.PackCell(envCell3.x, envCell3.z);
 
         int hostRoofCount = map.AllCells.Count(c => map.roofGrid.RoofAt(c) != null);
+        if (independent) PrepareAnimalTable(map);
+        PrepareThemedArea(map);
         File.WriteAllText(OpsFile("fixture"), string.Join(",",
             opsColonistId, opsRaiderId, opsSpotId, opsBenchId, opsBedId, opsHeaterId,
             opsBpCellPacked, opsPlanCellPacked, opsGotoCellPacked, opsProjectDef, opsWorkDef, opsRaiderApparelCount, hostRoofCount,
@@ -209,11 +377,13 @@ internal static partial class Trial
 
     private static void CheckFullOps(Map map, long elapsed)
     {
+        if (independent && owner) TickAnimalHost(map);
         if (elapsed > (owner ? 150000 : 120000))
         {
             Finish($"fullops timeout stage={opsStage}");
             return;
         }
+        if (opsStage >= 30 && opsStage < 50) { CheckTradeLoop(map); return; }
         if (owner) { TickFullOpsHost(map); return; }
         TickFullOpsGuest(map, elapsed);
     }
@@ -234,16 +404,18 @@ internal static partial class Trial
                 Log("OPS_HOST_COMBAT_OK"); opsStage = 1; OpsMark("host-combat"); break;
             case 1 when !opsColonist!.Drafted:
                 Log("OPS_HOST_UNDRAFT_OK"); opsStage = 2; OpsMark("host-undraft"); break;
-            case 2 when bpCell.GetThingList(map).Any(t => t is Blueprint_Build):
+            case 2 when WallBlueprintAt(map, bpCell) is { } placed:
+                File.WriteAllText(OpsFile("bp-id"), placed.thingIDNumber.ToString());
                 Log("OPS_HOST_BP_PLACED"); opsStage = 3; OpsMark("host-bp-placed"); break;
-            case 3 when !bpCell.GetThingList(map).Any(t => t is Blueprint_Build):
+            case 3 when ConstructionCleared(map, bpCell):
                 Log("OPS_HOST_BP_CANCELLED"); opsStage = 4; OpsMark("host-bp-cancelled"); break;
-            case 4 when map.planManager.PlanAt(planCell) != null:
+            case 4 when CheckDoorHunt(map) && CheckExtension(map) && map.planManager.PlanAt(planCell) != null:
                 Log("OPS_HOST_PLAN_ADDED"); opsStage = 5; OpsMark("host-plan-added"); break;
             case 5 when map.planManager.PlanAt(planCell) == null:
                 Log("OPS_HOST_PLAN_REMOVED"); opsStage = 6; OpsMark("host-plan-removed"); break;
             case 6 when map.zoneManager.AllZones.OfType<Zone_Growing>().Any(z => z.GetPlantDefToGrow()?.defName == "Plant_Rice" && !z.allowSow) &&
-                        map.zoneManager.AllZones.OfType<Zone_Stockpile>().Any(z => z.settings.Priority == StoragePriority.Critical):
+                        map.zoneManager.AllZones.OfType<Zone_Stockpile>().Any(z => z.settings.Priority == StoragePriority.Critical) &&
+                        ConfirmThemedCopy(map):
                 Log("OPS_HOST_ZONES_OK"); opsStage = 7; OpsMark("host-zones-ok"); break;
             case 7 when opsSpot!.BillStack.Bills.OfType<Bill_Production>().Any(b => b.repeatCount == 5 && b.suspended):
                 Log("OPS_HOST_BILLS_OK"); opsStage = 8; OpsMark("host-bills-ok"); break;
@@ -257,14 +429,17 @@ internal static partial class Trial
                 Log("OPS_HOST_BED_ASSIGNED"); opsStage = 12; OpsMark("host-bed-assigned"); break;
             case 12 when opsColonist!.ownership.OwnedBed == null:
                 Log("OPS_HOST_BED_RELEASED"); opsStage = 13; OpsMark("host-bed-released"); break;
-            case 13 when MathF.Abs(opsHeater!.GetComp<CompTempControl>().TargetTemperature - 24f) < 0.01f &&
-                         opsHeater.GetComp<CompFlickable>().WantsFlick():
+            case 13 when CheckFacilities(map):
                 Log("OPS_HOST_FACILITY_OK"); opsStage = 14; OpsMark("host-facility-ok"); break;
-            case 14 when opsColonist!.workSettings.GetPriority(DefDatabase<WorkTypeDef>.GetNamed(opsWorkDef)) == 1 &&
-                         opsColonist.playerSettings.medCare == MedicalCareCategory.NoMeds &&
-                         opsColonist.playerSettings.selfTend:
+            case 14 when MatchesWorkSettings(1):
+                WriteWorkSettings(opsColonist!, 2);
+                OpsMark("host-work-return");
+                opsStage = 140;
+                break;
+            case 140 when MatchesWorkSettings(3):
+                WriteWorkSettings(opsColonist!, 4);
                 Log("OPS_HOST_WORK_PAWN_OK");
-                RemoteControlHost.TogglePawnHostLock(opsColonist);
+                RemoteControlHost.TogglePawnHostLock(opsColonist!);
                 opsStage = 15;
                 OpsMark("host-locked");
                 break;
@@ -275,7 +450,7 @@ internal static partial class Trial
                 opsStage = 16;
                 OpsMark("host-lock-verified");
                 break;
-            case 16 when opsSawChat && OpsSeen("guest-env-initial"):
+            case 16 when opsSawChat && opsSawSelection && OpsSeen("guest-env-initial"):
                 RemoteCommandPacket.UnpackCell(opsEnvCell1Packed, out int e1x, out int e1z);
                 RemoteCommandPacket.UnpackCell(opsEnvCell2Packed, out int e2x, out int e2z);
                 RemoteCommandPacket.UnpackCell(opsEnvCell3Packed, out int e3x, out int e3z);
@@ -295,6 +470,64 @@ internal static partial class Trial
                 Log("OPS_HOST_CHAT_OK OPS_HOST_ENV_DELTA_SENT");
                 OpsMark("host-done");
                 opsStage = 17;
+                break;
+            case 17 when OpsSeen("guest-ready-capture"):
+                // Change the same living enemy before capture so the next profile
+                // must update an existing pawn rather than create a new one.
+                var injury = opsRaider!.health.hediffSet.hediffs.First(h =>
+                    h.def == GunshotDef && h.Part == opsRaider.RaceProps.body.corePart && h.Severity == 8f);
+                injury.Tended(.75f, 1f);
+                opsRaider.equipment.DestroyAllEquipment();
+                var rifle = (ThingWithComps)ThingMaker.MakeThing(ThingDef.Named("Gun_AssaultRifle"));
+                rifle.TryGetComp<CompQuality>().SetQuality(QualityCategory.Poor, null);
+                rifle.HitPoints = 39;
+                opsRaider.equipment.AddEquipment(rifle);
+                OpsMark("host-treated-equipped");
+                opsStage = 170;
+                break;
+            case 170 when OpsSeen("guest-verified-treatment"):
+                opsRaider!.guest.SetGuestStatus(Faction.OfPlayer, GuestStatus.Prisoner);
+                opsRaider.guest.Recruitable = true;
+                opsRaider.guest.resistance = 7.25f;
+                opsRaider.guest.SetExclusiveInteraction(PrisonerInteractionModeDefOf.MaintainOnly);
+                opsRaider.playerSettings.medCare = MedicalCareCategory.NoMeds;
+                OpsMark("host-captured");
+                opsStage = 18;
+                break;
+            case 18 when opsRaider!.guest.ExclusiveInteractionMode == PrisonerInteractionModeDefOf.AttemptRecruit &&
+                         (int)opsRaider.playerSettings.medCare == 4:
+                opsRaider.guest.resistance = 2.5f;
+                OpsMark("host-verified-care-recruit");
+                opsStage = 19;
+                break;
+            case 19 when OpsSeen("guest-care-returned"):
+                if (ModsConfig.IdeologyActive)
+                {
+                    opsRaider!.guest.SetGuestStatus(Faction.OfPlayer, GuestStatus.Slave);
+                    opsRaider.needs.TryGetNeed<Need_Suppression>().CurLevel = .625f;
+                    OpsMark("host-enslaved");
+                    opsStage = 20;
+                }
+                else opsStage = 21;
+                break;
+            case 20 when opsRaider!.guest.slaveInteractionMode == SlaveInteractionModeDefOf.NoInteraction:
+                OpsMark("host-verified-slave");
+                opsStage = 21;
+                break;
+            case 21:
+                opsRaider!.guest.SetGuestStatus(null);
+                if (opsRaider.Faction != Faction.OfPlayer) opsRaider.SetFaction(Faction.OfPlayer);
+                PreparePolicies();
+                ChoosePolicies(opsRaider, 0);
+                if (!HasPolicies(opsRaider, 0)) { Finish("host failed to set policies after recruitment"); return; }
+                OpsMark("host-recruited");
+                opsStage = 22;
+                break;
+            case 22 when HasPolicies(opsRaider!, 1):
+                Log("OPS_HOST_POLICIES_ACCEPTED");
+                ChoosePolicies(opsRaider!, 0);
+                OpsMark("host-policy-return");
+                opsStage = 30;
                 break;
         }
     }
@@ -348,7 +581,7 @@ internal static partial class Trial
                         return;
                     }
                     Log($"OPS_REPLICA_CLEAN_MAP things={map.listerThings.AllThings.Count} roofs={guestRoofCount}/{hostRoofCount}");
-                    Log("OPS_ENV_INITIAL");
+                    Log($"OPS_ENV_INITIAL tox={map.gasGrid.DensityAt(ec1, GasType.ToxGas)} smoke={map.gasGrid.DensityAt(ec2, GasType.BlindSmoke)}");
                     OpsMark("guest-env-initial");
                 }
 
@@ -357,8 +590,10 @@ internal static partial class Trial
                 opsColonist = col;
                 opsRaider = rai;
 
-                bool colInjured = opsColonist.health.hediffSet.hediffs.Any(h => h.def == GunshotDef);
-                bool raiInjured = opsRaider.health.hediffSet.hediffs.Any(h => h.def == GunshotDef);
+                bool CoreWound(Pawn p, float severity) => p.health.hediffSet.hediffs.Any(h => h.def == GunshotDef &&
+                    h.Part == p.RaceProps.body.corePart && Math.Abs(h.Severity - severity) < .01f);
+                bool colInjured = CoreWound(col, 5f);
+                bool raiInjured = CoreWound(rai, 8f);
                 if (!colInjured || !raiInjured)
                 {
                     if (elapsed > 15000) Finish($"health sync missing col={colInjured} rai={raiInjured}");
@@ -366,7 +601,22 @@ internal static partial class Trial
                 }
                 if (opsRaider.health.hediffSet.BleedRateTotal <= 0f)
                 { Finish("raider bleed rate is 0"); return; }
+                if (rai.equipment?.Primary?.def.defName != "MeleeWeapon_Knife" ||
+                    rai.equipment.Primary.Stuff != ThingDefOf.Steel || rai.apparel.WornApparelCount != opsRaiderApparelCount)
+                {
+                    if (elapsed > 15000) Finish($"gear mismatch {rai.equipment?.Primary?.def.defName} clothing={rai.apparel?.WornApparelCount}/{opsRaiderApparelCount}");
+                    return;
+                }
+                Log("OPS_WEAPON_AND_APPAREL");
                 Log("OPS_PAWN_AND_ENEMY_HEALTH");
+                if (independent)
+                {
+                    if (!Viewer.CanSwitchBetweenHomeAndReplica || originalHome == null || map == originalHome)
+                    { Finish("expected distinct homes"); return; }
+                    if (Find.CurrentMap != map && !Viewer.SwitchToReplicaMap()) { Finish("cannot visit"); return; }
+                    opsStage = 171;
+                    break;
+                }
 
                 OpsSend(new RemoteCommandPacket { Kind = RemoteCommandKind.DraftToggle, PawnIds = [opsColonistId], BoolFlag = true });
                 OpsSend(new RemoteCommandPacket { Kind = RemoteCommandKind.FireAtWillToggle, PawnIds = [opsColonistId], BoolFlag = false });
@@ -382,20 +632,17 @@ internal static partial class Trial
 
             case 2 when OpsSeen("host-undraft"):
                 Log("OPS_COMBAT_ORDERS");
-                OpsSend(new RemoteCommandPacket
-                {
-                    Kind = RemoteCommandKind.DesignateBuild, DefName = "Wall", StuffDefName = "WoodLog",
-                    PackedCells = [opsBpCellPacked], Rotation = 0
-                });
+                GuestPlaceWall(map);
                 opsStage = 3;
                 break;
 
             case 3 when OpsSeen("host-bp-placed"):
-                OpsSend(new RemoteCommandPacket { Kind = RemoteCommandKind.DesignateOrder, DefName = "Cancel", PackedCells = [opsBpCellPacked] });
+                if (!GuestCancelWall(map)) return;
                 opsStage = 4;
                 break;
 
             case 4 when OpsSeen("host-bp-cancelled"):
+                if (!ConstructionCleared(map, WallProbeCell()) || !CheckDoorHunt(map) || !CheckExtension(map)) return;
                 Log("OPS_BLUEPRINT_ROUNDTRIP");
                 OpsSend(new RemoteCommandPacket { Kind = RemoteCommandKind.DesignateOrder, DefName = "PlanAdd", PackedCells = [opsPlanCellPacked] });
                 opsStage = 5;
@@ -407,6 +654,7 @@ internal static partial class Trial
                 break;
 
             case 6 when OpsSeen("host-plan-removed"):
+                if (!RequestThemedCopy(map)) return;
                 Log("OPS_DESIGNATIONS");
                 RemoteCommandPacket.UnpackCell(opsPlanCellPacked, out int zcx, out int zcz);
                 int idxGrow = map.cellIndices.CellToIndex(new IntVec3(zcx, 0, zcz));
@@ -452,7 +700,7 @@ internal static partial class Trial
                 opsStage = 8;
                 break;
 
-            case 8 when OpsSeen("host-zones-ok"):
+            case 8 when OpsSeen("host-zones-ok") && ConfirmThemedCopy(map):
                 Log("OPS_ZONES");
                 if (OpsResolve(opsSpotId) is not Building_WorkTable wt) return;
                 var rec = wt.def.AllRecipes.FirstOrDefault(r => r.AvailableNow && r.AvailableOnNow(wt) && !r.IsSurgery && r.MakeNewBill() is Bill_Production);
@@ -492,17 +740,37 @@ internal static partial class Trial
                 break;
 
             case 9 when OpsSeen("host-bills-ok"):
+            {
+                // In a pure mirror, exercise the actual guest API and Harmony
+                // input route. An independent guest owns a different manager,
+                // so this case must send directly and leave its home alone.
+                var choice = DefDatabase<ResearchProjectDef>.GetNamed(opsProjectDef);
+                if (Viewer.ShouldIsolatePureCoopReplica &&
+                    (choice.IsHidden || !choice.CanStartNow || Find.ResearchManager.GetProject() != null)) break;
                 Log("OPS_BILLS");
-                OpsSend(new RemoteCommandPacket { Kind = RemoteCommandKind.SetResearchProject, BoolFlag = true, DefName = opsProjectDef, StuffDefName = "" });
+                if (Viewer.ShouldIsolatePureCoopReplica)
+                {
+                    Log("OPS_GUEST_RESEARCH_START " + choice.defName);
+                    Find.ResearchManager.SetCurrentProject(choice);
+                }
+                else OpsSend(new RemoteCommandPacket { Kind = RemoteCommandKind.SetResearchProject, BoolFlag = true, DefName = opsProjectDef, StuffDefName = "" });
                 opsStage = 10;
                 break;
+            }
 
-            case 10 when OpsSeen("host-research-on"):
-                OpsSend(new RemoteCommandPacket { Kind = RemoteCommandKind.SetResearchProject, BoolFlag = false, DefName = opsProjectDef, StuffDefName = opsProjectDef });
+            case 10 when OpsSeen("host-research-on") &&
+                (!Viewer.ShouldIsolatePureCoopReplica || Find.ResearchManager.GetProject()?.defName == opsProjectDef):
+                if (Viewer.ShouldIsolatePureCoopReplica)
+                {
+                    Log("OPS_GUEST_RESEARCH_STOP " + opsProjectDef);
+                    Find.ResearchManager.StopProject(DefDatabase<ResearchProjectDef>.GetNamed(opsProjectDef));
+                }
+                else OpsSend(new RemoteCommandPacket { Kind = RemoteCommandKind.SetResearchProject, BoolFlag = false, DefName = opsProjectDef, StuffDefName = opsProjectDef });
                 opsStage = 11;
                 break;
 
-            case 11 when OpsSeen("host-research-off"):
+            case 11 when OpsSeen("host-research-off") &&
+                (!Viewer.ShouldIsolatePureCoopReplica || Find.ResearchManager.GetProject() == null):
                 Log("OPS_RESEARCH");
                 OpsSend(new RemoteCommandPacket { Kind = RemoteCommandKind.EditBed, ClickedThingIds = [opsBedId], Label = "Medical", IntValue = 1 });
                 opsStage = 12;
@@ -519,22 +787,31 @@ internal static partial class Trial
                 opsStage = 14;
                 break;
 
-            case 14 when OpsSeen("host-bed-released"):
+            case 14 when OpsSeen("host-bed-released") && CheckFacilities(map):
                 Log("OPS_BED");
-                OpsSend(new RemoteCommandPacket { Kind = RemoteCommandKind.EditGrower, ClickedThingIds = [opsHeaterId], Label = "Temperature", IntValue = 3000 });
-                OpsSend(new RemoteCommandPacket { Kind = RemoteCommandKind.EditGrower, ClickedThingIds = [opsHeaterId], Label = "Flick", IntValue = 0 });
                 opsStage = 15;
                 break;
 
-            case 15 when OpsSeen("host-facility-ok"):
+            case 15 when OpsSeen("host-facility-ok") && MatchesWorkSettings(0):
                 Log("OPS_FACILITY");
+                WriteWorkHours((Pawn)OpsResolve(opsColonistId)!, 1);
+                FlushWorkPanel(isWork: false);
                 OpsSend(new RemoteCommandPacket { Kind = RemoteCommandKind.SetWorkPriority, PawnIds = [opsColonistId], DefName = opsWorkDef, IntValue = 1 });
                 OpsSend(new RemoteCommandPacket { Kind = RemoteCommandKind.EditPawn, PawnIds = [opsColonistId], PawnEdit = new ReplicaPawnEdit { Action = ReplicaPawnAction.SetCare, Value = (int)MedicalCareCategory.NoMeds } });
                 OpsSend(new RemoteCommandPacket { Kind = RemoteCommandKind.EditPawn, PawnIds = [opsColonistId], PawnEdit = new ReplicaPawnEdit { Action = ReplicaPawnAction.SetSelfTend, Value = 1 } });
                 opsStage = 16;
                 break;
 
-            case 16 when OpsSeen("host-locked"):
+            case 16 when OpsSeen("host-work-return") && MatchesWorkSettings(2):
+                WriteWorkSettings((Pawn)OpsResolve(opsColonistId)!, 3);
+                FlushWorkPanel(isWork: true);
+                FlushWorkPanel(isWork: false);
+                AccessTools.Method(WorkType("ReplicaPawnSync"), "Tick").Invoke(null, null);
+                opsStage = 161;
+                break;
+            case 161 when OpsSeen("host-locked") && MatchesWorkSettings(4):
+                Log("OPS_TIMETABLE_ROUNDTRIP");
+                Log("OPS_WORK_CARE_ROUNDTRIP");
                 Log("OPS_WORK_TIMETABLE");
                 opsLockReplyReceived = false;
                 OpsSend(new RemoteCommandPacket { RequestId = "ops-lock-check", Kind = RemoteCommandKind.DraftToggle, PawnIds = [opsColonistId], BoolFlag = true });
@@ -552,7 +829,7 @@ internal static partial class Trial
                 var sel = new CoopSelectionPacket { SettlementKey = Viewer.ActiveSettlementKey };
                 sel.Targets.Add(new SelectionTarget(SelectionKind.Thing, opsColonistId, (ushort)opsColonist!.Position.x, (ushort)opsColonist.Position.z));
                 Client.Transport.Send(sel);
-                OpsSend(new RemoteCommandPacket { Kind = RemoteCommandKind.QueryGizmos, PawnIds = [opsColonistId] });
+                OpsSend(new RemoteCommandPacket { RequestId = "ops-query-gizmos", Kind = RemoteCommandKind.QueryGizmos, PawnIds = [opsColonistId] });
                 opsStage = 18;
                 break;
 
@@ -571,7 +848,86 @@ internal static partial class Trial
                 if (!opsEnvDeltaOk) return;
                 Log("OPS_ENV_LIVE_GAS_DELTA");
                 Log($"OPS_CHAT_SELECTION OPS_GIZMOS count={opsGizmoCount}");
-                Finish("completed");
+                OpsMark("guest-ready-capture");
+                opsStage = 170;
+                break;
+            case 171:
+                if (!TickAnimalGuest(map)) return;
+                opsStage = 172;
+                break;
+            case 172:
+                if (!TickNativeTabs(map)) return;
+                OpsMark("guest-ready-capture");
+                opsStage = 170;
+                break;
+            case 170 when OpsSeen("host-treated-equipped") && OpsResolve(opsRaiderId) is Pawn treated &&
+                          treated.equipment?.Primary is { HitPoints: 39 } changed &&
+                          changed.def.defName == "Gun_AssaultRifle" &&
+                          changed.TryGetComp<CompQuality>()?.Quality == QualityCategory.Poor &&
+                          treated.health.hediffSet.hediffs.Any(h => h.def == GunshotDef &&
+                              h.Part == treated.RaceProps.body.corePart && h.TryGetComp<HediffComp_TendDuration>()?.tendTicksLeft > 0):
+                Log("OPS_LIVE_TEND_AND_WEAPON_SWAP");
+                OpsMark("guest-verified-treatment");
+                opsStage = 19;
+                break;
+            case 19 when OpsSeen("host-captured") && OpsResolve(opsRaiderId) is Pawn captive &&
+                         map.mapPawns.PrisonersOfColonySpawned.Contains(captive) && captive.guest.resistance == 7.25f:
+                // Modify native fields exactly like the dropdown and visitor tab, without OpsSend.
+                captive.playerSettings.medCare = (MedicalCareCategory)4;
+                captive.guest.SetExclusiveInteraction(PrisonerInteractionModeDefOf.AttemptRecruit);
+                OpsMark("guest-care-recruit");
+                opsStage = 20;
+                break;
+            case 20 when OpsSeen("host-verified-care-recruit") && OpsResolve(opsRaiderId) is Pawn returned &&
+                         returned.guest.resistance == 2.5f && (int)returned.playerSettings.medCare == 4 &&
+                         returned.guest.ExclusiveInteractionMode == PrisonerInteractionModeDefOf.AttemptRecruit:
+                Log("OPS_PRISONER_ROUNDTRIP");
+                custodyStart = Now;
+                OpsMark("guest-care-returned");
+                opsStage = ModsConfig.IdeologyActive ? 21 : 22;
+                break;
+            case 21 when OpsSeen("host-enslaved") && OpsResolve(opsRaiderId) is Pawn slave &&
+                         map.mapPawns.SlavesOfColonySpawned.Contains(slave) &&
+                         slave.needs.TryGetNeed<Need_Suppression>()?.CurLevel == .625f:
+                slave.guest.slaveInteractionMode = SlaveInteractionModeDefOf.NoInteraction;
+                OpsMark("guest-slave-change");
+                opsStage = 22;
+                break;
+            case 22 when OpsSeen("host-recruited") && testPolicies == null:
+                PreparePolicies();
+                break;
+            case 22 when OpsSeen("host-recruited") && OpsResolve(opsRaiderId) is Pawn recruited &&
+                         recruited.IsColonist && !recruited.IsSlave && !recruited.IsPrisoner &&
+                         !map.mapPawns.SlavesAndPrisonersOfColonySpawned.Contains(recruited) && HasPolicies(recruited, 0):
+                if (ModsConfig.IdeologyActive && !OpsSeen("host-verified-slave")) { Finish("slave mode ignored"); return; }
+                Log("OPS_CAPTIVITY_TO_COLONIST ideology=" + ModsConfig.IdeologyActive);
+                ChoosePolicies(recruited, 1);
+                OpsMark("guest-policy-assigned");
+                opsStage = 23;
+                break;
+            case 23 when OpsSeen("host-policy-return") && OpsResolve(opsRaiderId) is Pawn reassigned && HasPolicies(reassigned, 0):
+                if (independent && !CheckHomeSpeed()) return;
+                Log("OPS_POLICIES_ROUNDTRIP");
+                if (independent)
+                {
+                    CheckHomeSave();
+                    if (!Viewer.SwitchToHomeMap() || Find.CurrentMap != originalHome ||
+                        !Viewer.SwitchToReplicaMap() || Find.CurrentMap != map ||
+                        !Viewer.SwitchToHomeMap() || Find.CurrentMap != originalHome)
+                    { Finish("wrong home after switching"); return; }
+                    Log("OPS_INDEPENDENT_HOME_RETURN");
+                    Viewer.CloseReplica();
+                    SaveAfterLeaving();
+                    RimSphere.Client.RimSphereRuntime.Disconnect("probe reload");
+                    reloadingHome = true;
+                    GameDataSaveLoader.CheckVersionAndLoadGame(LocalHomeCopy);
+                    return;
+                }
+                OpsMark("guest-ready-trade");
+                opsStage = 30;
+                break;
+            case 22 or 23 when Now - custodyStart > 27000 && OpsResolve(opsRaiderId) is Pawn stalled:
+                Finish($"guest stage {opsStage}: colonist={stalled.IsColonist} slave={stalled.IsSlave} prisoner={stalled.IsPrisoner} registered={map.mapPawns.SlavesAndPrisonersOfColonySpawned.Contains(stalled)} food={stalled.foodRestriction?.CurrentFoodPolicy.id} clothes={stalled.outfits?.CurrentApparelPolicy.id} drugs={stalled.drugs?.CurrentPolicy.id} reading={stalled.reading?.CurrentPolicy.id} hostility={stalled.playerSettings?.hostilityResponse}");
                 break;
         }
     }

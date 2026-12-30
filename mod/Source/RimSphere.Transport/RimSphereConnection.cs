@@ -118,7 +118,7 @@ public sealed class RimSphereConnection : IAsyncDisposable
         return TryEnqueueEncoded(frame);
     }
 
-    /// <summary>Allows the server to encode once and fan-out the exact compressed frame to N viewers with zero re-encoding.</summary>
+    /// <summary>Share a compressed frame across viewers.</summary>
     public bool TryEnqueueEncoded(EncodedFrame frame)
     {
         if (!IsConnected) return false;
@@ -155,6 +155,7 @@ public sealed class RimSphereConnection : IAsyncDisposable
         return result.Value.Packet;
     }
 
+    // Drain queued frames in transmission order.
     private async Task SendLoopAsync()
     {
         CancellationToken ct = _cts.Token;

@@ -122,6 +122,7 @@ internal static class Trial
         }
     }
 
+    // Run both endpoints against the same network profile.
     public static async Task<TrialResult> Run(RimSphereServerHost server, LoopbackLink link, LinkProfile profile, CancellationToken token)
     {
         using var host = new Peer(server.BoundPort, "Owner");

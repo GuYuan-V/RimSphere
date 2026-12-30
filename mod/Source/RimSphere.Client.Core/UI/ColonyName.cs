@@ -89,9 +89,9 @@ internal static class ColonyName
 
     private static string DisplayText(string? value)
     {
-        if (string.IsNullOrWhiteSpace(value)) return "殖民地";
+        if (string.IsNullOrWhiteSpace(value)) return RimText.Get("殖民地");
         var text = value.Any(Invalid) ? new string(value.Where(c => !Invalid(c)).ToArray()) : value;
-        return string.IsNullOrWhiteSpace(text) ? "殖民地" : text.Trim();
+        return string.IsNullOrWhiteSpace(text) ? RimText.Get("殖民地") : text.Trim();
     }
 
     private static MapParent? EditableHome()
@@ -105,7 +105,7 @@ internal static class ColonyName
     {
         if (EditableHome() is not { } home || Current.Game?.GetComponent<RimSphereGameComponent>() is not { } state)
         {
-            Messages.Message("请先回到自己的殖民地，再修改联机名称。", MessageTypeDefOf.RejectInput, false);
+            Messages.Message(RimText.Get("请先回到自己的殖民地，再修改联机名称。"), MessageTypeDefOf.RejectInput, false);
             return;
         }
         if (!Find.WindowStack.IsOpen<Editor>()) Find.WindowStack.Add(new Editor(home, FindLocalHomeMap(), state));
@@ -137,15 +137,15 @@ internal static class ColonyName
         public override void DoWindowContents(Rect rect)
         {
             Text.Font = GameFont.Medium;
-            Widgets.Label(new Rect(0, 0, rect.width, 34f), "殖民地的联机名称");
+            Widgets.Label(new Rect(0, 0, rect.width, 34f), RimText.Get("殖民地的联机名称"));
             Text.Font = GameFont.Small;
-            Widgets.Label(new Rect(0, 42f, rect.width, 26f), ("游戏原名  " + _original).Truncate(rect.width));
+            Widgets.Label(new Rect(0, 42f, rect.width, 26f), (RimText.Get("游戏原名  ") + _original).Truncate(rect.width));
             _alias = Widgets.TextField(new Rect(0, 76f, rect.width, 32f), _alias);
-            Widgets.Label(new Rect(0, 116f, rect.width, 46f), "最多 32 个字，只影响联机显示。留空或与原名相同会跟随游戏里的名称。");
+            Widgets.Label(new Rect(0, 116f, rect.width, 46f), RimText.Get("最多 32 个字，只影响联机显示。留空或与原名相同会跟随游戏里的名称。"));
             float y = rect.yMax - 36f;
-            if (Widgets.ButtonText(new Rect(0, y, 122f, 36f), "恢复原名")) _alias = _original;
-            if (Widgets.ButtonText(new Rect(rect.xMax - 214f, y, 102f, 36f), "取消")) Close();
-            if (Widgets.ButtonText(new Rect(rect.xMax - 102f, y, 102f, 36f), "确定")) Save();
+            if (Widgets.ButtonText(new Rect(0, y, 122f, 36f), RimText.Get("恢复原名"))) _alias = _original;
+            if (Widgets.ButtonText(new Rect(rect.xMax - 214f, y, 102f, 36f), RimText.Get("取消"))) Close();
+            if (Widgets.ButtonText(new Rect(rect.xMax - 102f, y, 102f, 36f), RimText.Get("确定"))) Save();
         }
 
         public override void OnAcceptKeyPressed() => Save();
@@ -160,7 +160,7 @@ internal static class ColonyName
             string name = _alias.Trim();
             if (name.Length > 32 || name.Any(Invalid))
             {
-                Messages.Message("名称最多 32 个字，请去掉换行和尖括号。", MessageTypeDefOf.RejectInput, false);
+                Messages.Message(RimText.Get("名称最多 32 个字，请去掉换行和尖括号。"), MessageTypeDefOf.RejectInput, false);
                 return;
             }
             _state.PublicColonyName = string.Equals(name, _original, StringComparison.Ordinal) ? "" : name;

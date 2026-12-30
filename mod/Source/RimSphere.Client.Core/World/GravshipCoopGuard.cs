@@ -38,6 +38,7 @@ internal static class GravshipCoopGuard
         });
     }
 
+    // Route launch requests through the owning colony.
     internal static bool TryHandleDirectLaunchRequest(Map map, RemoteCommandPacket cmd)
     {
         if (cmd.DefName != "GravshipLaunchRequest") return false;
@@ -49,7 +50,7 @@ internal static class GravshipCoopGuard
                 SettlementKey = cmd.SettlementKey,
                 TargetPlayerId = cmd.SenderPlayerId,
                 Success = false,
-                Message = "房主未启用 Odyssey DLC，无法发射逆重飞船。"
+                Message = RimText.Get("房主未启用 Odyssey DLC，无法发射逆重飞船。")
             });
             return true;
         }
@@ -65,7 +66,7 @@ internal static class GravshipCoopGuard
                 SettlementKey = cmd.SettlementKey,
                 TargetPlayerId = cmd.SenderPlayerId,
                 Success = false,
-                Message = "飞船控制台已不可用。"
+                Message = RimText.Get("飞船控制台已不可用。")
             });
             return true;
         }
@@ -91,7 +92,7 @@ internal static class GravshipCoopGuard
                 SettlementKey = cmd.SettlementKey,
                 TargetPlayerId = cmd.SenderPlayerId,
                 Success = false,
-                Message = "没有可用于操作控制台的未锁定殖民者。"
+                Message = RimText.Get("没有可用于操作控制台的未锁定殖民者。")
             });
             return true;
         }
@@ -99,6 +100,7 @@ internal static class GravshipCoopGuard
         return TryInterceptHostPilotOrder(map, pawns, console.Position.ToVector3Shifted(), console.thingIDNumber, synthetic, cmd);
     }
 
+    // Check the pilot's launch order against the active session.
     internal static bool TryInterceptHostPilotOrder(
         Map map,
         List<Pawn> pawns,
@@ -127,7 +129,7 @@ internal static class GravshipCoopGuard
                 SettlementKey = cmd.SettlementKey,
                 TargetPlayerId = cmd.SenderPlayerId,
                 Success = false,
-                Message = "你没有「申请发射逆重飞船」权限，请联系房主在玩家列表点「权限」开启。"
+                Message = RimText.Get("你没有「申请发射逆重飞船」权限，请联系房主在玩家列表点「权限」开启。")
             });
             return true;
         }
@@ -142,7 +144,7 @@ internal static class GravshipCoopGuard
                 SettlementKey = cmd.SettlementKey,
                 TargetPlayerId = cmd.SenderPlayerId,
                 Success = false,
-                Message = $"逆重飞船发射申请冷却中，请 {remain} 秒后再试。"
+                Message = string.Format(RimText.Get("逆重飞船发射申请冷却中，请 {0} 秒后再试。"), remain)
             });
             return true;
         }
@@ -156,7 +158,7 @@ internal static class GravshipCoopGuard
                 SettlementKey = cmd.SettlementKey,
                 TargetPlayerId = cmd.SenderPlayerId,
                 Success = false,
-                Message = string.IsNullOrEmpty(canUse.Reason) ? "逆重飞船当前无法发射。" : canUse.Reason
+                Message = string.IsNullOrEmpty(canUse.Reason) ? RimText.Get("逆重飞船当前无法发射。") : canUse.Reason
             });
             return true;
         }
@@ -169,7 +171,7 @@ internal static class GravshipCoopGuard
                 SettlementKey = cmd.SettlementKey,
                 TargetPlayerId = cmd.SenderPlayerId,
                 Success = false,
-                Message = "已有待房主确认的逆重飞船发射申请，请稍候。"
+                Message = RimText.Get("已有待房主确认的逆重飞船发射申请，请稍候。")
             });
             return true;
         }
@@ -177,7 +179,7 @@ internal static class GravshipCoopGuard
         Pawn? leadPawn = pawns.FirstOrDefault(p => p.Spawned && !p.Dead && !p.Downed &&
                 p.skills?.GetSkill(SkillDefOf.Intellectual)?.TotallyDisabled != true)
             ?? pawns.FirstOrDefault();
-        string pawnName = leadPawn?.LabelShortCap ?? "殖民者";
+        string pawnName = leadPawn?.LabelShortCap ?? RimText.Get("殖民者");
 
         RimSphereRuntime.Transport.Send(new RemoteReplyPacket
         {
@@ -185,14 +187,14 @@ internal static class GravshipCoopGuard
             SettlementKey = cmd.SettlementKey,
             TargetPlayerId = cmd.SenderPlayerId,
             Success = true,
-            Message = "已向房主发送逆重飞船发射申请，等待房主确认..."
+            Message = RimText.Get("已向房主发送逆重飞船发射申请，等待房主确认...")
         });
 
         _pendingConfirmation = true;
         bool decided = false;
-        var text = $"共管成员「{cmd.SenderName}」请求发射逆重飞船（由 {pawnName} 操作飞船控制台）。\n\n" +
-                   "发射仪式界面和落点选择将由房主操作；若当前地图未建造逆重锚，起飞后原地图将被永久放弃。\n\n" +
-                   "是否同意立即打开逆重飞船发射界面？";
+        var text = string.Format(RimText.Get("共管成员「{0}」请求发射逆重飞船（由 {1} 操作飞船控制台）。\n\n"), cmd.SenderName, pawnName) +
+                   RimText.Get("发射仪式界面和落点选择将由房主操作；若当前地图未建造逆重锚，起飞后原地图将被永久放弃。\n\n") +
+                   RimText.Get("是否同意立即打开逆重飞船发射界面？");
         var dialog = new LaunchApprovalWindow(text, () =>
         {
             decided = true;
@@ -200,13 +202,13 @@ internal static class GravshipCoopGuard
             _launchCooldownUntil[cmd.SenderPlayerId] = Time.realtimeSinceStartup + 10f;
             if (console.Destroyed || !console.Spawned || console.Map != map || map.Disposed)
             {
-                SendFollowUp(cmd, false, "飞船控制台已不可用，发射已取消。");
+                SendFollowUp(cmd, false, RimText.Get("飞船控制台已不可用，发射已取消。"));
                 return;
             }
             var report = comp.CanUseNow();
             if (!report.Accepted)
             {
-                SendFollowUp(cmd, false, string.IsNullOrEmpty(report.Reason) ? "逆重飞船当前无法发射。" : report.Reason);
+                SendFollowUp(cmd, false, string.IsNullOrEmpty(report.Reason) ? RimText.Get("逆重飞船当前无法发射。") : report.Reason);
                 return;
             }
             Pawn? pilot = pawns.FirstOrDefault(p => p.Spawned && !p.Dead && !p.Downed && p.Map == map &&
@@ -222,14 +224,14 @@ internal static class GravshipCoopGuard
             {
                 pilot.jobs?.TryTakeOrderedJob(JobMaker.MakeJob(JobDefOf.PilotConsole, console), JobTag.Misc);
             }
-            SendFollowUp(cmd, true, "房主已同意发射逆重飞船，正在准备起飞...");
+            SendFollowUp(cmd, true, RimText.Get("房主已同意发射逆重飞船，正在准备起飞..."));
         }, () =>
         {
             if (decided) return;
             decided = true;
             _pendingConfirmation = false;
             _launchCooldownUntil[cmd.SenderPlayerId] = Time.realtimeSinceStartup + 30f;
-            SendFollowUp(cmd, false, "房主拒绝了本次逆重飞船发射申请（30 秒内无法重复申请）。");
+            SendFollowUp(cmd, false, RimText.Get("房主拒绝了本次逆重飞船发射申请（30 秒内无法重复申请）。"));
         }, () =>
         {
             if (decided) return;
@@ -237,7 +239,7 @@ internal static class GravshipCoopGuard
             _pendingConfirmation = false;
             _launchCooldownUntil[cmd.SenderPlayerId] = Time.realtimeSinceStartup + 30f;
             UI.CoopAccess.RevokeGravshipLaunchPermission(cmd.SenderPlayerId, cmd.SettlementKey);
-            SendFollowUp(cmd, false, "房主拒绝了本次发射申请并收回了你的逆重飞船发射申请权限。");
+            SendFollowUp(cmd, false, RimText.Get("房主拒绝了本次发射申请并收回了你的逆重飞船发射申请权限。"));
         });
         Find.WindowStack?.Add(dialog);
         return true;
@@ -268,11 +270,11 @@ internal static class GravshipCoopGuard
         public override void DoWindowContents(Rect rect)
         {
             Text.Font = GameFont.Medium;
-            Widgets.Label(new Rect(0, 0, rect.width, 32f), "逆重飞船发射申请");
+            Widgets.Label(new Rect(0, 0, rect.width, 32f), RimText.Get("逆重飞船发射申请"));
             Text.Font = GameFont.Small;
             Widgets.Label(new Rect(0, 38f, rect.width, rect.height - 86f), _text);
 
-            if (Widgets.ButtonText(new Rect(0, rect.yMax - 36f, 92f, 36f), "拒绝"))
+            if (Widgets.ButtonText(new Rect(0, rect.yMax - 36f, 92f, 36f), RimText.Get("拒绝")))
             {
                 _handled = true;
                 _onReject();
@@ -280,7 +282,7 @@ internal static class GravshipCoopGuard
                 return;
             }
             GUI.color = new Color(1f, 0.72f, 0.72f);
-            if (Widgets.ButtonText(new Rect(100f, rect.yMax - 36f, 150f, 36f), "拒绝并收回权限"))
+            if (Widgets.ButtonText(new Rect(100f, rect.yMax - 36f, 150f, 36f), RimText.Get("拒绝并收回权限")))
             {
                 GUI.color = Color.white;
                 _handled = true;
@@ -289,7 +291,7 @@ internal static class GravshipCoopGuard
                 return;
             }
             GUI.color = Color.white;
-            if (Widgets.ButtonText(new Rect(rect.xMax - 148f, rect.yMax - 36f, 148f, 36f), "同意并打开发射"))
+            if (Widgets.ButtonText(new Rect(rect.xMax - 148f, rect.yMax - 36f, 148f, 36f), RimText.Get("同意并打开发射")))
             {
                 _handled = true;
                 _onAccept();
@@ -317,15 +319,35 @@ internal static class GravshipCoopGuard
         {
             if (!ModsConfig.OdysseyActive || !ReplicaClientManager.IsReplicaMap(__instance.parent?.Map))
                 return;
-            __result = BuildReplicaGizmos(__instance);
+            __result = BuildReplicaGizmos(__instance, __result);
         }
 
-        private static IEnumerable<Gizmo> BuildReplicaGizmos(CompPilotConsole console)
+        private static IEnumerable<Gizmo> BuildReplicaGizmos(CompPilotConsole console, IEnumerable<Gizmo> existing)
         {
+            // Keep safe read-only inspection gizmos (e.g. substructure/range previews) and replace only launch commands.
+            if (existing != null)
+            {
+                string launchLabel = "PilotGravship".Translate().ToString();
+                foreach (var g in existing)
+                {
+                    if (g is Command c &&
+                        (string.Equals(c.defaultLabel, launchLabel, StringComparison.Ordinal) ||
+                         c.icon == CompLaunchable.LaunchCommandTex))
+                        continue;
+                    if (g is Command_Action ca)
+                    {
+                        string text = (ca.defaultLabel ?? string.Empty) + " " + (ca.defaultDesc ?? string.Empty);
+                        if (text.Contains("发射") || text.Contains("起飞") || text.Contains("Launch", StringComparison.OrdinalIgnoreCase))
+                            continue;
+                    }
+                    yield return g;
+                }
+            }
+
             var button = new Command_Action
             {
-                defaultLabel = "申请发射逆重飞船",
-                defaultDesc = "向房主发送逆重飞船发射申请；房主同意后由房主选择起飞参数与目的地，切换新地图后重新申请共管即可同步。",
+                defaultLabel = RimText.Get("申请发射逆重飞船"),
+                defaultDesc = RimText.Get("向房主发送逆重飞船发射申请；房主同意并起飞着陆后，共管地图会自动跟随切换并同步。"),
                 icon = CompLaunchable.LaunchCommandTex,
                 action = () =>
                 {
@@ -333,18 +355,18 @@ internal static class GravshipCoopGuard
                         return;
                     if (Time.realtimeSinceStartup - _lastClientRequestAt < 5f)
                     {
-                        Messages.Message("已发送逆重飞船发射申请，请稍候...", MessageTypeDefOf.NeutralEvent, false);
+                        Messages.Message(RimText.Get("已发送逆重飞船发射申请，请稍候..."), MessageTypeDefOf.NeutralEvent, false);
                         return;
                     }
                     if (!ReplicaClientManager.TryGetRemoteId(console.parent, out int consoleRemoteId))
                     {
-                        Messages.Message("飞船控制台尚未同步完成，请稍候。", MessageTypeDefOf.RejectInput, false);
+                        Messages.Message(RimText.Get("飞船控制台尚未同步完成，请稍候。"), MessageTypeDefOf.RejectInput, false);
                         return;
                     }
                     int pilotRemoteId = ReplicaClientManager.FindEligiblePlayerPilotRemoteId();
                     if (pilotRemoteId == 0)
                     {
-                        Messages.Message("没有可操控的智识技能殖民者来申请发射逆重飞船。", MessageTypeDefOf.RejectInput, false);
+                        Messages.Message(RimText.Get("没有可操控的智识技能殖民者来申请发射逆重飞船。"), MessageTypeDefOf.RejectInput, false);
                         return;
                     }
                     _lastClientRequestAt = Time.realtimeSinceStartup;
@@ -363,7 +385,7 @@ internal static class GravshipCoopGuard
                 }
             };
             if (!ReplicaClientManager.CurrentPermissions.CanRequestGravshipLaunch())
-                button.Disable("需要房主授予「申请发射逆重飞船」权限（玩家列表 → 权限）");
+                button.Disable(RimText.Get("需要房主授予「申请发射逆重飞船」权限（玩家列表 → 权限）"));
             yield return button;
         }
     }

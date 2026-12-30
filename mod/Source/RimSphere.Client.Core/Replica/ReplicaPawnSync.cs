@@ -19,6 +19,9 @@ internal static partial class ReplicaPawnSync
         public readonly Dictionary<int, Bill_Medical> Bills = new();
         public readonly Dictionary<int, bool> Suspended = new();
         public MedicalCareCategory Care;
+        public GuestState? Guest;
+        public AssignmentState? Assignments;
+        public AnimalState? Animal;
         public bool SelfTend;
         public bool SettingsReady;
         public string NameKey = "";
@@ -27,10 +30,58 @@ internal static partial class ReplicaPawnSync
         public bool HealthInitialized;
         public Dictionary<PawnCapacityDef, float>? Capacities;
         public float Pain = -1, Bleed = -1;
+        public ulong LastRowHash;
+        public int LastProfileLen = -1;
+    }
+
+    private static ulong ComputeApplyHash(ReplicaPawnDetails row)
+    {
+        ulong h = 14695981039346656037UL;
+        void Mix(ulong v) { h = (h ^ v) * 1099511628211UL; }
+        void MixStr(string s) { for (int i = 0; i < s.Length; i++) Mix(s[i]); Mix(0xFF); }
+        Mix(row.Care);
+        Mix(row.SelfTend ? 1UL : 0UL);
+        Mix(row.Downed ? 1UL : 0UL);
+        Mix((ulong)row.Held.Count);
+        for (int i = 0; i < row.Held.Count; i++)
+        {
+            var it = row.Held[i];
+            Mix((ulong)it.Id); Mix((ulong)it.Slot); Mix((ulong)it.Count); Mix((ulong)it.HitPoints);
+            Mix(it.Quality); Mix(it.Locked ? 1UL : 0UL); MixStr(it.DefName); MixStr(it.Stuff);
+        }
+        Mix((ulong)row.Conditions.Count);
+        for (int i = 0; i < row.Conditions.Count; i++)
+        {
+            var c = row.Conditions[i];
+            Mix((ulong)c.Id); Mix((ulong)c.PartIndex); Mix((ulong)BitConverter.SingleToInt32Bits(c.Severity));
+            Mix((ulong)c.Age); Mix((ulong)c.TendTicks); Mix((ulong)BitConverter.SingleToInt32Bits(c.TendQuality));
+            Mix((c.Permanent ? 1UL : 0UL) | (c.Visible ? 2UL : 0UL)); MixStr(c.DefName); MixStr(c.Source);
+        }
+        Mix((ulong)row.Operations.Count);
+        for (int i = 0; i < row.Operations.Count; i++)
+        {
+            var op = row.Operations[i];
+            Mix((ulong)op.Id); Mix((ulong)op.PartIndex); Mix(op.Suspended ? 1UL : 0UL); MixStr(op.Recipe);
+        }
+        if (row.CombatWeapon is { } w)
+        {
+            Mix((ulong)w.WeaponId); Mix((ulong)w.Magazine); MixStr(w.LoadedAmmo); MixStr(w.SelectedAmmo);
+            MixStr(w.FireMode); MixStr(w.AimMode); MixStr(w.TargetMode);
+        }
+        var prof = row.Profile;
+        Mix((ulong)prof.Length);
+        for (int i = 0; i < prof.Length; i++) Mix(prof[i]);
+        return h;
     }
 
     private static readonly Dictionary<Pawn, Binding> Bindings = new(ReferenceEqualityComparer.Instance);
     private static readonly System.Runtime.CompilerServices.ConditionalWeakTable<Map, ReplicaSnapshotPolicy.NonPlayerHealthFilter> NonPlayerHealthTrackers = new();
+    private static readonly System.Runtime.CompilerServices.ConditionalWeakTable<Map, ReplicaCrowd> Crowds = new();
+    internal static bool HasCrowd(Map map) => Crowds.TryGetValue(map, out _);
+    // A healthy released animal still needs a final identity update, including
+    // an explicitly cleared name. Avoid streaming profiles for all wildlife.
+    private static readonly System.Runtime.CompilerServices.ConditionalWeakTable<Pawn, object> FormerPets = new();
+    private static readonly object PetMarker = new();
     private static readonly Dictionary<int, ReplicaPawnDetails> LatestRows = new();
     internal static ThingWithComps? BoundPrimary(Pawn pawn, int id) =>
         Bindings.TryGetValue(pawn, out var binding) && binding.Items.TryGetValue(id, out var item) &&
@@ -62,7 +113,7 @@ internal static partial class ReplicaPawnSync
         return row;
     }
 
-    private static void CaptureContents(Pawn p, ReplicaPawnDetails row, bool corpse, bool visitor = false)
+    private static void CaptureContents(Pawn p, ReplicaPawnDetails row, bool corpse, bool visitor = false, bool deferProfile = false)
     {
         foreach (var (t, slot) in Held(p))
         {
@@ -74,7 +125,7 @@ internal static partial class ReplicaPawnSync
             if (row.Held.Count == (corpse ? 128 : visitor ? 256 : 2048)) break;
         }
         CaptureConditionsOnly(p, row, corpse ? 256 : visitor ? 128 : 2048, corpse);
-        if (!corpse) CaptureProfile(p, row, visitor);
+        if (!corpse && !deferProfile) CaptureProfile(p, row, visitor);
     }
 
     private static void CaptureConditionsOnly(Pawn p, ReplicaPawnDetails row, int maxCount, bool corpse = false)
@@ -111,6 +162,7 @@ internal static partial class ReplicaPawnSync
         foreach (Pawn p in map.mapPawns.SpawnedPawnsInFaction(Faction.OfPlayer))
         {
             if (!p.Spawned || p.Dead || p.health == null) continue;
+            if (p.IsAnimal) FormerPets.TryAdd(p, PetMarker);
             try
             {
                 var row = new ReplicaPawnDetails
@@ -139,6 +191,7 @@ internal static partial class ReplicaPawnSync
         return state;
     }
 
+    // Capture injuries and conditions for visitors and enemies.
     private static void CaptureNonPlayerHealth(Map map, IReadOnlyList<Pawn> allPawns, ReplicaPawns state, bool initial)
     {
         var nonPlayers = new List<Pawn>();
@@ -148,7 +201,8 @@ internal static partial class ReplicaPawnSync
             if (p != null && p.Spawned && !p.Dead && p.health?.hediffSet != null && p.Faction != Faction.OfPlayer)
                 nonPlayers.Add(p);
         }
-        if (nonPlayers.Count > 1)
+        int humans = initial ? 0 : nonPlayers.Count(p => p.RaceProps.Humanlike && !p.IsPrisonerOfColony && !p.IsSlaveOfColony);
+        if (nonPlayers.Count > 1 && humans < 64)
         {
             nonPlayers.Sort(static (a, b) =>
             {
@@ -181,18 +235,46 @@ internal static partial class ReplicaPawnSync
             return;
         }
 
+        ReplicaCrowd? crowd = null;
+        if (humans >= 64)
+        {
+            crowd = Crowds.GetOrCreateValue(map);
+            crowd.Begin(Environment.TickCount64, humans, ReplicaPawns.ProfileBudget - state.Rows.Sum(r => r.Profile.Length));
+            // Rotate oldest first. A continuous stream of new wounds on one
+            // group must not prevent other visitors from ever getting a name.
+            nonPlayers.Sort((a, b) => crowd.LastSent(a.thingIDNumber).CompareTo(crowd.LastSent(b.thingIDNumber)));
+        }
+        else if (Crowds.Remove(map)) NonPlayerHealthTrackers.Remove(map);
         var tracker = NonPlayerHealthTrackers.GetOrCreateValue(map);
         bool refresh = tracker.AdvancePulse();
         var aliveIds = new HashSet<int>(nonPlayers.Count);
+        var scheduled = crowd == null ? null : new HashSet<int>(humans);
         foreach (Pawn p in nonPlayers)
         {
             int id = p.thingIDNumber;
-            aliveIds.Add(id);
+            bool paced = crowd != null && p.RaceProps.Humanlike && !p.IsPrisonerOfColony && !p.IsSlaveOfColony;
+            if (paced) scheduled!.Add(id);
+            else aliveIds.Add(id);
+            if (state.Rows.Count >= 512) continue;
             bool hasRelevant = NeedsDetails(p);
             if (!hasRelevant && !tracker.IsTracked(id)) continue;
             try
             {
-                ReplicaPawnDetails row = BuildNonPlayerHealthRow(p, hasRelevant);
+                ReplicaPawnDetails row = BuildNonPlayerHealthRow(p, hasRelevant, paced);
+                if (paced)
+                {
+                    // The full identity contains exact age ticks, skill XP and needs.
+                    // Sending those for a whole army on every hit starves the stream.
+                    // Detect combat changes *before* constructing the expensive profile.
+                    ulong combat = ReplicaSnapshotPolicy.ComputePawnSignature(row, combatOnly: true);
+                    int faction = p.Faction?.loadID ?? -1;
+                    bool focused = ReplicaHostSampler.IsViewerSelection(map, id) || Find.Selector?.IsSelected(p) == true;
+                    if (!crowd!.ShouldSend(id, combat, faction, p.Downed || p.health.hediffSet.BleedRateTotal > 0, focused)) continue;
+                    CaptureProfile(p, row, visitor: true);
+                    state.Rows.Add(row);
+                    crowd.Commit(id, combat, faction, row.Profile.Length, row.Held.Count, row.Conditions.Count);
+                    continue;
+                }
                 ulong sig = ReplicaSnapshotPolicy.ComputePawnSignature(row);
                 if (tracker.ShouldEmit(id, hasRelevant, sig, refresh) && state.Rows.Count < 512)
                     state.Rows.Add(row);
@@ -203,13 +285,15 @@ internal static partial class ReplicaPawnSync
             }
         }
         tracker.PruneMissing(aliveIds);
+        crowd?.Prune(scheduled!);
     }
 
     private static bool NeedsDetails(Pawn p) =>
+        (p.IsAnimal && FormerPets.TryGetValue(p, out _)) ||
         p.Faction != null || p.RaceProps.Humanlike || p.health.hediffSet.hediffs.Count > 0 || p.Downed || p.IsPrisonerOfColony ||
         p.equipment?.Primary != null || p.apparel?.WornApparel.Count > 0 || p.inventory?.innerContainer.Count > 0;
 
-    private static ReplicaPawnDetails BuildNonPlayerHealthRow(Pawn p, bool hasRelevant)
+    private static ReplicaPawnDetails BuildNonPlayerHealthRow(Pawn p, bool hasRelevant, bool deferProfile = false)
     {
         bool prisoner = p.IsPrisonerOfColony;
         var row = new ReplicaPawnDetails
@@ -221,7 +305,7 @@ internal static partial class ReplicaPawnSync
         };
         if (hasRelevant)
         {
-            CaptureContents(p, row, corpse: false, visitor: true);
+            CaptureContents(p, row, corpse: false, visitor: true, deferProfile);
             row.CombatWeapon = CombatExtendedState.Capture(p.equipment?.Primary);
         }
         if (prisoner && p.health.surgeryBills != null)
@@ -241,8 +325,9 @@ internal static partial class ReplicaPawnSync
             Bindings.Clear();
             LatestRows.Clear();
         }
-        if (ReplicaClientManager.ShouldIsolatePureCoopReplica && !ReplicaClientManager.IsSilentInspecting)
-            Tick();
+        // Flush explicit edits before the next host snapshot replaces them.
+        // Tick checks both the displayed map and the active subscription.
+        if (active == map) Tick();
         active = map;
         latest = state;
         CombatExtendedSuppression.Apply(map, state.Suppression);
@@ -261,33 +346,36 @@ internal static partial class ReplicaPawnSync
         if (deadBindings != null)
         {
             for (int i = 0; i < deadBindings.Count; i++)
+            {
+                if (Bindings[deadBindings[i]].Animal != null) ClearAnimalLinks(Bindings[deadBindings[i]]);
                 Bindings.Remove(deadBindings[i]);
+            }
         }
+        ResolveAnimalLinks(map);
     }
 
+    // Resolve the host pawn before applying this sample.
     private static void ApplyRow(Map map, ReplicaPawnDetails row)
     {
         if (!ReplicaClientManager.TryResolveRemoteThing(row.PawnId, out var thing) || thing is not Pawn p ||
             !p.Spawned || p.Map != map || !ReplicaClientManager.TryGetPuppetState(p, out var puppet) ||
             puppet.RemoteThingId != row.PawnId) return;
         if (!Bindings.TryGetValue(p, out var binding)) Bindings[p] = binding = new Binding(p, row.PawnId);
+        ulong rowHash = ComputeApplyHash(row);
+        if (binding.InventoryInitialized && binding.HealthInitialized &&
+            binding.LastRowHash == rowHash && binding.LastProfileLen == row.Profile.Length)
+        {
+            binding.SettingsReady = !ReplicaClientManager.IsSilentInspecting &&
+                (p.Faction == Faction.OfPlayer || p.IsPrisonerOfColony) && p.playerSettings != null &&
+                ReplicaClientManager.CurrentReplica(map);
+            binding.NameReady = row.Profile.Length > 0 && p.Faction == Faction.OfPlayer &&
+                !p.IsPrisoner && binding.SettingsReady;
+            return;
+        }
         bool isPlayer = p.Faction == Faction.OfPlayer;
-        bool editable = isPlayer && ReplicaClientManager.ShouldIsolatePureCoopReplica && !ReplicaClientManager.IsSilentInspecting;
-        if (isPlayer && p.playerSettings != null)
-        {
-            p.playerSettings.medCare = binding.Care = (MedicalCareCategory)row.Care;
-            p.playerSettings.selfTend = binding.SelfTend = row.SelfTend;
-            binding.SettingsReady = editable;
-        }
-        else if (!isPlayer && p.IsPrisonerOfColony && p.playerSettings != null)
-        {
-            p.playerSettings.medCare = (MedicalCareCategory)row.Care;
-            binding.SettingsReady = false;
-        }
-        else
-        {
-            binding.SettingsReady = false;
-        }
+        binding.Guest = null;
+        binding.Assignments = null;
+        binding.SettingsReady = binding.NameReady = false;
         var profile = new BinaryPackReader(row.Profile);
         bool hasProfile = false;
         try { hasProfile = row.Profile.Length > 0 && ApplyIdentity(p, ref profile); }
@@ -303,32 +391,45 @@ internal static partial class ReplicaPawnSync
         {
             try { ApplyProfile(binding, ref profile); }
             catch (Exception ex) { Log.WarningOnce($"[RimSphere] 人物附加状态读取失败：{ex}", 509883); }
-            if (p.Faction == Faction.OfPlayer && p.playerSettings != null)
-            {
-                p.playerSettings.medCare = binding.Care = (MedicalCareCategory)row.Care;
-                p.playerSettings.selfTend = binding.SelfTend = row.SelfTend;
-                binding.SettingsReady = ReplicaClientManager.ShouldIsolatePureCoopReplica && !ReplicaClientManager.IsSilentInspecting;
-            }
-            binding.NameKey = EncodePawnName(p);
-            binding.NameReady = p.Faction == Faction.OfPlayer &&
-                ReplicaClientManager.ShouldIsolatePureCoopReplica && !ReplicaClientManager.IsSilentInspecting;
         }
         else
         {
             binding.Pain = binding.Bleed = -1;
             binding.Capacities = null;
         }
-        if (isPlayer || row.Operations.Count > 0 || (p.IsPrisonerOfColony && p.health?.surgeryBills != null))
+        // Identity and guest status may both change in this very packet.
+        isPlayer = p.Faction == Faction.OfPlayer;
+        bool managed = isPlayer || p.IsPrisonerOfColony;
+        if (managed && p.playerSettings != null)
+        {
+            p.playerSettings.medCare = binding.Care = (MedicalCareCategory)row.Care;
+            p.playerSettings.selfTend = binding.SelfTend = !p.IsPrisoner && row.SelfTend;
+            binding.SettingsReady = !ReplicaClientManager.IsSilentInspecting && ReplicaClientManager.CurrentReplica(map);
+            binding.NameReady = hasProfile && isPlayer && !p.IsPrisoner && binding.SettingsReady;
+            if (binding.NameReady) binding.NameKey = EncodePawnName(p);
+        }
+        if (managed || row.Operations.Count > 0 || binding.Bills.Count > 0)
         {
             try { ApplyBills(binding, row); }
             catch (Exception ex) { Log.WarningOnce($"[RimSphere] 镜像医疗单同步失败：{ex}", 509882); }
         }
+        binding.LastRowHash = rowHash;
+        binding.LastProfileLen = row.Profile.Length;
     }
 
     public static void Bind(ReplicaClientManager.PuppetVisualState state)
     {
         if (active != null && !active.Disposed && LatestRows.TryGetValue(state.RemoteThingId, out var row))
+        {
             ApplyRow(active, row);
+            ResolveAnimalLinks(active, state.RemoteThingId);
+        }
+    }
+
+    internal static void ForgetAnimal(Pawn pet, int id)
+    {
+        if (Bindings.TryGetValue(pet, out var binding) && binding.Animal != null) ClearAnimalLinks(binding);
+        LatestRows.Remove(id);
     }
 
     public static void OnBuilt(Map map)
@@ -337,12 +438,14 @@ internal static partial class ReplicaPawnSync
         {
             foreach (var row in LatestRows.Values)
                 ApplyRow(map, row);
+            ResolveAnimalLinks(map);
         }
         CombatExtendedSuppression.OnBuilt(map);
     }
 
     public static void Clear()
     {
+        animalTableDirty = false;
         CombatExtendedSuppression.Clear();
         Bindings.Clear();
         LatestRows.Clear();

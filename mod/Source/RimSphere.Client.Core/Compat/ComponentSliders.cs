@@ -42,7 +42,7 @@ internal static class ComponentSliders
         if (!Handles(cmd.Label) || cmd.Kind != RemoteCommandKind.EditComponent ||
             cmd.PawnIds.Count != 0 || cmd.ClickedThingIds.Count != 1 || cmd.ClickedThingIds[0] != b.thingIDNumber ||
             b.def.defName != cmd.DefName || !b.Spawned || b.Map.Disposed || b.Faction != Faction.OfPlayer ||
-            ReplicaClientManager.IsReplicaMap(b.Map)) return "目标建筑已变化。";
+            ReplicaClientManager.IsReplicaMap(b.Map)) return RimText.Get("目标建筑已变化。");
         if (cmd.Label == Power)
         {
             // The installed mod uses a percentage menu, including standby (0).
@@ -51,17 +51,17 @@ internal static class ComponentSliders
                 type.GetProperty("Steps")?.GetValue(comp) is not int max ||
                 type.GetProperty("Step") is not { CanRead: true, CanWrite: true } step ||
                 step.PropertyType != typeof(int) || max <= 0 || cmd.IntValue < 0 || cmd.IntValue > max)
-                return "这座建筑没有该功率档位。";
+                return RimText.Get("这座建筑没有该功率档位。");
             if (!Equals(step.GetValue(comp), cmd.IntValue)) step.SetValue(comp, cmd.IntValue);
-            return Equals(step.GetValue(comp), cmd.IntValue) ? null : "建筑没有接受新的功率档位。";
+            return Equals(step.GetValue(comp), cmd.IntValue) ? null : RimText.Get("建筑没有接受新的功率档位。");
         }
 
         if (OnlyComponent(b, typeof(CompRefuelable)) is not CompRefuelable refuel || refuel.Props is not { } props ||
             (props.fuelIsMortarBarrel && Find.Storyteller.difficulty.classicMortars))
-            return "该建筑当前不允许调节燃料。";
+            return RimText.Get("该建筑当前不允许调节燃料。");
         if (cmd.Label == Auto)
         {
-            if (!props.showAllowAutoRefuelToggle || cmd.IntValue != 0) return "该建筑无法设置自动补充燃料。";
+            if (!props.showAllowAutoRefuelToggle || cmd.IntValue != 0) return RimText.Get("该建筑无法设置自动补充燃料。");
             refuel.allowAutoRefuel = cmd.BoolFlag;
             return null;
         }
@@ -70,7 +70,7 @@ internal static class ComponentSliders
         // dialog sends an integer in fuel units, shared by all selected buildings.
         if (!props.targetFuelLevelConfigurable || !float.IsFinite(capacity) || capacity <= 0 ||
             cmd.IntValue < 0 || cmd.IntValue > (cmd.Label == FuelStep ? Increments : capacity))
-            return "目标燃料量超出该建筑的可调范围。";
+            return RimText.Get("目标燃料量超出该建筑的可调范围。");
         refuel.TargetFuelLevel = cmd.Label == FuelStep ? (float)cmd.IntValue / Increments * capacity : cmd.IntValue;
         return null;
     }

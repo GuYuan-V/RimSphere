@@ -67,6 +67,7 @@ internal static class ReplicaLocalEffects
         limit = new();
     }
 
+    // Advance temporary effects on the replica clock.
     internal static void Update(double frame)
     {
         if (!ReplicaClientManager.HasActiveReplica) return;

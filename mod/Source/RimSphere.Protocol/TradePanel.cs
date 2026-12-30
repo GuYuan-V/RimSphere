@@ -100,6 +100,7 @@ public sealed class TradePanel
         return w.ToArray();
     }
 
+    // Decode the trader's rows and the colony's available stock.
     public static TradePanel Decode(ReadOnlySpan<byte> data, TradePanel? prior)
     {
         if (data.Length > MaxBytes) throw new InvalidDataException();

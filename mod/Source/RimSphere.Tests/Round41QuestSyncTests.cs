@@ -284,6 +284,24 @@ public sealed class Round41QuestSyncTests
     }
 
     [Fact]
+    public void JournalPages_PlaybackRetainsLaterEntriesAndUpdatesWithoutGrowingWireFrames()
+    {
+        ReplicaDeltaBatchPacket Page(int start, int value)
+        {
+            var env = new ReplicaEnvironment { Flags2 = ReplicaEnvironmentFlags2.HasModStateComponents };
+            for (int i = 0; i < ReplicaEnvironment.MaxModStateComponents; i++)
+                env.ModStateComponents.Add(new($"G:Test.Journal{start+i}", $"<value>{value}</value>"));
+            return new() { SettlementKey = "map", ColonyStatus = new() { Environment = env } };
+        }
+        int limit = ReplicaEnvironment.MaxModStateComponents;
+        var pages = new[] { Page(0, 1), Page(limit, 2), Page(0, 3) };
+        var local = ReplicaCatchUp.MergeForPlayback(pages).ColonyStatus!.Environment!.ModStateComponents;
+        Assert.Equal(2 * limit, local.Count);
+        Assert.Equal("<value>3</value>", local.Single(x => x.TypeName == "G:Test.Journal0").XmlPayload);
+        Assert.Equal(limit, ReplicaCatchUp.Merge(pages).ColonyStatus!.Environment!.ModStateComponents.Count);
+    }
+
+    [Fact]
     public async Task Environment_ModStateComponents_RoundTripMergeAndBudgetRewind()
     {
         var f1 = new ReplicaDeltaBatchPacket

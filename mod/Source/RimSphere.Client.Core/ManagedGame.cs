@@ -13,7 +13,13 @@ internal sealed class ManagedGame
     private enum Phase { Waiting, Import, Review, Offer, Receiving, Checking, Loading, Confirm, Idle, Queue, Capture, Packing, Sending }
     private Phase _phase;
     private long _version, _lastTick, _snapshotTick, _due, _poll, _deadline;
-    private string _digest = "", _status = "正在查询服务器存档…";
+    private long _transfers, _capturedTransfers;
+    internal void MarkTransfer()
+    {
+        _transfers++;
+        if (_phase == Phase.Idle) _due = Math.Min(_due, Now + 5000);
+    }
+    private string _digest = "", _status = RimText.Get("正在查询服务器存档…");
     private string _expectedGuid = "";
     private int _expectedTotal;
     private byte[]? _bytes;
@@ -46,7 +52,7 @@ internal sealed class ManagedGame
     private void BeginDownload(long version)
     {
         _phase = Phase.Receiving;
-        _status = "正在下载联机档…";
+        _status = RimText.Get("正在下载联机档…");
         _bytes = null;
         _offset = 0;
         _cacheProof = null;
@@ -92,7 +98,7 @@ internal sealed class ManagedGame
     private void Send(ManagedSavePacket packet)
     {
         _deadline = Now + 60000;
-        if (!RimSphereRuntime.Transport.Send(packet)) throw new IOException("连接中断");
+        if (!RimSphereRuntime.Transport.Send(packet)) throw new IOException(RimText.Get("连接中断"));
     }
 
     private void Failed(string reason)
@@ -107,29 +113,29 @@ internal sealed class ManagedGame
         _prompt = false;
         _phase = _bound != null ? Phase.Idle : _version == 0 ? Phase.Import : Phase.Offer;
         RimSphereRuntime.Transport.Send(new ManagedSavePacket { Op = SaveOp.Cancel });
-        Notify("未能确认同步。" + reason + " 请在联机面板核对版本后重试。", true);
+        Notify(RimText.Get("未能确认同步。") + reason + RimText.Get(" 请在联机面板核对版本后重试。"), true);
     }
 
     internal void Draw(Listing_Standard list)
     {
-        list.Label("严格联机档" + (_version > 0 ? $"  ·  #{_version}" : ""));
+        list.Label(RimText.Get("严格联机档") + (_version > 0 ? $"  ·  #{_version}" : ""));
         list.Label(_status);
-        if (_phase == Phase.Idle && list.ButtonText("立即保存到服务器")) Request(false);
-        if (_phase is Phase.Import or Phase.Offer && list.ButtonText(_phase == Phase.Import ? "申请导入当前殖民地" : "载入服务器版本"))
+        if (_phase == Phase.Idle && list.ButtonText(RimText.Get("立即保存到服务器"))) Request(false);
+        if (_phase is Phase.Import or Phase.Offer && list.ButtonText(_phase == Phase.Import ? RimText.Get("申请导入当前殖民地") : RimText.Get("载入服务器版本")))
             _prompt = true;
-        if (_phase == Phase.Queue && list.ButtonText("取消排队"))
+        if (_phase == Phase.Queue && list.ButtonText(RimText.Get("取消排队")))
         {
             RimSphereRuntime.Transport.Send(new ManagedSavePacket { Op = SaveOp.Cancel });
             _phase = Ready ? Phase.Idle : Phase.Import;
             _due = Now + 300000;
-            _status = "已取消本次排队。";
+            _status = RimText.Get("已取消本次排队。");
         }
-        if (_phase == Phase.Idle) list.Label("每 5 分钟轮流备份有进展的存档。退出前请等待保存成功。");
+        if (_phase == Phase.Idle) list.Label(RimText.Get("每 5 分钟轮流备份有进展的存档。退出前请等待保存成功。"));
         list.GapLine();
     }
 
     private bool CanCapture => InGame && CurrentSave != null && !GameDataSaveLoader.SavingIsTemporarilyDisabled &&
-        !Replica.ReplicaClientManager.HasActiveReplica && !Replica.ReplicaClientManager.ShouldIsolatePureCoopReplica;
+        Replica.Patch_NeverSaveReplicaMap.CanSaveHome;
     private void Request(bool automatic)
     {
         if (!Live || _phase is not (Phase.Import or Phase.Idle)) return;
@@ -142,14 +148,14 @@ internal sealed class ManagedGame
         if (!CanCapture)
         {
             _due = Now + 15000;
-            if (!automatic) Notify("请先返回自己的殖民地并关闭阻止存档的窗口。", true);
+            if (!automatic) Notify(RimText.Get("请先载入自己的殖民地并关闭阻止存档的窗口。"), true);
             return;
         }
         _automatic = automatic;
         _manual = !automatic;
         _phase = Phase.Queue;
         _poll = 0;
-        _status = "正在申请上传时段…";
+        _status = RimText.Get("正在申请上传时段…");
     }
 
     private void Prompt()
@@ -160,9 +166,9 @@ internal sealed class ManagedGame
         var game = Current.Game;
         string server = RimSphereRuntime.ServerName;
         string text = first ?
-            $"「{server}」使用严格联机档。是否上传当前完整游戏存档供服主审核？存档可能包含模组数据。请只向可信服务器提交。审核后从服务器版本继续，离线进度不会合并。" :
-            $"是否从「{server}」载入联机档 #{version}？仅载入可信服主保存的版本。离线进度不会合并。" +
-            (InGame ? "当前游戏将先另存为本地副本。" : "");
+            string.Format(RimText.Get("「{0}」使用严格联机档。是否上传当前完整游戏存档供服主审核？存档可能包含模组数据。请只向可信服务器提交。审核后从服务器版本继续，离线进度不会合并。"), server) :
+            string.Format(RimText.Get("是否从「{0}」载入联机档 #{1}？仅载入可信服主保存的版本。离线进度不会合并。"), server, version) +
+            (InGame ? RimText.Get("当前游戏将先另存为本地副本。") : "");
         Find.WindowStack.Add(Dialog_MessageBox.CreateConfirmation(text, () =>
         {
             if (!Live || _version != version || Current.Game != game) return;
@@ -171,7 +177,7 @@ internal sealed class ManagedGame
             if (_challengeNonce is { Length: ChallengeLength } nonce && _expectedTotal > 0 && _digest.Length == 64)
             {
                 _phase = Phase.Checking;
-                _status = "正在校验本地存档缓存…";
+                _status = RimText.Get("正在校验本地存档缓存…");
                 _deadline = Now + 60000;
                 string dir = CacheDir;
                 string slot = CacheFileName();
@@ -187,12 +193,13 @@ internal sealed class ManagedGame
 
     private void Capture()
     {
-        if (!CanCapture) { Failed("当前无法保存游戏。"); return; }
+        if (!CanCapture) { Failed(RimText.Get("当前无法保存游戏。")); return; }
         var comp = CurrentSave!;
         comp.BindCurrentServer();
         if (UI.ColonyName.FindLocalHomeParent() is { } home && home.Tile.Valid)
             comp.EnsureSettlementKey(home.Tile.tileId);
         _snapshotTick = Find.TickManager.TicksGame;
+        _capturedTransfers = _transfers;
         Directory.CreateDirectory(Recovery);
         string identity = RimSphereRuntime.ConnectionAddress + "/" + RimSphereRuntime.LocalPlayerId;
         string path = Path.Combine(Recovery, Hash(System.Text.Encoding.UTF8.GetBytes(identity))[..20] + ".rws");
@@ -204,11 +211,11 @@ internal sealed class ManagedGame
             ScribeMetaHeaderUtility.WriteMetaHeader();
             Scribe_Deep.Look(ref target, "game");
         });
-        if (new FileInfo(pending).Length == 0) throw new IOException("快照写入失败");
+        if (new FileInfo(pending).Length == 0) throw new IOException(RimText.Get("快照写入失败"));
         File.Move(pending, path, overwrite: true);
         RimSphereLog.Info("SAVE", $"联机快照写入 {watch.ElapsedMilliseconds} ms");
         _phase = Phase.Packing;
-        _status = "正在后台压缩联机档…";
+        _status = RimText.Get("正在后台压缩联机档…");
         _pack = Task.Run(() =>
         {
             var packed = Pack(path);
@@ -216,13 +223,14 @@ internal sealed class ManagedGame
         });
     }
 
+    // Drive save transfers from the game thread.
     internal void Tick()
     {
         try
         {
             if (_bound != null && (_bound != CurrentSave || _init != null) && InGame)
             {
-                RimSphereRuntime.Disconnect("已切换本地游戏，请重新连接并载入联机档。");
+                RimSphereRuntime.Disconnect(RimText.Get("已切换本地游戏，请重新连接并载入联机档。"));
                 return;
             }
             if (_phase is Phase.Queue or Phase.Review && Now >= _poll)
@@ -237,7 +245,8 @@ internal sealed class ManagedGame
             }
             if (_prompt && Find.WindowStack != null && (_phase == Phase.Offer || (_phase == Phase.Import && InGame)))
                 Prompt();
-            if (_phase == Phase.Idle && Now >= _due && InGame && Find.TickManager.TicksGame > _lastTick)
+            if (_phase == Phase.Idle && Now >= _due && InGame &&
+                (Find.TickManager.TicksGame > _lastTick || _capturedTransfers != _transfers))
                 Request(true);
             if (_phase == Phase.Capture) Capture();
             if (_phase == Phase.Packing && _pack!.IsCompleted)
@@ -260,7 +269,7 @@ internal sealed class ManagedGame
                 }
                 if (InGame)
                 {
-                    if (!CanCapture) { Failed("当前无法备份本地游戏。"); return; }
+                    if (!CanCapture) { Failed(RimText.Get("当前无法备份本地游戏。")); return; }
                     string copy = "RimSphere-Offline-" + Guid.NewGuid().ToString("N")[..12];
                     GameDataSaveLoader.SaveGame(copy);
                     if (!File.Exists(GenFilePaths.FilePathForSavedGame(copy))) throw new IOException();
@@ -270,7 +279,7 @@ internal sealed class ManagedGame
                 _expectedGuid = restored.Guid;
                 _cacheProof = restored.Proof;
                 _loadedFromCache = restored.Proof != null;
-                _status = _loadedFromCache ? "本地缓存一致，正在直接载入…" : "正在载入服务器版本…";
+                _status = _loadedFromCache ? RimText.Get("本地缓存一致，正在直接载入…") : RimText.Get("正在载入服务器版本…");
                 if (_loadedFromCache) RimSphereLog.Info("SAVE", $"联机档 #{_version} 命中本地缓存，跳过下载。");
                 _deadline = Now + 180000;
                 RimSphereRuntime.PendingWorldCreationFlow = false;
@@ -280,7 +289,7 @@ internal sealed class ManagedGame
             {
                 if (loaded != CurrentSave || loaded.SaveGuid != _expectedGuid)
                 {
-                    RimSphereRuntime.Disconnect("载入的存档与服务器不一致。");
+                    RimSphereRuntime.Disconnect(RimText.Get("载入的存档与服务器不一致。"));
                     return;
                 }
                 _init = null;
@@ -290,17 +299,18 @@ internal sealed class ManagedGame
             }
             if (_phase is Phase.Sending or Phase.Receiving or Phase.Checking or Phase.Confirm or Phase.Loading && Now >= _deadline)
             {
-                if (_phase == Phase.Confirm) RimSphereRuntime.Disconnect("无法确认联机档，请重连。");
-                else Failed("等待存档传输或载入超时。");
+                if (_phase == Phase.Confirm) RimSphereRuntime.Disconnect(RimText.Get("无法确认联机档，请重连。"));
+                else Failed(RimText.Get("等待存档传输或载入超时。"));
             }
         }
         catch (Exception ex)
         {
             RimSphereLog.Warn("SAVE", "处理联机档失败 " + ex.GetType().Name);
-            Failed("读写或校验失败，已生成的副本保留在本机。");
+            Failed(RimText.Get("读写或校验失败，已生成的副本保留在本机。"));
         }
     }
 
+    // Match server replies to the active save operation.
     internal void Receive(ManagedSavePacket p)
     {
         try
@@ -312,7 +322,7 @@ internal sealed class ManagedGame
                     if (_bound != null) break;
                     _version = 0;
                     _phase = Phase.Import;
-                    _status = "首次使用需确认上传，等待服主批准。";
+                    _status = RimText.Get("首次使用需确认上传，等待服主批准。");
                     if (!InGame && RimSphereRuntime.PendingWorldCreationFlow)
                         RimSphereRuntime.ShowHomeSaves();
                     _prompt = InGame;
@@ -328,9 +338,9 @@ internal sealed class ManagedGame
                     if (wasSending && _bytes != null && p.Op == SaveOp.Pending)
                         QueueCacheWrite(_bytes);
                     _bytes = null;
-                    _status = p.Op == SaveOp.Pending ? "首次导入待服主审核。批准后需重新载入，等待期间的进度不会合并。" : "存档已暂停，请联系服主。";
+                    _status = p.Op == SaveOp.Pending ? RimText.Get("首次导入待服主审核。批准后需重新载入，等待期间的进度不会合并。") : RimText.Get("存档已暂停，请联系服主。");
                     if (changed) Notify(_status);
-                    if (p.Message.Length > 0) Notify(p.Message, true);
+                    if (p.Message.Length > 0) Notify(RimText.Received(p.Message), true);
                     break;
                 case SaveOp.Available:
                     RimSphereRuntime.ClearHomeSaves();
@@ -342,11 +352,11 @@ internal sealed class ManagedGame
                     _cacheProof = null;
                     _loadedFromCache = false;
                     _phase = Phase.Offer;
-                    _status = "请载入服务器确认的联机档。";
+                    _status = RimText.Get("请载入服务器确认的联机档。");
                     _prompt = true;
                     break;
                 case SaveOp.Queued when _phase == Phase.Queue:
-                    _status = $"正在排队，第 {p.Offset} 位。可以继续游玩。";
+                    _status = string.Format(RimText.Get("正在排队，第 {0} 位。可以继续游玩。"), p.Offset);
                     break;
                 case SaveOp.Granted when _phase == Phase.Queue:
                     _phase = Phase.Capture;
@@ -357,7 +367,7 @@ internal sealed class ManagedGame
                     int end = Math.Min(_bytes.Length, _offset + ChunkSize);
                     Send(new() { Op = SaveOp.Chunk, Version = _version, Offset = _offset, Data = _bytes[_offset..end] });
                     _offset = end;
-                    _status = $"正在上传 {end * 100L / _bytes.Length}%";
+                    _status = string.Format(RimText.Get("正在上传 {0}%"), end * 100L / _bytes.Length);
                     break;
                 case SaveOp.Chunk when _phase == Phase.Receiving:
                     if (p.Total == 0 || p.Offset != _offset || p.Version != _version || p.Digest != _digest ||
@@ -366,7 +376,7 @@ internal sealed class ManagedGame
                     if (_bytes.Length != p.Total) throw new InvalidDataException();
                     p.Data.CopyTo(_bytes, _offset);
                     _offset += p.Data.Length;
-                    _status = $"正在下载 {_offset * 100L / _bytes.Length}%";
+                    _status = string.Format(RimText.Get("正在下载 {0}%"), _offset * 100L / _bytes.Length);
                     if (_offset < p.Total) Send(new() { Op = SaveOp.Download, Version = _version, Offset = _offset });
                     else
                     {
@@ -399,8 +409,8 @@ internal sealed class ManagedGame
                     _cacheProof = null;
                     _challengeNonce = null;
                     Notify(fromCache
-                        ? $"本地存档与服务器一致，已免下载载入联机档 #{_version}，每 5 分钟自动排队备份。"
-                        : $"已载入联机档 #{_version}，每 5 分钟自动排队备份。");
+                        ? string.Format(RimText.Get("本地存档与服务器一致，已免下载载入联机档 #{0}，每 5 分钟自动排队备份。"), _version)
+                        : string.Format(RimText.Get("已载入联机档 #{0}，每 5 分钟自动排队备份。"), _version));
                     break;
                 case SaveOp.Saved when _phase == Phase.Sending:
                     if (_bytes != null) QueueCacheWrite(_bytes);
@@ -408,17 +418,17 @@ internal sealed class ManagedGame
                     _version = p.Version;
                     _phase = Phase.Idle;
                     _lastTick = _snapshotTick;
-                    _due = Now + 300000;
-                    _status = $"已同步 · {DateTime.Now:HH:mm:ss}";
+                    _due = Now + (_capturedTransfers == _transfers ? 300000 : 5000);
+                    _status = string.Format(RimText.Get("已同步 · {0}"), DateTime.Now.ToString("HH:mm:ss"));
                     if (_manual) Notify(_status);
-                    if (p.Message.Length > 0) Notify(p.Message, true);
+                    if (p.Message.Length > 0) Notify(RimText.Received(p.Message), true);
                     break;
                 case SaveOp.Denied:
                     if (_phase == Phase.Confirm) RimSphereRuntime.Disconnect(p.Message);
-                    else Failed(p.Message + " 本地已写入的快照在 RimSphere/Recovery。");
+                    else Failed(p.Message + RimText.Get(" 本地已写入的快照在 RimSphere/Recovery。"));
                     break;
             }
         }
-        catch (Exception) { Failed("联机数据校验失败。"); }
+        catch (Exception) { Failed(RimText.Get("联机数据校验失败。")); }
     }
 }

@@ -12,6 +12,7 @@ internal static class ReplicaPawnRegistration
 {
     [ThreadStatic] private static Pawn? loadingColonist;
     [ThreadStatic] private static Pawn? suppressingAdultLoadPawn;
+    [ThreadStatic] internal static bool UnpackingReplicaPawns;
 
     private sealed class AdultLoadSuppressionScope(Pawn? previous) : IDisposable
     {
@@ -50,8 +51,15 @@ internal static class ReplicaPawnRegistration
         finally { loadingColonist = previous; }
 
         if (!pawn.Spawned || pawn.Map != map)
-            throw new InvalidOperationException("镜像人物未能生成到目标地图。");
-        if (pawn.Faction != Faction.OfPlayer || !pawn.RaceProps.Humanlike || pawn.IsSubhuman) return;
+            throw new InvalidOperationException(RimText.Get("镜像人物未能生成到目标地图。"));
+        if (pawn.Faction != Faction.OfPlayer) return;
+        if (pawn.IsAnimal)
+        {
+            EnsureAnimalRegistered(map, pawn);
+            EnsureNonNullIdleJob(pawn);
+            return;
+        }
+        if (!pawn.RaceProps.Humanlike || pawn.IsSubhuman) return;
 
         if (EnsureRegistered(map, pawn))
         {
@@ -59,6 +67,51 @@ internal static class ReplicaPawnRegistration
             try { pawn.Drawer.Notify_Spawned(); }
             catch (Exception ex) { RimSphereLog.Warn("REPLICA", $"镜像人物 {id} 绘制位置刷新失败：{ex}"); }
         }
+        ReplicaIdeoSync.BindPawn(pawn);
+        EnsureNonNullIdleJob(pawn);
+    }
+
+    // Some UI mods (e.g. Dubs Mint Menus gear view) read pawn.CurJob.def without null-checking.
+    // Assign an inert Wait job and its driver directly so no StartJob side effects run on the
+    // frozen replica map and Pawn_RotationTracker.UpdateRotation() never dereferences a null curDriver.
+    internal static void EnsureNonNullIdleJob(Pawn? pawn)
+    {
+        if (pawn?.jobs == null || pawn.Dead || !ReplicaClientManager.IsReplicaMap(pawn.Map))
+            return;
+        try
+        {
+            if (pawn.jobs.curJob == null)
+            {
+                var idle = JobMaker.MakeJob(JobDefOf.Wait);
+                idle.expiryInterval = int.MaxValue;
+                pawn.jobs.curJob = idle;
+            }
+            if (pawn.jobs.curDriver == null && pawn.jobs.curJob != null)
+                pawn.jobs.curDriver = pawn.jobs.curJob.MakeDriver(pawn);
+        }
+        catch { }
+    }
+
+    // Only for a live player pet on the mirror map. RegisterPawn silently
+    // returns for an inactive mind even when Thing.Spawned is already true.
+    internal static bool EnsureAnimalRegistered(Map map, Pawn pawn)
+    {
+        if (!ReplicaClientManager.IsReplicaMap(map) || pawn.Map != map || !pawn.Spawned ||
+            pawn.Dead || !pawn.IsAnimal || pawn.Faction != Faction.OfPlayer) return false;
+        bool Listed() => map.mapPawns.AllPawnsSpawned.Contains(pawn) &&
+                         map.mapPawns.SpawnedPawnsInFaction(Faction.OfPlayer).Contains(pawn);
+        if (Listed()) return false;
+        try
+        {
+            if (pawn.mindState is { Active: false }) pawn.mindState.Active = true;
+            if (!Listed()) map.mapPawns.RegisterPawn(pawn);
+        }
+        catch (Exception ex) when (Listed())
+        {
+            RimSphereLog.Warn("REPLICA", $"镜像动物登记成功，但更新界面时出现异常：{ex}");
+        }
+        if (!Listed()) throw new InvalidOperationException(RimText.Get("镜像动物未进入地图及玩家派系名册。"));
+        return true;
     }
 
     internal static void DiscardFailedSpawn(Map map, Pawn pawn)
@@ -71,7 +124,7 @@ internal static class ReplicaPawnRegistration
             RimSphereLog.Warn("REPLICA", $"未完成的镜像人物已离开地图，但清理回调异常：{ex}");
         }
         if (pawn.Spawned)
-            throw new InvalidOperationException("未完成的镜像人物仍在地图中，已停止重复生成。");
+            throw new InvalidOperationException(RimText.Get("未完成的镜像人物仍在地图中，已停止重复生成。"));
         if (map.mapPawns.AllPawnsSpawned.Contains(pawn)) map.mapPawns.DeRegisterPawn(pawn);
     }
 
@@ -81,7 +134,7 @@ internal static class ReplicaPawnRegistration
     {
         if (!ReplicaClientManager.IsReplicaMap(map) || !pawn.Spawned || pawn.Map != map ||
             pawn.Dead || !pawn.IsFreeColonist || pawn.mindState?.Active != true)
-            throw new InvalidOperationException("镜像殖民者缺少有效的地图、玩家派系或活动状态。");
+            throw new InvalidOperationException(RimText.Get("镜像殖民者缺少有效的地图、玩家派系或活动状态。"));
 
         bool Listed() => map.mapPawns.AllPawnsSpawned.Contains(pawn) &&
                          map.mapPawns.FreeColonistsSpawned.Contains(pawn);
@@ -91,7 +144,7 @@ internal static class ReplicaPawnRegistration
         {
             RimSphereLog.Warn("REPLICA", $"镜像殖民者登记成功，但更新界面时出现异常：{ex}");
         }
-        if (!Listed()) throw new InvalidOperationException("镜像殖民者未进入地图及玩家派系名册。");
+        if (!Listed()) throw new InvalidOperationException(RimText.Get("镜像殖民者未进入地图及玩家派系名册。"));
         return true;
     }
 
@@ -101,7 +154,8 @@ internal static class ReplicaPawnRegistration
     // for all replica pawns (including later OnGUI ColonistBar refreshes).
     internal static bool IsInitialAdultLoad(Pawn pawn, LifeStageDef? previous) =>
         previous == null && pawn != null &&
-        ((loadingColonist != null && ReferenceEquals(pawn, loadingColonist)) ||
+        (UnpackingReplicaPawns ||
+         (loadingColonist != null && ReferenceEquals(pawn, loadingColonist)) ||
          (suppressingAdultLoadPawn != null && ReferenceEquals(pawn, suppressingAdultLoadPawn)) ||
          ReplicaClientManager.IsReplicaMap(pawn.Map) ||
          ReplicaClientManager.TryGetPuppetState(pawn, out _) ||

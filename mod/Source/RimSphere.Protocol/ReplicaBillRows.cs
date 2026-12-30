@@ -48,7 +48,20 @@ public sealed partial class ReplicaBills
         return true;
     }
 
-    public static byte[] Encode(IReadOnlyList<Row> rows)
+    public static byte[] Encode(IReadOnlyList<Row> rows) => Encode(rows, null);
+
+    public static byte[] Encode(IReadOnlyList<Row> rows, IngredientCatalog? catalog)
+    {
+        // Keep every previously supported bill stack byte-for-byte compatible.
+        // A queue of different filters may overflow even if each bill fits alone.
+        var legacy = TryEncode(rows, null);
+        if (legacy != null) return legacy;
+        if (catalog != null && TryEncode(rows, catalog) is { } compact) return compact;
+        throw new InvalidDataException("Bill stack exceeds size limit.");
+    }
+
+    // Use catalog indices when the ingredient set is shared.
+    private static byte[]? TryEncode(IReadOnlyList<Row> rows, IngredientCatalog? catalog)
     {
         if (rows.Count > MaxBills) throw new InvalidDataException("Too many bills.");
         var ids = new HashSet<int>();
@@ -84,13 +97,29 @@ public sealed partial class ReplicaBills
                 source = j + 1;
                 break;
             }
-            w.WriteByte((byte)source);
-            if (source == 0)
+            if (source > 0)
+                w.WriteByte((byte)source);
+            else
             {
-                ReplicaZoneEdit.WriteNames(w, b.Filter.Allowed);
+                var names = b.Filter.Allowed;
+                int start = w.Length;
+                bool useBits = names.Length > ReplicaZoneEdit.MaxNames ||
+                    catalog != null && names.Length * 2 > catalog.SizeBound;
+                if (!useBits)
+                {
+                    w.WriteByte(0);
+                    ReplicaZoneEdit.WriteNames(w, names);
+                }
+                else if (catalog == null) return null;
+                if (catalog != null && (useBits || w.Length - start > catalog.SizeBound + 1))
+                {
+                    w.Rewind(start);
+                    w.WriteByte(CatalogFilter);
+                    catalog.Write(w, names);
+                }
                 ReplicaZoneEdit.WriteNames(w, b.Filter.BlockedSpecial);
             }
-            if (w.Length > MaxTableBytes) throw new InvalidDataException("Bill stack exceeds size limit.");
+            if (w.Length > MaxTableBytes) return null;
         }
         return w.ToArray();
     }
@@ -103,7 +132,9 @@ public sealed partial class ReplicaBills
         w.WriteByte(quality.Max);
     }
 
-    public static Row[] Decode(byte[] bytes, bool editing = false)
+    public static Row[] Decode(byte[] bytes, bool editing = false) => Decode(bytes, null, editing);
+
+    public static Row[] Decode(byte[] bytes, IngredientCatalog? catalog, bool editing = false)
     {
         if (bytes.Length > MaxTableBytes) throw new InvalidDataException("Bill stack exceeds size limit.");
         var r = new BinaryPackReader(bytes);
@@ -119,7 +150,7 @@ public sealed partial class ReplicaBills
                 r.ReadVarInt32(), r.ReadVarInt32(), r.ReadVarInt32(), r.ReadSingle(), r.ReadVarInt32(),
                 r.ReadByte(), r.ReadByte(), (Store)r.ReadByte(), r.ReadVarInt32(), r.ReadVarInt32(),
                 new(r.ReadSingle(), r.ReadSingle()), new(r.ReadByte(), r.ReadByte()), r.ReadString(),
-                ReadFilter(ref r, rows, i));
+                ReadFilter(ref r, rows, i, catalog));
             if (!b.Valid) throw new InvalidDataException("Invalid bill settings.");
             rows[i] = b;
         }
@@ -127,14 +158,15 @@ public sealed partial class ReplicaBills
         return rows;
     }
 
-    private static ReplicaStorageFilter ReadFilter(ref BinaryPackReader r, Row[] rows, int i)
+    private static ReplicaStorageFilter ReadFilter(ref BinaryPackReader r, Row[] rows, int i, IngredientCatalog? catalog)
     {
         var hp = new ReplicaHitPoints(r.ReadSingle(), r.ReadSingle());
         var quality = new ReplicaQuality(r.ReadByte(), r.ReadByte());
         int source = r.ReadByte();
-        if (source > i) throw new InvalidDataException("Unknown bill ingredient list.");
-        if (source > 0) return rows[source - 1].Filter with { HitPoints = hp, Quality = quality };
-        var allowed = ReplicaZoneEdit.ReadNames(ref r);
+        if (source != CatalogFilter && source > i) throw new InvalidDataException("Unknown bill ingredient list.");
+        if (source is > 0 and < CatalogFilter) return rows[source - 1].Filter with { HitPoints = hp, Quality = quality };
+        var allowed = source != CatalogFilter ? ReplicaZoneEdit.ReadNames(ref r) :
+            (catalog ?? throw new InvalidDataException("Bill requires an ingredient catalog.")).Read(ref r);
         var blocked = ReplicaZoneEdit.ReadNames(ref r);
         CheckOrder(allowed);
         CheckOrder(blocked);

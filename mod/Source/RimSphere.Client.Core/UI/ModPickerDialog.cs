@@ -62,10 +62,10 @@ internal static class ModCatalogHelper
 
             bool isOptional = !mod.Official && policy.IsAllowlisted(pid);
             string sourceLabel = mod.Official
-                ? "官方 DLC"
+                ? RimText.Get("官方 DLC")
                 : mod.OnSteamWorkshop
-                    ? "Steam 创意工坊"
-                    : "本地模组";
+                    ? RimText.Get("Steam 创意工坊")
+                    : RimText.Get("本地模组");
 
             byId[pid] = new ModEntry
             {
@@ -142,11 +142,11 @@ internal static class ModCatalogHelper
         {
             entry.Name,
             $"PackageId: {entry.PackageId}",
-            entry.WorkshopId > 0 ? $"创意工坊 ID: {entry.WorkshopId}" : "来源: 本地模组（无工坊 ID）"
+            entry.WorkshopId > 0 ? string.Format(RimText.Get("创意工坊 ID: {0}"), entry.WorkshopId) : RimText.Get("来源: 本地模组（无工坊 ID）")
         };
-        if (entry.Authors.Length > 0) lines.Add($"作者: {entry.Authors}");
-        if (entry.Version.Length > 0) lines.Add($"版本: {entry.Version}");
-        lines.Add($"状态: {(entry.Active ? "已启用" : "未启用")} ｜ 分类: {(entry.IsOptionalCategory ? "纯UI/汉化可选" : "核心/常规")}");
+        if (entry.Authors.Length > 0) lines.Add(string.Format(RimText.Get("作者: {0}"), entry.Authors));
+        if (entry.Version.Length > 0) lines.Add(string.Format(RimText.Get("版本: {0}"), entry.Version));
+        lines.Add(string.Format(RimText.Get("状态: {0} ｜ 分类: {1}"), (entry.Active ? RimText.Get("已启用") : RimText.Get("未启用")), (entry.IsOptionalCategory ? RimText.Get("纯UI/汉化可选") : RimText.Get("核心/常规"))));
         if (entry.Description.Length > 0)
         {
             string flat = entry.Description.Replace('\r', ' ').Replace('\n', ' ').Trim();
@@ -161,7 +161,7 @@ internal static class ModCatalogHelper
     {
         if (lookup.TryGetValue(packageId, out var entry))
             return BuildTooltip(entry);
-        return $"{packageId}\n本机未安装该模组（仍可正常保存/同步规则到服务端）";
+        return string.Format(RimText.Get("{0}\n本机未安装该模组（仍可正常保存/同步规则到服务端）"), packageId);
     }
 
     internal static void DrawIconBox(Rect rect, ModMetaData? meta, string packageId, string displayName)
@@ -236,6 +236,7 @@ internal sealed class ModPickerDialog : Window
         absorbInputAroundWindow = true;
     }
 
+    // Keep the selected package visible while filtering the list.
     public override void DoWindowContents(Rect rect)
     {
         Text.Font = GameFont.Medium;
@@ -245,25 +246,25 @@ internal sealed class ModPickerDialog : Window
         float y = 36f;
         // Search bar
         GUI.color = new Color(0.82f, 0.9f, 1f);
-        Widgets.Label(new Rect(0, y + 3f, 44f, 24f), "搜索：");
+        Widgets.Label(new Rect(0, y + 3f, 44f, 24f), RimText.Get("搜索："));
         GUI.color = Color.white;
         _search = Widgets.TextField(new Rect(44f, y, rect.width - 122f, 26f), _search);
-        if (Widgets.ButtonText(new Rect(rect.width - 72f, y, 72f, 26f), "清空"))
+        if (Widgets.ButtonText(new Rect(rect.width - 72f, y, 72f, 26f), RimText.Get("清空")))
             _search = string.Empty;
         y += 32f;
 
         // Scope filter tabs
         float tabW = 166f;
-        if (Widgets.ButtonText(new Rect(0, y, tabW, 26f), _scope == Scope.ActiveOnly ? $"【已启用 ({_activeCount})】" : $"已启用 ({_activeCount})"))
+        if (Widgets.ButtonText(new Rect(0, y, tabW, 26f), _scope == Scope.ActiveOnly ? string.Format(RimText.Get("【已启用 ({0})】"), _activeCount) : string.Format(RimText.Get("已启用 ({0})"), _activeCount)))
         { _scope = Scope.ActiveOnly; _listScroll = Vector2.zero; }
-        if (Widgets.ButtonText(new Rect(tabW + 6f, y, tabW + 18f, 26f), _scope == Scope.AllInstalled ? $"【全部已安装 ({_allMods.Count})】" : $"全部已安装 ({_allMods.Count})"))
+        if (Widgets.ButtonText(new Rect(tabW + 6f, y, tabW + 18f, 26f), _scope == Scope.AllInstalled ? string.Format(RimText.Get("【全部已安装 ({0})】"), _allMods.Count) : string.Format(RimText.Get("全部已安装 ({0})"), _allMods.Count)))
         { _scope = Scope.AllInstalled; _listScroll = Vector2.zero; }
-        if (Widgets.ButtonText(new Rect(tabW * 2 + 30f, y, tabW, 26f), _scope == Scope.SelectedOnly ? $"【仅看已选 ({_selected.Count})】" : $"仅看已选 ({_selected.Count})"))
+        if (Widgets.ButtonText(new Rect(tabW * 2 + 30f, y, tabW, 26f), _scope == Scope.SelectedOnly ? string.Format(RimText.Get("【仅看已选 ({0})】"), _selected.Count) : string.Format(RimText.Get("仅看已选 ({0})"), _selected.Count)))
         { _scope = Scope.SelectedOnly; _listScroll = Vector2.zero; }
 
         GUI.color = new Color(0.75f, 0.78f, 0.84f);
         Text.Anchor = TextAnchor.MiddleRight;
-        Widgets.Label(new Rect(tabW * 3 + 38f, y, rect.width - (tabW * 3 + 38f), 26f), "搜索名称、ID 或作者");
+        Widgets.Label(new Rect(tabW * 3 + 38f, y, rect.width - (tabW * 3 + 38f), 26f), RimText.Get("搜索名称、ID 或作者"));
         Text.Anchor = TextAnchor.UpperLeft;
         GUI.color = Color.white;
         y += 32f;
@@ -283,14 +284,14 @@ internal sealed class ModPickerDialog : Window
         Text.Anchor = TextAnchor.MiddleLeft;
         Widgets.Label(new Rect(0, by, rect.width - 330f, 34f),
             _isBanMode
-                ? $"已选禁用：{_selected.Count} 个"
-                : $"已选允许：{_selected.Count} 个");
+                ? string.Format(RimText.Get("已选禁用：{0} 个"), _selected.Count)
+                : string.Format(RimText.Get("已选允许：{0} 个"), _selected.Count));
         Text.Anchor = TextAnchor.UpperLeft;
         GUI.color = Color.white;
 
-        if (Widgets.ButtonText(new Rect(rect.width - 318f, by, 118f, 34f), "取消"))
+        if (Widgets.ButtonText(new Rect(rect.width - 318f, by, 118f, 34f), RimText.Get("取消")))
             Close();
-        if (Widgets.ButtonText(new Rect(rect.width - 190f, by, 190f, 34f), $"确定 ({_selected.Count})"))
+        if (Widgets.ButtonText(new Rect(rect.width - 190f, by, 190f, 34f), string.Format(RimText.Get("确定 ({0})"), _selected.Count)))
         {
             _targetList.Clear();
             _targetList.AddRange(_selected.OrderBy(x => x, StringComparer.OrdinalIgnoreCase));
@@ -327,7 +328,7 @@ internal sealed class ModPickerDialog : Window
         {
             GUI.color = new Color(0.75f, 0.78f, 0.84f);
             Text.Anchor = TextAnchor.MiddleCenter;
-            Widgets.Label(inner, "没有找到符合条件的模组。");
+            Widgets.Label(inner, RimText.Get("没有找到符合条件的模组。"));
             Text.Anchor = TextAnchor.UpperLeft;
             GUI.color = Color.white;
             return;
@@ -366,8 +367,8 @@ internal sealed class ModPickerDialog : Window
             Text.Font = GameFont.Small;
             Text.Anchor = TextAnchor.MiddleLeft;
             GUI.color = Color.white;
-            string statusTag = entry.Active ? " [已启用]" : " [未启用]";
-            string catTag = entry.IsOptionalCategory ? " [可选UI]" : "";
+            string statusTag = entry.Active ? RimText.Get(" [已启用]") : RimText.Get(" [未启用]");
+            string catTag = entry.IsOptionalCategory ? RimText.Get(" [可选UI]") : "";
             float line1BadgeW = 98f;
             Widgets.Label(new Rect(textX, row.y + 2f, textW - line1BadgeW, 22f), entry.Name.Truncate(textW - line1BadgeW));
 
@@ -380,8 +381,8 @@ internal sealed class ModPickerDialog : Window
             Text.Anchor = TextAnchor.MiddleLeft;
             GUI.color = new Color(0.74f, 0.80f, 0.88f);
             string sub = entry.WorkshopId > 0
-                ? $"{entry.PackageId}  ·  工坊ID: {entry.WorkshopId}"
-                : $"{entry.PackageId}  ·  本地模组";
+                ? string.Format(RimText.Get("{0}  ·  工坊ID: {1}"), entry.PackageId, entry.WorkshopId)
+                : string.Format(RimText.Get("{0}  ·  本地模组"), entry.PackageId);
             Widgets.Label(new Rect(textX, row.y + 23f, textW, 20f), sub.Truncate(textW));
 
             Text.Font = GameFont.Small;
@@ -410,7 +411,7 @@ internal sealed class ModPickerDialog : Window
         {
             GUI.color = new Color(0.75f, 0.78f, 0.84f);
             Text.Anchor = TextAnchor.MiddleCenter;
-            Widgets.Label(inner, "将鼠标移至左侧模组\n查看详情");
+            Widgets.Label(inner, RimText.Get("将鼠标移至左侧模组\n查看详情"));
             Text.Anchor = TextAnchor.UpperLeft;
             GUI.color = Color.white;
             return;
@@ -434,39 +435,39 @@ internal sealed class ModPickerDialog : Window
 
         Text.Font = GameFont.Tiny;
         GUI.color = new Color(0.76f, 0.84f, 0.94f);
-        string metaLine = entry.Authors.Length > 0 ? $"作者：{entry.Authors}" : "作者：未知";
+        string metaLine = entry.Authors.Length > 0 ? string.Format(RimText.Get("作者：{0}"), entry.Authors) : RimText.Get("作者：未知");
         if (entry.Version.Length > 0) metaLine += $"  ｜  v{entry.Version}";
         Widgets.Label(new Rect(inner.x, y, inner.width, 18f), metaLine.Truncate(inner.width));
         y += 20f;
 
-        Widgets.Label(new Rect(inner.x, y, inner.width, 18f), $"来源：{entry.SourceLabel} ｜ {(entry.Active ? "已启用" : "未启用")}");
+        Widgets.Label(new Rect(inner.x, y, inner.width, 18f), string.Format(RimText.Get("来源：{0} ｜ {1}"), entry.SourceLabel, (entry.Active ? RimText.Get("已启用") : RimText.Get("未启用"))));
         y += 22f;
 
         // PackageId + Copy
         GUI.color = Color.white;
         Widgets.Label(new Rect(inner.x, y + 3f, inner.width - 68f, 20f), entry.PackageId.Truncate(inner.width - 68f));
-        if (Widgets.ButtonText(new Rect(inner.xMax - 64f, y, 64f, 22f), "复制ID"))
+        if (Widgets.ButtonText(new Rect(inner.xMax - 64f, y, 64f, 22f), RimText.Get("复制ID")))
         {
             GUIUtility.systemCopyBuffer = entry.PackageId;
-            Messages.Message($"已复制 PackageId：{entry.PackageId}", MessageTypeDefOf.NeutralEvent, false);
+            Messages.Message(string.Format(RimText.Get("已复制 PackageId：{0}"), entry.PackageId), MessageTypeDefOf.NeutralEvent, false);
         }
         y += 26f;
 
         // Workshop ID + Copy
         if (entry.WorkshopId > 0)
         {
-            Widgets.Label(new Rect(inner.x, y + 3f, inner.width - 80f, 20f), $"工坊：{entry.WorkshopId}");
-            if (Widgets.ButtonText(new Rect(inner.xMax - 76f, y, 76f, 22f), "复制工坊ID"))
+            Widgets.Label(new Rect(inner.x, y + 3f, inner.width - 80f, 20f), string.Format(RimText.Get("工坊：{0}"), entry.WorkshopId));
+            if (Widgets.ButtonText(new Rect(inner.xMax - 76f, y, 76f, 22f), RimText.Get("复制工坊ID")))
             {
                 GUIUtility.systemCopyBuffer = entry.WorkshopId.ToString();
-                Messages.Message($"已复制创意工坊 ID：{entry.WorkshopId}", MessageTypeDefOf.NeutralEvent, false);
+                Messages.Message(string.Format(RimText.Get("已复制创意工坊 ID：{0}"), entry.WorkshopId), MessageTypeDefOf.NeutralEvent, false);
             }
             y += 28f;
         }
         else
         {
             GUI.color = new Color(0.70f, 0.73f, 0.78f);
-            Widgets.Label(new Rect(inner.x, y + 2f, inner.width, 20f), "工坊 ID：无（本地模组）");
+            Widgets.Label(new Rect(inner.x, y + 2f, inner.width, 20f), RimText.Get("工坊 ID：无（本地模组）"));
             GUI.color = Color.white;
             y += 24f;
         }
@@ -476,7 +477,7 @@ internal sealed class ModPickerDialog : Window
 
         // Description scroll
         Rect descArea = new(inner.x, y, inner.width, Math.Max(40f, inner.yMax - y));
-        string desc = entry.Description.Length > 0 ? entry.Description : "暂无模组简介。";
+        string desc = entry.Description.Length > 0 ? entry.Description : RimText.Get("暂无模组简介。");
         float descH = Math.Max(descArea.height, Text.CalcHeight(desc, descArea.width - 16f));
         Rect descView = new(0, 0, descArea.width - 16f, descH);
         Widgets.BeginScrollView(descArea, ref _descScroll, descView);

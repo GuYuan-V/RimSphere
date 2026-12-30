@@ -47,7 +47,7 @@ internal static class CoopAccess
                 RequesterPlayerId = request.RequesterPlayerId,
                 Approved = false,
                 GrantedPermissions = Rights.None,
-                Reason = "房主已将你加入共管黑名单。"
+                Reason = RimText.Get("房主已将你加入共管黑名单。")
             });
             RimSphereLog.Info("COOP", $"已静默拒绝黑名单玩家「{request.RequesterName}」({request.RequesterPlayerId}) 的共管申请");
             return false;
@@ -191,6 +191,7 @@ internal static class CoopAccess
 
     internal static void Left()
     {
+        if (!CoopRecovery.Waiting) ReplicaClientManager.ResetLetterInbox();
         _guestKey = "";
         World.SharedWorldSync.HostWorld = null;
         ReplicaClientManager.CurrentPermissions = Rights.View;
@@ -215,8 +216,9 @@ internal static class CoopAccess
         {
             if (_guestKey.Length == 0 || update.SettlementKey != _guestKey) return;
             ReplicaClientManager.CurrentPermissions = update.Permissions;
+            if ((update.Permissions & Rights.View) == 0) ReplicaClientManager.ResetLetterInbox();
             UpdateTools();
-            Messages.Message("房主已更新你的权限 · " + Summary(update.Permissions), MessageTypeDefOf.NeutralEvent, false);
+            Messages.Message(RimText.Get("房主已更新你的权限 · ") + Summary(update.Permissions), MessageTypeDefOf.NeutralEvent, false);
         }
         else if (update.SettlementKey == Current.Game?.GetComponent<RimSphereGameComponent>()?.SettlementKey)
         {
@@ -244,61 +246,62 @@ internal static class CoopAccess
     {
         var g = flags.ToGranular();
         List<string> labels = new();
-        if (g.HasFlag(Rights.ControlHostPawns)) labels.Add("小人");
-        if (g.HasFlag(Rights.BuildAndPlan)) labels.Add("建造");
-        if (g.HasFlag(Rights.ManageResearch)) labels.Add("科研");
+        if (g.HasFlag(Rights.ControlHostPawns)) labels.Add(RimText.Get("小人"));
+        if (g.HasFlag(Rights.BuildAndPlan)) labels.Add(RimText.Get("建造"));
+        if (g.HasFlag(Rights.ManageResearch)) labels.Add(RimText.Get("科研"));
         if (g.HasFlag(Rights.ManageWorkSchedule) || g.HasFlag(Rights.ManageZonesAndStorage) || g.HasFlag(Rights.ManageBillsAndForbid))
-            labels.Add("后勤");
-        if (g.HasFlag(Rights.AcceptQuests) || g.HasFlag(Rights.CancelQuests)) labels.Add("任务");
-        if (g.HasFlag(Rights.RequestGravshipLaunch)) labels.Add("飞船");
-        if (g.HasFlag(Rights.UseShuttle) || g.HasFlag(Rights.ShuttleHostileAttack)) labels.Add("穿梭机");
-        if (g.HasFlag(Rights.DeveloperTools)) labels.Add("开发者");
-        return labels.Count == 0 ? "仅观看" : string.Join("、", labels);
+            labels.Add(RimText.Get("后勤"));
+        if (g.HasFlag(Rights.AcceptQuests) || g.HasFlag(Rights.CancelQuests)) labels.Add(RimText.Get("任务"));
+        if (g.HasFlag(Rights.RequestGravshipLaunch)) labels.Add(RimText.Get("飞船"));
+        if (g.HasFlag(Rights.UseShuttle) || g.HasFlag(Rights.ShuttleHostileAttack)) labels.Add(RimText.Get("穿梭机"));
+        if (g.HasFlag(Rights.DeveloperTools)) labels.Add(RimText.Get("开发者"));
+        return labels.Count == 0 ? RimText.Get("仅观看") : string.Join("、", labels);
     }
 
     private static string DetailedSummary(Rights flags)
     {
         var g = flags.ToGranular();
         List<string> labels = new();
-        if (g.HasFlag(Rights.ControlHostPawns)) labels.Add("操控房主小人");
-        if (g.HasFlag(Rights.ControlOwnGuests)) labels.Add("操控支援小人");
-        if (g.HasFlag(Rights.BuildAndPlan)) labels.Add("建造与指令");
-        if (g.HasFlag(Rights.ManageResearch)) labels.Add("研究管理");
-        if (g.HasFlag(Rights.ManageTurretsAndComponents)) labels.Add("炮塔与组件");
-        if (g.HasFlag(Rights.ManageWorkSchedule)) labels.Add("工作与作息");
-        if (g.HasFlag(Rights.ManageZonesAndStorage)) labels.Add("区域/储存/床位");
-        if (g.HasFlag(Rights.ManageBillsAndForbid)) labels.Add("清单与禁解");
-        if (g.HasFlag(Rights.AcceptQuests)) labels.Add("接受任务");
-        if (g.HasFlag(Rights.CancelQuests)) labels.Add("忽略/删除任务");
-        if (g.HasFlag(Rights.RequestGravshipLaunch)) labels.Add("申请发射逆重飞船");
-        if (g.HasFlag(Rights.UseShuttle)) labels.Add("穿梭机操控");
-        if (g.HasFlag(Rights.ShuttleHostileAttack)) labels.Add("穿梭机进攻/访问");
-        if (g.HasFlag(Rights.DeveloperTools)) labels.Add("开发者工具");
-        return labels.Count == 0 ? "仅观看画面" : string.Join("、", labels);
+        if (g.HasFlag(Rights.ControlHostPawns)) labels.Add(RimText.Get("操控房主小人"));
+        if (g.HasFlag(Rights.ControlOwnGuests)) labels.Add(RimText.Get("操控支援小人"));
+        if (g.HasFlag(Rights.BuildAndPlan)) labels.Add(RimText.Get("建造与指令"));
+        if (g.HasFlag(Rights.ManageResearch)) labels.Add(RimText.Get("研究管理"));
+        if (g.HasFlag(Rights.ManageTurretsAndComponents)) labels.Add(RimText.Get("炮塔与组件"));
+        if (g.HasFlag(Rights.ManageWorkSchedule)) labels.Add(RimText.Get("工作与作息"));
+        if (g.HasFlag(Rights.ManageZonesAndStorage)) labels.Add(RimText.Get("区域/储存/床位"));
+        if (g.HasFlag(Rights.ManageBillsAndForbid)) labels.Add(RimText.Get("清单与禁解"));
+        if (g.HasFlag(Rights.AcceptQuests)) labels.Add(RimText.Get("接受任务"));
+        if (g.HasFlag(Rights.CancelQuests)) labels.Add(RimText.Get("忽略/删除任务"));
+        if (g.HasFlag(Rights.RequestGravshipLaunch)) labels.Add(RimText.Get("申请发射逆重飞船"));
+        if (g.HasFlag(Rights.UseShuttle)) labels.Add(RimText.Get("穿梭机操控"));
+        if (g.HasFlag(Rights.ShuttleHostileAttack)) labels.Add(RimText.Get("穿梭机进攻/访问"));
+        if (g.HasFlag(Rights.DeveloperTools)) labels.Add(RimText.Get("开发者工具"));
+        return labels.Count == 0 ? RimText.Get("仅观看画面") : string.Join("、", labels);
     }
 
+    // Show controls available to the current player.
     internal static void DrawPlayer(Rect row, PlayerInfoDto player, Action<PlayerInfoDto>? onWhisper = null, bool isWhisperTarget = false)
     {
         bool self = player.PlayerId == RimSphereRuntime.LocalPlayerId;
-        string label = "• " + player.DisplayName + (self ? " [你]" : "");
+        string label = "• " + player.DisplayName + (self ? RimText.Get(" [你]") : "");
         string tipExtra = "";
         if (self && _guestKey.Length > 0)
         {
             label += " · " + Summary(ReplicaClientManager.CurrentPermissions);
-            tipExtra = "\n权限：" + DetailedSummary(ReplicaClientManager.CurrentPermissions);
+            tipExtra = RimText.Get("\n权限：") + DetailedSummary(ReplicaClientManager.CurrentPermissions);
         }
         else if (!self && Members.TryGetValue(player.PlayerId, out var grant) &&
             grant.SettlementKey == Current.Game?.GetComponent<RimSphereGameComponent>()?.SettlementKey &&
             grant.SettlementKey == player.ActiveColonyKey)
         {
             label += " · " + Summary(grant.Permissions);
-            tipExtra = "\n权限：" + DetailedSummary(grant.Permissions);
+            tipExtra = RimText.Get("\n权限：") + DetailedSummary(grant.Permissions);
         }
-        else if (player.Role is PlayerRole.Admin or PlayerRole.SuperAdmin) label += " [管理]";
-        else if (player.Mode == PlayMode.PureCoop) label += " [共管]";
+        else if (player.Role is PlayerRole.Admin or PlayerRole.SuperAdmin) label += RimText.Get(" [管理]");
+        else if (player.Mode == PlayMode.PureCoop) label += RimText.Get(" [共管]");
 
         int ping = self ? RimSphereRuntime.Transport.PingMs : player.PingMs;
-        string tip = $"{label}\n延迟：{ping} ms{tipExtra}";
+        string tip = string.Format(RimText.Get("{0}\n延迟：{1} ms{2}"), label, ping, tipExtra);
 
         float right = row.xMax;
         if (!self && onWhisper != null && player.Online)
@@ -306,7 +309,7 @@ internal static class CoopAccess
             const float btnW = 46f;
             Rect wRect = new Rect(right - btnW, row.y + 1f, btnW, Math.Max(20f, row.height - 2f));
             GUI.color = isWhisperTarget ? new Color(0.75f, 0.92f, 1f) : Color.white;
-            if (Widgets.ButtonText(wRect, isWhisperTarget ? "选中" : "私聊"))
+            if (Widgets.ButtonText(wRect, isWhisperTarget ? RimText.Get("选中") : RimText.Get("私聊")))
                 onWhisper(player);
             GUI.color = Color.white;
             right -= btnW + 4f;
@@ -322,12 +325,12 @@ internal static class CoopAccess
                 Event.current.Use();
                 OpenQuickMemberPermissionMenu(memberGrant.SettlementKey, player.PlayerId, player.DisplayName, memberGrant.Permissions);
             }
-            else if (Widgets.ButtonText(permRect, "权限"))
+            else if (Widgets.ButtonText(permRect, RimText.Get("权限")))
             {
                 Find.WindowStack.Add(new Editor(memberGrant.SettlementKey, player.PlayerId, player.DisplayName,
                     memberGrant.Permissions, false));
             }
-            TooltipHandler.TipRegion(permRect, "左键打开权限编辑；右键快速复制/粘贴或套用方案");
+            TooltipHandler.TipRegion(permRect, RimText.Get("左键打开权限编辑；右键快速复制/粘贴或套用方案"));
             right -= permW + 4f;
         }
         if (player.Online || self)
@@ -379,8 +382,8 @@ internal static class CoopAccess
                 string reason = RimSphereRuntime.Welcomed &&
                                 RimSphereRuntime.ServerBlockDevMode &&
                                 RimSphereRuntime.LocalRole < PlayerRole.Admin
-                    ? "服务器已禁止普通玩家使用开发者模式（需管理员权限，或在服务器设置中允许开发者模式）。"
-                    : "当前处于他人殖民地共管/镜像画面，请切回自己基地或让房主在共管权限中勾选「开发者工具」后再开启。";
+                    ? RimText.Get("服务器已禁止普通玩家使用开发者模式（需管理员权限，或在服务器设置中允许开发者模式）。")
+                    : RimText.Get("当前处于他人殖民地共管/镜像画面，请切回自己基地或让房主在共管权限中勾选「开发者工具」后再开启。");
                 Messages.Message(reason, MessageTypeDefOf.RejectInput, false);
             }
             return false;
@@ -436,45 +439,46 @@ internal static class CoopAccess
     {
         var opts = new List<FloatMenuOption>
         {
-            new("复制该玩家权限", () =>
+            new(RimText.Get("复制该玩家权限"), () =>
             {
                 _clipboard = (current.ToGranular() & ~Rights.DeveloperTools).SyncLegacyBits();
-                Messages.Message($"已复制「{displayName}」的权限配置。", MessageTypeDefOf.NeutralEvent, false);
+                Messages.Message(string.Format(RimText.Get("已复制「{0}」的权限配置。"), displayName), MessageTypeDefOf.NeutralEvent, false);
             })
         };
         if (_clipboard is { } copied)
         {
-            opts.Add(new("粘贴权限给该玩家", () =>
+            opts.Add(new(RimText.Get("粘贴权限给该玩家"), () =>
             {
                 var next = (copied.ToGranular() & ~Rights.DeveloperTools).SyncLegacyBits();
                 if (SendPermissions(new PermissionUpdatePacket
                     { SettlementKey = key, TargetPlayerId = playerId, Permissions = next }))
-                    Messages.Message($"已向「{displayName}」应用粘贴的权限。", MessageTypeDefOf.NeutralEvent, false);
+                    Messages.Message(string.Format(RimText.Get("已向「{0}」应用粘贴的权限。"), displayName), MessageTypeDefOf.NeutralEvent, false);
             }));
         }
         foreach (var preset in PermissionPresetCodec.LoadCustom(RimSphereMod.Settings?.PermissionPresets))
         {
             var p = preset;
-            opts.Add(new($"套用方案：★ {p.Name}", () =>
+            opts.Add(new(string.Format(RimText.Get("套用方案：★ {0}"), p.Name), () =>
             {
                 if (SendPermissions(new PermissionUpdatePacket
                     { SettlementKey = key, TargetPlayerId = playerId, Permissions = p.Flags }))
-                    Messages.Message($"已为「{displayName}」套用方案「{p.Name}」。", MessageTypeDefOf.NeutralEvent, false);
+                    Messages.Message(string.Format(RimText.Get("已为「{0}」套用方案「{1}」。"), displayName, p.Name), MessageTypeDefOf.NeutralEvent, false);
             }));
         }
         foreach (var preset in PermissionPresetCodec.BuiltInPresets)
         {
             var p = preset;
-            opts.Add(new($"套用方案：{p.Name}", () =>
+            opts.Add(new(string.Format(RimText.Get("套用方案：{0}"), p.Name), () =>
             {
                 if (SendPermissions(new PermissionUpdatePacket
                     { SettlementKey = key, TargetPlayerId = playerId, Permissions = p.Flags }))
-                    Messages.Message($"已为「{displayName}」套用方案「{p.Name}」。", MessageTypeDefOf.NeutralEvent, false);
+                    Messages.Message(string.Format(RimText.Get("已为「{0}」套用方案「{1}」。"), displayName, p.Name), MessageTypeDefOf.NeutralEvent, false);
             }));
         }
         Find.WindowStack?.Add(new FloatMenu(opts));
     }
 
+    // Edit permissions for the selected co-op session.
     private sealed class Editor(string key, string id, string player, Rights initial, bool joining) : Window
     {
         private readonly int _opened = _session;
@@ -499,39 +503,39 @@ internal static class CoopAccess
             if (!Valid) { Close(); return; }
             Text.Font = GameFont.Medium;
             Widgets.Label(new Rect(0, 0, rect.width, 34f),
-                ((joining ? "共管申请 · " : "共管权限 · ") + player).Truncate(rect.width));
+                ((joining ? RimText.Get("共管申请 · ") : RimText.Get("共管权限 · ")) + player).Truncate(rect.width));
             Text.Font = GameFont.Small;
 
             // Quick preset & copy/paste toolbar
             float tx = 0f;
             const float barY = 38f;
             const float barH = 28f;
-            if (Widgets.ButtonText(new Rect(tx, barY, 118f, barH), "套用方案 ▾"))
+            if (Widgets.ButtonText(new Rect(tx, barY, 118f, barH), RimText.Get("套用方案 ▾")))
                 OpenPresetMenu();
             tx += 124f;
-            if (Widgets.ButtonText(new Rect(tx, barY, 92f, barH), "保存方案"))
+            if (Widgets.ButtonText(new Rect(tx, barY, 92f, barH), RimText.Get("保存方案")))
                 Find.WindowStack?.Add(new SavePresetDialog(_chosen));
             tx += 98f;
-            if (Widgets.ButtonText(new Rect(tx, barY, 92f, barH), "管理方案"))
+            if (Widgets.ButtonText(new Rect(tx, barY, 92f, barH), RimText.Get("管理方案")))
                 Find.WindowStack?.Add(new ManagePresetsDialog(flags => ApplyPreset(flags)));
             tx += 98f;
-            if (Widgets.ButtonText(new Rect(tx, barY, 72f, barH), "复制"))
+            if (Widgets.ButtonText(new Rect(tx, barY, 72f, barH), RimText.Get("复制")))
             {
                 _clipboard = (_chosen.ToGranular() & ~Rights.DeveloperTools).SyncLegacyBits();
-                Messages.Message("已复制权限配置。", MessageTypeDefOf.NeutralEvent, false);
+                Messages.Message(RimText.Get("已复制权限配置。"), MessageTypeDefOf.NeutralEvent, false);
             }
             tx += 78f;
             bool hasClip = _clipboard.HasValue;
             if (!hasClip) GUI.color = Color.grey;
-            if (Widgets.ButtonText(new Rect(tx, barY, 72f, barH), "粘贴") && hasClip)
+            if (Widgets.ButtonText(new Rect(tx, barY, 72f, barH), RimText.Get("粘贴")) && hasClip)
             {
                 ApplyPreset(_clipboard!.Value);
-                Messages.Message("已粘贴权限配置。", MessageTypeDefOf.NeutralEvent, false);
+                Messages.Message(RimText.Get("已粘贴权限配置。"), MessageTypeDefOf.NeutralEvent, false);
             }
             GUI.color = Color.white;
             if (Mouse.IsOver(new Rect(tx, barY, 72f, barH)))
                 TooltipHandler.TipRegion(new Rect(tx, barY, 72f, barH),
-                    hasClip ? "粘贴已复制的权限：" + DetailedSummary(_clipboard!.Value) : "剪贴板为空，先点击「复制」");
+                    hasClip ? RimText.Get("粘贴已复制的权限：") + DetailedSummary(_clipboard!.Value) : RimText.Get("剪贴板为空，先点击「复制」"));
 
             // Scrollable granular permission sections
             Rect listArea = new(0, 74f, rect.width, rect.height - 122f);
@@ -540,33 +544,33 @@ internal static class CoopAccess
             Widgets.DrawMenuSection(listArea);
             Widgets.BeginScrollView(listArea.ContractedBy(4f), ref _scroll, view);
             float y = 4f;
-            y = DrawSection(view.width, y, "角色与战斗",
+            y = DrawSection(view.width, y, RimText.Get("角色与战斗"),
                 Rights.ControlHostPawns | Rights.ControlOwnGuests,
-                (Rights.ControlHostPawns, "操控房主小人（征召/移动/攻击/右键/装备/医疗/活动区/远行队）"),
-                (Rights.ControlOwnGuests, "操控自己的支援小人"));
-            y = DrawSection(view.width, y, "建造、科研与防御",
+                (Rights.ControlHostPawns, RimText.Get("操控房主小人（征召/移动/攻击/右键/装备/医疗/活动区/远行队）")),
+                (Rights.ControlOwnGuests, RimText.Get("操控自己的支援小人")));
+            y = DrawSection(view.width, y, RimText.Get("建造、科研与防御"),
                 Rights.BuildAndPlan | Rights.ManageResearch | Rights.ManageTurretsAndComponents,
-                (Rights.BuildAndPlan, "建造与指令（拆除/砍伐/采矿/狩猎/驯服等）"),
-                (Rights.ManageResearch, "选择、切换与暂停研究项目"),
-                (Rights.ManageTurretsAndComponents, "炮塔与建筑/Mod 组件（含保持敞开）"));
-            y = DrawSection(view.width, y, "后勤与日常",
+                (Rights.BuildAndPlan, RimText.Get("建造与指令（拆除/砍伐/采矿/狩猎/驯服等）")),
+                (Rights.ManageResearch, RimText.Get("选择、切换与暂停研究项目")),
+                (Rights.ManageTurretsAndComponents, RimText.Get("炮塔与建筑/Mod 组件（含保持敞开）")));
+            y = DrawSection(view.width, y, RimText.Get("后勤与日常"),
                 Rights.ManageWorkSchedule | Rights.ManageZonesAndStorage | Rights.ManageBillsAndForbid,
-                (Rights.ManageWorkSchedule, "工作优先级与作息时间表"),
-                (Rights.ManageZonesAndStorage, "区域/货架/床位/水培/温控/电源"),
-                (Rights.ManageBillsAndForbid, "清单/禁止与允许/交易（另需操控小人）"));
-            y = DrawSection(view.width, y, "任务与载具",
+                (Rights.ManageWorkSchedule, RimText.Get("工作优先级与作息时间表")),
+                (Rights.ManageZonesAndStorage, RimText.Get("区域/货架/床位/水培/温控/电源")),
+                (Rights.ManageBillsAndForbid, RimText.Get("清单/禁止与允许/交易（另需操控小人）")));
+            y = DrawSection(view.width, y, RimText.Get("任务与载具"),
                 Rights.AcceptQuests | Rights.CancelQuests | Rights.RequestGravshipLaunch | Rights.UseShuttle | Rights.ShuttleHostileAttack,
-                (Rights.AcceptQuests, "自行接受任务与选择奖励"),
-                (Rights.CancelQuests, "忽略、恢复与删除任务"),
-                (Rights.RequestGravshipLaunch, "申请发射逆重飞船（仍需房主最终确认）"),
-                (Rights.UseShuttle, "操控穿梭机（登机/加油/平和飞行/返航）"),
-                (Rights.ShuttleHostileAttack, "穿梭机进攻/访问据点、任务点与轨道站点"));
+                (Rights.AcceptQuests, RimText.Get("自行接受任务与选择奖励")),
+                (Rights.CancelQuests, RimText.Get("忽略、恢复与删除任务")),
+                (Rights.RequestGravshipLaunch, RimText.Get("申请发射逆重飞船（仍需房主最终确认）")),
+                (Rights.UseShuttle, RimText.Get("操控穿梭机（登机/加油/平和飞行/返航）")),
+                (Rights.ShuttleHostileAttack, RimText.Get("穿梭机进攻/访问据点、任务点与轨道站点")));
 
             {
                 Widgets.DrawLineHorizontal(8f, y + 2f, view.width - 16f);
                 y += 10f;
                 GUI.color = new Color(1f, 0.84f, 0.56f);
-                Widgets.Label(new Rect(8f, y, view.width - 16f, 22f), "高级");
+                Widgets.Label(new Rect(8f, y, view.width - 16f, 22f), RimText.Get("高级"));
                 GUI.color = Color.white;
                 y += 24f;
                 bool blocked = RimSphereRuntime.ServerBlockDevMode &&
@@ -574,13 +578,13 @@ internal static class CoopAccess
                 if (blocked) _chosen &= ~Rights.DeveloperTools;
                 bool enabled = GUI.enabled;
                 GUI.enabled = enabled && !blocked;
-                DrawToggleRow(view.width, y, Rights.DeveloperTools, "本次共管允许开发者工具和神之手（可修改存档）");
+                DrawToggleRow(view.width, y, Rights.DeveloperTools, RimText.Get("本次共管允许开发者工具和神之手（可修改存档）"));
                 GUI.enabled = enabled;
                 y += 26f;
                 GUI.color = new Color(0.80f, 0.86f, 0.94f);
                 Widgets.Label(new Rect(8f, y, view.width - 16f, 48f), blocked
-                    ? "服务器禁止普通玩家使用开发者模式。管理员可在服务器设置中解除限制。"
-                    : "允许生成物品、调整需求、即时建造和单体抓放。只授予信任的玩家，离开共管即失效。");
+                    ? RimText.Get("服务器禁止普通玩家使用开发者模式。管理员可在服务器设置中解除限制。")
+                    : RimText.Get("允许生成物品、调整需求、即时建造和单体抓放。只授予信任的玩家，离开共管即失效。"));
                 GUI.color = Color.white;
             }
             Widgets.EndScrollView();
@@ -588,24 +592,24 @@ internal static class CoopAccess
             bool waiting = _waitingUntil > Time.realtimeSinceStartup;
             if (joining)
             {
-                if (Widgets.ButtonText(new Rect(0, rect.yMax - 36f, 104f, 36f), "拒绝"))
+                if (Widgets.ButtonText(new Rect(0, rect.yMax - 36f, 104f, 36f), RimText.Get("拒绝")))
                 {
                     Close();
                     return;
                 }
                 GUI.color = new Color(1f, 0.72f, 0.72f);
-                if (Widgets.ButtonText(new Rect(112f, rect.yMax - 36f, 146f, 36f), "拒绝并拉黑"))
+                if (Widgets.ButtonText(new Rect(112f, rect.yMax - 36f, 146f, 36f), RimText.Get("拒绝并拉黑")))
                 {
                     GUI.color = Color.white;
                     BlockPlayer(id, player);
-                    _answered = Decide(false, "房主已将你加入共管黑名单。");
-                    Messages.Message($"已将「{player}」加入共管黑名单，其后续申请将被自动屏蔽。", MessageTypeDefOf.NeutralEvent, false);
+                    _answered = Decide(false, RimText.Get("房主已将你加入共管黑名单。"));
+                    Messages.Message(string.Format(RimText.Get("已将「{0}」加入共管黑名单，其后续申请将被自动屏蔽。"), player), MessageTypeDefOf.NeutralEvent, false);
                     Close();
                     return;
                 }
                 GUI.color = Color.white;
                 if (Widgets.ButtonText(new Rect(rect.xMax - 144f, rect.yMax - 36f, 144f, 36f),
-                    waiting ? "等待确认…" : "同意加入") && !waiting)
+                    waiting ? RimText.Get("等待确认…") : RimText.Get("同意加入")) && !waiting)
                 {
                     _answered = Decide(true);
                     if (_answered)
@@ -617,20 +621,20 @@ internal static class CoopAccess
                             {
                                 SettlementKey = key, TargetPlayerId = id, Permissions = _chosen
                             }))
-                            Messages.Message("成员加入后请重新授予开发者权限。", MessageTypeDefOf.RejectInput, false);
+                            Messages.Message(RimText.Get("成员加入后请重新授予开发者权限。"), MessageTypeDefOf.RejectInput, false);
                         Close();
                     }
                 }
             }
             else
             {
-                if (Widgets.ButtonText(new Rect(0, rect.yMax - 36f, 84f, 36f), "取消"))
+                if (Widgets.ButtonText(new Rect(0, rect.yMax - 36f, 84f, 36f), RimText.Get("取消")))
                 {
                     Close();
                     return;
                 }
                 GUI.color = new Color(1f, 0.85f, 0.62f);
-                if (Widgets.ButtonText(new Rect(92f, rect.yMax - 36f, 104f, 36f), "移出共管"))
+                if (Widgets.ButtonText(new Rect(92f, rect.yMax - 36f, 104f, 36f), RimText.Get("移出共管")))
                 {
                     GUI.color = Color.white;
                     SendPermissions(new PermissionUpdatePacket
@@ -639,12 +643,12 @@ internal static class CoopAccess
                     });
                     Visits.Forget(id);
                     Members.Remove(id);
-                    Messages.Message($"已将「{player}」移出共管。", MessageTypeDefOf.NeutralEvent, false);
+                    Messages.Message(string.Format(RimText.Get("已将「{0}」移出共管。"), player), MessageTypeDefOf.NeutralEvent, false);
                     Close();
                     return;
                 }
                 GUI.color = new Color(1f, 0.72f, 0.72f);
-                if (Widgets.ButtonText(new Rect(204f, rect.yMax - 36f, 118f, 36f), "移出并拉黑"))
+                if (Widgets.ButtonText(new Rect(204f, rect.yMax - 36f, 118f, 36f), RimText.Get("移出并拉黑")))
                 {
                     GUI.color = Color.white;
                     BlockPlayer(id, player);
@@ -654,13 +658,13 @@ internal static class CoopAccess
                     });
                     Visits.Forget(id);
                     Members.Remove(id);
-                    Messages.Message($"已将「{player}」移出共管并加入黑名单。", MessageTypeDefOf.NeutralEvent, false);
+                    Messages.Message(string.Format(RimText.Get("已将「{0}」移出共管并加入黑名单。"), player), MessageTypeDefOf.NeutralEvent, false);
                     Close();
                     return;
                 }
                 GUI.color = Color.white;
                 if (Widgets.ButtonText(new Rect(rect.xMax - 132f, rect.yMax - 36f, 132f, 36f),
-                    waiting ? "等待确认…" : "应用权限") && !waiting)
+                    waiting ? RimText.Get("等待确认…") : RimText.Get("应用权限")) && !waiting)
                 {
                     var normalized = (_chosen.ToGranular() | Rights.View).SyncLegacyBits();
                     if (SendPermissions(new PermissionUpdatePacket
@@ -678,9 +682,9 @@ internal static class CoopAccess
             Widgets.Label(new Rect(header.x, header.y, header.width - 116f, header.height), title);
             Text.Anchor = TextAnchor.UpperLeft;
             GUI.color = Color.white;
-            if (Widgets.ButtonText(new Rect(header.xMax - 110f, header.y + 1f, 52f, 22f), "全选"))
+            if (Widgets.ButtonText(new Rect(header.xMax - 110f, header.y + 1f, 52f, 22f), RimText.Get("全选")))
                 _chosen = (_chosen | groupMask | Rights.View | Rights.Granular).SyncLegacyBits();
-            if (Widgets.ButtonText(new Rect(header.xMax - 54f, header.y + 1f, 52f, 22f), "清空"))
+            if (Widgets.ButtonText(new Rect(header.xMax - 54f, header.y + 1f, 52f, 22f), RimText.Get("清空")))
                 _chosen = ((_chosen & ~groupMask) | Rights.View | Rights.Granular).SyncLegacyBits();
             y += 26f;
             foreach (var (flag, label) in items)
@@ -731,7 +735,7 @@ internal static class CoopAccess
         {
             if (joining || update.TargetPlayerId != id || update.SettlementKey != key || _waitingUntil == 0) return;
             if (_chosen.HasFlag(Rights.DeveloperTools) && !update.Permissions.HasFlag(Rights.DeveloperTools))
-                Messages.Message("服务器禁止使用开发者工具，其他权限已更新。", MessageTypeDefOf.RejectInput, false);
+                Messages.Message(RimText.Get("服务器禁止使用开发者工具，其他权限已更新。"), MessageTypeDefOf.RejectInput, false);
             Close();
         }
 
@@ -740,7 +744,7 @@ internal static class CoopAccess
             TargetSettlementKey = key, RequesterPlayerId = id, Approved = accept,
             GrantedPermissions = accept ? ((_chosen.ToGranular() | Rights.View) & ~Rights.DeveloperTools).SyncLegacyBits() : Rights.None,
             HostWorld = accept && Current.Game?.World?.info is { } info ? World.SharedWorldSync.Capture(info) : null,
-            Reason = accept ? "" : (rejectReason ?? "房主拒绝了共管请求。")
+            Reason = accept ? "" : (rejectReason ?? RimText.Get("房主拒绝了共管请求。"))
         });
 
         public override void PostClose()
@@ -757,22 +761,22 @@ internal static class CoopAccess
         public override void DoWindowContents(Rect rect)
         {
             Text.Font = GameFont.Medium;
-            Widgets.Label(new Rect(0, 0, rect.width, 30f), "保存权限方案");
+            Widgets.Label(new Rect(0, 0, rect.width, 30f), RimText.Get("保存权限方案"));
             Text.Font = GameFont.Small;
-            Widgets.Label(new Rect(0, 34f, rect.width, 22f), "方案名称（同名将覆盖已有自定义方案）：");
+            Widgets.Label(new Rect(0, 34f, rect.width, 22f), RimText.Get("方案名称（同名将覆盖已有自定义方案）："));
             _name = Widgets.TextField(new Rect(0, 58f, rect.width, 28f), _name);
-            if (Widgets.ButtonText(new Rect(0, rect.yMax - 34f, 96f, 34f), "取消")) Close();
-            if (Widgets.ButtonText(new Rect(rect.xMax - 110f, rect.yMax - 34f, 110f, 34f), "保存"))
+            if (Widgets.ButtonText(new Rect(0, rect.yMax - 34f, 96f, 34f), RimText.Get("取消"))) Close();
+            if (Widgets.ButtonText(new Rect(rect.xMax - 110f, rect.yMax - 34f, 110f, 34f), RimText.Get("保存")))
             {
                 if (PermissionPresetCodec.Upsert(PresetStore, _name, flags, out string saved))
                 {
                     RimSphereMod.Settings?.Write();
-                    Messages.Message($"已保存权限方案「{saved}」。", MessageTypeDefOf.PositiveEvent, false);
+                    Messages.Message(string.Format(RimText.Get("已保存权限方案「{0}」。"), saved), MessageTypeDefOf.PositiveEvent, false);
                     Close();
                 }
                 else
                 {
-                    Messages.Message("请输入有效名称（且自定义方案上限为 32 个）。", MessageTypeDefOf.RejectInput, false);
+                    Messages.Message(RimText.Get("请输入有效名称（且自定义方案上限为 32 个）。"), MessageTypeDefOf.RejectInput, false);
                 }
             }
         }
@@ -785,13 +789,13 @@ internal static class CoopAccess
         public override void DoWindowContents(Rect rect)
         {
             Text.Font = GameFont.Medium;
-            Widgets.Label(new Rect(0, 0, rect.width, 32f), "管理自定义权限方案");
+            Widgets.Label(new Rect(0, 0, rect.width, 32f), RimText.Get("管理自定义权限方案"));
             Text.Font = GameFont.Small;
             var presets = PermissionPresetCodec.LoadCustom(RimSphereMod.Settings?.PermissionPresets);
             Rect body = new(0, 40f, rect.width, rect.height - 86f);
             if (presets.Count == 0)
             {
-                Widgets.Label(body, "暂无自定义方案。可在权限编辑窗口点击「保存方案」创建。");
+                Widgets.Label(body, RimText.Get("暂无自定义方案。可在权限编辑窗口点击「保存方案」创建。"));
             }
             else
             {
@@ -806,18 +810,18 @@ internal static class CoopAccess
                     Widgets.Label(labelRect, p.Name.Truncate(labelRect.width));
                     Text.Anchor = TextAnchor.UpperLeft;
                     TooltipHandler.TipRegion(labelRect, DetailedSummary(p.Flags));
-                    if (Widgets.ButtonText(new Rect(row.xMax - 184f, row.y + 2f, 56f, 26f), "套用"))
+                    if (Widgets.ButtonText(new Rect(row.xMax - 184f, row.y + 2f, 56f, 26f), RimText.Get("套用")))
                     {
                         onApply(p.Flags);
                         Close();
                         break;
                     }
-                    if (Widgets.ButtonText(new Rect(row.xMax - 124f, row.y + 2f, 62f, 26f), "重命名"))
+                    if (Widgets.ButtonText(new Rect(row.xMax - 124f, row.y + 2f, 62f, 26f), RimText.Get("重命名")))
                     {
                         Find.WindowStack?.Add(new RenamePresetDialog(p.Name));
                         break;
                     }
-                    if (Widgets.ButtonText(new Rect(row.xMax - 58f, row.y + 2f, 56f, 26f), "删除"))
+                    if (Widgets.ButtonText(new Rect(row.xMax - 58f, row.y + 2f, 56f, 26f), RimText.Get("删除")))
                     {
                         PermissionPresetCodec.Remove(PresetStore, p.Name);
                         RimSphereMod.Settings?.Write();
@@ -826,7 +830,7 @@ internal static class CoopAccess
                 }
                 Widgets.EndScrollView();
             }
-            if (Widgets.ButtonText(new Rect(rect.xMax - 96f, rect.yMax - 34f, 96f, 34f), "关闭")) Close();
+            if (Widgets.ButtonText(new Rect(rect.xMax - 96f, rect.yMax - 34f, 96f, 34f), RimText.Get("关闭"))) Close();
         }
     }
 
@@ -838,21 +842,21 @@ internal static class CoopAccess
         public override void DoWindowContents(Rect rect)
         {
             Text.Font = GameFont.Medium;
-            Widgets.Label(new Rect(0, 0, rect.width, 30f), "重命名方案");
+            Widgets.Label(new Rect(0, 0, rect.width, 30f), RimText.Get("重命名方案"));
             Text.Font = GameFont.Small;
             _name = Widgets.TextField(new Rect(0, 44f, rect.width, 28f), _name);
-            if (Widgets.ButtonText(new Rect(0, rect.yMax - 34f, 92f, 34f), "取消")) Close();
-            if (Widgets.ButtonText(new Rect(rect.xMax - 104f, rect.yMax - 34f, 104f, 34f), "确定"))
+            if (Widgets.ButtonText(new Rect(0, rect.yMax - 34f, 92f, 34f), RimText.Get("取消"))) Close();
+            if (Widgets.ButtonText(new Rect(rect.xMax - 104f, rect.yMax - 34f, 104f, 34f), RimText.Get("确定")))
             {
                 if (PermissionPresetCodec.Rename(PresetStore, _oldName, _name, out string finalName))
                 {
                     RimSphereMod.Settings?.Write();
-                    Messages.Message($"方案已重命名为「{finalName}」。", MessageTypeDefOf.PositiveEvent, false);
+                    Messages.Message(string.Format(RimText.Get("方案已重命名为「{0}」。"), finalName), MessageTypeDefOf.PositiveEvent, false);
                     Close();
                 }
                 else
                 {
-                    Messages.Message("名称无效或已存在同名方案。", MessageTypeDefOf.RejectInput, false);
+                    Messages.Message(RimText.Get("名称无效或已存在同名方案。"), MessageTypeDefOf.RejectInput, false);
                 }
             }
         }
@@ -872,17 +876,17 @@ internal static class CoopAccess
         public override void DoWindowContents(Rect rect)
         {
             Text.Font = GameFont.Medium;
-            Widgets.Label(new Rect(0, 0, rect.width, 32f), "共管黑名单");
+            Widgets.Label(new Rect(0, 0, rect.width, 32f), RimText.Get("共管黑名单"));
             Text.Font = GameFont.Small;
             GUI.color = new Color(0.82f, 0.86f, 0.92f);
-            Widgets.Label(new Rect(0, 34f, rect.width, 24f), "黑名单内的玩家发起共管申请时会自动静默拒绝，不弹出提示。");
+            Widgets.Label(new Rect(0, 34f, rect.width, 24f), RimText.Get("黑名单内的玩家发起共管申请时会自动静默拒绝，不弹出提示。"));
             GUI.color = Color.white;
 
             var blocked = GetBlockedPlayers();
             Rect body = new(0, 66f, rect.width, rect.height - 110f);
             if (blocked.Count == 0)
             {
-                Widgets.Label(body, "当前没有拉黑任何玩家。");
+                Widgets.Label(body, RimText.Get("当前没有拉黑任何玩家。"));
             }
             else
             {
@@ -900,17 +904,17 @@ internal static class CoopAccess
                     Widgets.Label(textRect, label.Truncate(textRect.width));
                     Text.Anchor = TextAnchor.UpperLeft;
                     TooltipHandler.TipRegion(textRect, label);
-                    if (Widgets.ButtonText(new Rect(row.xMax - 86f, row.y, 86f, 26f), "解除拉黑"))
+                    if (Widgets.ButtonText(new Rect(row.xMax - 86f, row.y, 86f, 26f), RimText.Get("解除拉黑")))
                     {
                         UnblockPlayer(pid);
-                        Messages.Message($"已将「{name}」移出共管黑名单。", MessageTypeDefOf.NeutralEvent, false);
+                        Messages.Message(string.Format(RimText.Get("已将「{0}」移出共管黑名单。"), name), MessageTypeDefOf.NeutralEvent, false);
                         break;
                     }
                 }
                 Widgets.EndScrollView();
             }
 
-            if (Widgets.ButtonText(new Rect(rect.xMax - 100f, rect.yMax - 34f, 100f, 34f), "关闭"))
+            if (Widgets.ButtonText(new Rect(rect.xMax - 100f, rect.yMax - 34f, 100f, 34f), RimText.Get("关闭")))
                 Close();
         }
     }

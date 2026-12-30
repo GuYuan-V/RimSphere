@@ -3,17 +3,37 @@ namespace RimSphere.Protocol;
 /// <summary>Display data only. No serialized objects, inventory ownership or job references.</summary>
 public sealed class ReplicaCargo
 {
+    public const int UnsetDeathTick = int.MinValue;
     public enum Kind : byte { Packed, Unfinished, Corpse, Container }
     public sealed record CorpseLook(int PawnId, bool Colonist, string KindDef, string Name, byte Gender,
         int DisplayOrder, string BodyTypeDef, string HeadTypeDef, string HairDef, uint HairColorRgba,
         uint SkinColorRgba, byte RotStage, byte LifeStage, bool HasHead, byte Facing, float Angle);
+    public sealed record CorpseStory(string ChildhoodDef = "", string AdulthoodDef = "", string CustomTitle = "",
+        string[]? Designations = null)
+    {
+        public bool Equals(CorpseStory? other) => other != null && ChildhoodDef == other.ChildhoodDef &&
+            AdulthoodDef == other.AdulthoodDef && CustomTitle == other.CustomTitle &&
+            ((Designations == null || Designations.Length == 0)
+                ? (other.Designations == null || other.Designations.Length == 0)
+                : (other.Designations != null && Designations.SequenceEqual(other.Designations, StringComparer.Ordinal)));
+        public override int GetHashCode()
+        {
+            var h = new HashCode();
+            h.Add(ChildhoodDef);
+            h.Add(AdulthoodDef);
+            h.Add(CustomTitle);
+            if (Designations != null)
+                foreach (var d in Designations) h.Add(d, StringComparer.Ordinal);
+            return h.ToHashCode();
+        }
+    }
     public sealed record Row(int Id, Kind Type, ushort X, ushort Z, string DefName, string IconDef,
         string Label, string Detail, bool Forbidden, int Count, int HitPoints, int MaxHitPoints,
-        CorpseLook? Corpse = null, uint DrawColorRgba = 0, NativeInfo? Native = null);
+        CorpseLook? Corpse = null, uint DrawColorRgba = 0, NativeInfo? Native = null, CorpseStory? Story = null);
 
     // Only the host's actual inspect text (in Row.Detail), material and detached
     // condition/equipment lists. Never deserialize a live Thing or a mod type.
-    public sealed record NativeInfo(string StuffDef = "", byte Quality = 255, int DeathTick = -1,
+    public sealed record NativeInfo(string StuffDef = "", byte Quality = 255, int DeathTick = UnsetDeathTick,
         float RotProgress = -1f, long AgeTicks = -1, ReplicaPawnDetails? Body = null)
     {
         public bool Equals(NativeInfo? other) => other != null && StuffDef == other.StuffDef &&
@@ -58,11 +78,15 @@ public sealed class ReplicaCargo
             c.RotStage > 2 || c.Facing > 3 || !float.IsFinite(c.Angle) || Math.Abs(c.Angle) > 360f))
             throw new InvalidDataException("Invalid corpse appearance.");
         if (row.Native is { } n && (row.Type is not (Kind.Packed or Kind.Corpse) ||
-            n.StuffDef.Length > 256 || (n.Quality > 6 && n.Quality != 255) || n.DeathTick < -1 ||
+            n.StuffDef.Length > 256 || (n.Quality > 6 && n.Quality != 255) ||
             !float.IsFinite(n.RotProgress) || n.RotProgress < -1 || n.AgeTicks is < -1 or > 6000000000000 ||
             n.Body != null && (row.Corpse?.PawnId != n.Body.PawnId || n.Body.Operations.Count > 0 ||
                 n.Body.CombatWeapon != null || n.Body.Held.Count > 128 || n.Body.Conditions.Count > 256)))
             throw new InvalidDataException("Invalid inspected cargo.");
+        if (row.Story is { } s && (row.Type != Kind.Corpse ||
+            s.ChildhoodDef.Length > 256 || s.AdulthoodDef.Length > 256 || s.CustomTitle.Length > 180 ||
+            (s.Designations != null && (s.Designations.Length > 16 || s.Designations.Any(d => d is not { Length: > 0 and <= 128 })))))
+            throw new InvalidDataException("Invalid corpse story.");
     }
 
     // Keep the v6 cargo rows intact. At the end of colony status, before the optional
@@ -104,6 +128,19 @@ public sealed class ReplicaCargo
         ReplicaPawns.Write(w, info.Body == null ? null : new ReplicaPawns { Rows = { info.Body } });
     }
 
+    private const byte StoryMarker = 0x78;
+    private static void WriteStory(BinaryPackWriter w, int id, CorpseStory story)
+    {
+        w.WriteVarInt32(id);
+        w.WriteString(story.ChildhoodDef);
+        w.WriteString(story.AdulthoodDef);
+        w.WriteString(story.CustomTitle);
+        var des = story.Designations;
+        int len = des?.Length ?? 0;
+        w.WriteVarUInt32((uint)len);
+        for (int i = 0; i < len; i++) w.WriteString(des![i]);
+    }
+
     internal bool TryWriteVisuals(BinaryPackWriter w, int limit)
     {
         int count = Rows.Count(x => x.Corpse != null || x.DrawColorRgba != 0);
@@ -123,6 +160,14 @@ public sealed class ReplicaCargo
             foreach (var row in Rows)
                 if (row.Native != null) WriteInspection(w, row.Id, row.Native);
         }
+        int stories = Rows.Count(x => x.Story != null);
+        if (stories > 0)
+        {
+            w.WriteByte(StoryMarker);
+            w.WriteVarUInt32((uint)stories);
+            foreach (var row in Rows)
+                if (row.Story != null) WriteStory(w, row.Id, row.Story);
+        }
         if (w.Length <= limit && w.Length - start <= MaxBytes) return true;
         w.Rewind(start);
         return false;
@@ -132,31 +177,62 @@ public sealed class ReplicaCargo
     {
         ReadAppearance(ref r);
         var probe = r;
-        if (probe.Remaining == 0 || probe.ReadByte() != InspectMarker) return;
+        if (probe.Remaining > 0 && probe.ReadByte() == InspectMarker)
+        {
+            int count = probe.ReadListCount(), index = 0;
+            if (count > Rows.Count) throw new InvalidDataException("Too many cargo inspections.");
+            for (int i = 0; i < count; i++)
+            {
+                int id = probe.ReadVarInt32();
+                while (index < Rows.Count && Rows[index].Id < id) index++;
+                if (index == Rows.Count || Rows[index].Id != id)
+                    throw new InvalidDataException("Unknown cargo inspection.");
+                var info = new NativeInfo(probe.ReadString(), probe.ReadByte(), probe.ReadVarInt32(),
+                    probe.ReadSingle(), probe.ReadVarInt64());
+                var bodyHeader = probe;
+                if (bodyHeader.ReadBool() && bodyHeader.ReadListCount() != 1)
+                    throw new InvalidDataException("Invalid corpse count.");
+                var details = ReplicaPawns.Read(ref probe);
+                if (details != null)
+                {
+                    if (details.Rows.Count != 1 || details.Suppression != null)
+                        throw new InvalidDataException("Invalid corpse contents.");
+                    info = info with { Body = details.Rows[0] };
+                }
+                var row = Rows[index] with { Native = info };
+                Validate(row, 0);
+                if (r.Remaining - probe.Remaining > MaxBytes)
+                    throw new InvalidDataException("Oversized cargo inspections.");
+                Rows[index++] = row;
+            }
+            r = probe;
+        }
+        ReadStories(ref r);
+    }
+
+    private void ReadStories(ref BinaryPackReader r)
+    {
+        var probe = r;
+        if (probe.Remaining == 0 || probe.ReadByte() != StoryMarker) return;
         int count = probe.ReadListCount(), index = 0;
-        if (count > Rows.Count) throw new InvalidDataException("Too many cargo inspections.");
+        if (count > Rows.Count) throw new InvalidDataException("Too many corpse stories.");
         for (int i = 0; i < count; i++)
         {
             int id = probe.ReadVarInt32();
             while (index < Rows.Count && Rows[index].Id < id) index++;
             if (index == Rows.Count || Rows[index].Id != id)
-                throw new InvalidDataException("Unknown cargo inspection.");
-            var info = new NativeInfo(probe.ReadString(), probe.ReadByte(), probe.ReadVarInt32(),
-                probe.ReadSingle(), probe.ReadVarInt64());
-            var bodyHeader = probe;
-            if (bodyHeader.ReadBool() && bodyHeader.ReadListCount() != 1)
-                throw new InvalidDataException("Invalid corpse count.");
-            var details = ReplicaPawns.Read(ref probe);
-            if (details != null)
-            {
-                if (details.Rows.Count != 1 || details.Suppression != null)
-                    throw new InvalidDataException("Invalid corpse contents.");
-                info = info with { Body = details.Rows[0] };
-            }
-            var row = Rows[index] with { Native = info };
+                throw new InvalidDataException("Unknown corpse story.");
+            string childhood = probe.ReadString();
+            string adulthood = probe.ReadString();
+            string title = probe.ReadString();
+            int desCount = probe.ReadListCount();
+            if (desCount > 16) throw new InvalidDataException("Too many corpse designations.");
+            string[]? des = desCount == 0 ? null : new string[desCount];
+            for (int j = 0; j < desCount; j++) des![j] = probe.ReadString();
+            var row = Rows[index] with { Story = new CorpseStory(childhood, adulthood, title, des) };
             Validate(row, 0);
             if (r.Remaining - probe.Remaining > MaxBytes)
-                throw new InvalidDataException("Oversized cargo inspections.");
+                throw new InvalidDataException("Oversized corpse stories.");
             Rows[index++] = row;
         }
         r = probe;
@@ -191,8 +267,12 @@ public sealed class ReplicaCargo
         r = probe;
     }
 
-    public static ReplicaCargo Page(long revision, int first, IEnumerable<Row> sorted)
+    public static ReplicaCargo Page(long revision, int first, IEnumerable<Row> sorted) =>
+        Page(revision, first, sorted, MaxBytes);
+
+    public static ReplicaCargo Page(long revision, int first, IEnumerable<Row> sorted, int targetBytes)
     {
+        if (targetBytes is < 1 or > MaxBytes) throw new ArgumentOutOfRangeException(nameof(targetBytes));
         if (first <= 0 || revision <= 0) throw new InvalidDataException("Invalid special item interval.");
         var result = new ReplicaCargo { Revision = revision, First = first };
         int previous = first - 1;
@@ -217,7 +297,10 @@ public sealed class ReplicaCargo
                     WriteInspection(w, row.Id, item.Native);
                 }
             }
-            if (w.Length > MaxBytes || result.Rows.Count >= MaxRows)
+            if (row.Story != null) WriteStory(w, row.Id, row.Story);
+            // Never split an inspection record, lose a removal in a gap, or
+            // leave the cursor stuck on an unusually large modded corpse.
+            if (w.Length > MaxBytes || (w.Length > targetBytes && result.Rows.Count > 0) || result.Rows.Count >= MaxRows)
             {
                 result.Last = row.Id - 1;
                 break;

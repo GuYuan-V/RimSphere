@@ -11,6 +11,21 @@ public static class FogOfWarFilter
 
     public readonly record struct ObserverPos(float X, float Z);
 
+    // This is a scheduling hint, never a visibility grant. An observer still
+    // needs range and line of sight during the normal exploration scan.
+    public static bool HasUnrevealedDamage(ReplicaDeltaBatchPacket clipped, ReadOnlySpan<byte> fog, int width, int height)
+    {
+        foreach (var fx in clipped.CombatVisuals)
+        {
+            if (fx.Kind != CombatVisualKind.DamagePulse ||
+                !(fx.TargetX >= 0 && fx.TargetX < width && fx.TargetZ >= 0 && fx.TargetZ < height)) continue;
+            int index = (int)fx.TargetZ * width + (int)fx.TargetX;
+            if ((uint)(index >> 3) < (uint)fog.Length && (fog[index >> 3] & (1 << (index & 7))) != 0)
+                return true;
+        }
+        return false;
+    }
+
     public static bool IsPointVisible(
         float targetX,
         float targetZ,
@@ -146,6 +161,19 @@ public static class FogOfWarFilter
         {
             // An owned shooter does not grant sight of a hidden target, nor vice versa.
             if (!Visible(fx.TargetX, fx.TargetZ)) continue;
+            if (fx.Kind == CombatVisualKind.DamagePulse)
+            {
+                // A pulse describes only the victim at impact. Keep its ID even if
+                // the victim did not move this frame. It has no shooter or path,
+                // and the short projectile tail limit does not apply to a live hit.
+                if (float.IsFinite(fx.Value) && fx.Value >= 0.5f)
+                    clipped.CombatVisuals.Add(new()
+                    {
+                        Kind = fx.Kind, AgeTicks = fx.AgeTicks, SourceThingId = fx.SourceThingId, Value = fx.Value,
+                        StartX = fx.TargetX, StartZ = fx.TargetZ, TargetX = fx.TargetX, TargetZ = fx.TargetZ
+                    });
+                continue;
+            }
             bool full = Visible(fx.StartX, fx.StartZ);
             float dx = fx.TargetX - fx.StartX, dz = fx.TargetZ - fx.StartZ;
             int steps = (int)MathF.Ceiling(Math.Max(Math.Abs(dx), Math.Abs(dz)) * 2);
@@ -164,8 +192,7 @@ public static class FogOfWarFilter
             }
             var copy = fx.Aged(0);
             if (copy == null) continue;
-            if (copy.Kind != CombatVisualKind.DamagePulse &&
-                !attackerOwnedThingIds.Contains(copy.SourceThingId) &&
+            if (!attackerOwnedThingIds.Contains(copy.SourceThingId) &&
                 !clipped.PawnDeltas.Any(p => p.ThingId == copy.SourceThingId)) copy.SourceThingId = 0;
             clipped.CombatVisuals.Add(copy);
         }
@@ -184,7 +211,8 @@ public static class FogOfWarFilter
                     or MapDeltaEventKind.PawnEffect or MapDeltaEventKind.AlertTarget or MapDeltaEventKind.MiningPage
                     or MapDeltaEventKind.PowerDevice or MapDeltaEventKind.PowerCircuit or MapDeltaEventKind.NeedLevel
                     or MapDeltaEventKind.PawnProfile or MapDeltaEventKind.PawnScribeHydrate
-                    or MapDeltaEventKind.ColonyFactionName) continue;
+                    or MapDeltaEventKind.ColonyFactionName or MapDeltaEventKind.LetterTarget
+                    or MapDeltaEventKind.AnimalRoster or MapDeltaEventKind.ModState) continue;
                 if (ev.Kind is MapDeltaEventKind.ThingDespawned or MapDeltaEventKind.PawnDespawned ||
                     attackerOwnedThingIds.Contains(ev.ThingId) ||
                     IsPointVisible(ev.CellX + 0.5f, ev.CellZ + 0.5f, attackerPositions, sightRadius, isOpaqueCell))

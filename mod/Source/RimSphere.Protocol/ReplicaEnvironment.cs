@@ -131,6 +131,7 @@ public sealed class ReplicaEnvironment
         if (!ok) throw new InvalidDataException(msg);
     }
 
+    // Encode environmental changes independently of pawn motion.
     internal void WriteTail(BinaryPackWriter w, int limit)
     {
         if (IsEmpty) return;
@@ -326,6 +327,7 @@ public sealed class ReplicaEnvironment
             w.Rewind(start);
     }
 
+    // Validate section sizes before allocating rows.
     internal static ReplicaEnvironment? ReadTail(ref BinaryPackReader r)
     {
         var probe = r;
@@ -495,7 +497,8 @@ public sealed class ReplicaEnvironment
         return env;
     }
 
-    internal static ReplicaEnvironment? Merge(ReplicaEnvironment? prior, ReplicaEnvironment? next)
+    // Carry forward unchanged regions between samples.
+    internal static ReplicaEnvironment? Merge(ReplicaEnvironment? prior, ReplicaEnvironment? next, bool playback = false)
     {
         if (prior == null || prior.IsEmpty) return next;
         if (next == null || next.IsEmpty) return prior;
@@ -722,7 +725,7 @@ public sealed class ReplicaEnvironment
             if (byType.Count > 0)
             {
                 merged.Flags2 |= ReplicaEnvironmentFlags2.HasModStateComponents;
-                foreach (var mc in byType.Values.Take(MaxModStateComponents))
+                foreach (var mc in byType.Values.Take(playback ? 128 : MaxModStateComponents))
                     merged.ModStateComponents.Add(mc);
             }
         }

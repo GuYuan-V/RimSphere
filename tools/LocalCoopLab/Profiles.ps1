@@ -17,7 +17,7 @@
 }
 
 function New-LabProfile {
-    param([string]$Run, [ValidateSet('Owner','Friend')][string]$Role, [switch]$AutoProbe, [switch]$FullMods)
+    param([string]$Run, [ValidateSet('Owner','Friend')][string]$Role, [switch]$AutoProbe, [switch]$FullMods, [string]$WorkshopList)
     $folder = Join-Path $Run $Role
     $config = Join-Path $folder 'Config'
     if ((Test-Path -LiteralPath $folder) -or $folder.Contains('=')) { throw 'Test directory must be new, without an equals sign.' }
@@ -44,7 +44,49 @@ function New-LabProfile {
   </knownExpansions>
 </ModsConfigData>
 '@
-    if ($FullMods) {
+    if ($WorkshopList) {
+        if (!$AutoProbe -or (Split-Path -Leaf $Run) -notlike 'Probe-*') { throw '工坊批次仅用于隔离测试。' }
+        $ids = @(Get-Content -LiteralPath $WorkshopList | ForEach-Object { $_.Trim().ToLowerInvariant() } | Where-Object { $_ })
+        if ($ids -contains 'woolstrand.realruins' -and $ids -contains 'garethp.modlistconfigurator' -and
+            $ids -contains 'ferny.modconfigs') {
+            throw '自动预设会覆盖 Real Ruins 离线配置，请把预设放入独立批次。'
+        }
+        if ($ids -notcontains 'ludeon.rimworld' -or $ids -notcontains 'brrainz.harmony' -or
+            $ids -contains 'rimsphere.localprobe' -or $ids -contains 'rimsphere.multiplayer' -or
+            @($ids | Sort-Object -Unique).Count -ne $ids.Count) { throw '检查组内前置、重号或重复测试工具。' }
+        $doc = [xml]$mods
+        $active = $doc.SelectSingleNode('/ModsConfigData/activeMods')
+        $active.RemoveAll()
+        $examples = @('rimsphere.example.buildingsetting','rimsphere.example.quicksync')
+        $ordered = @($ids | Where-Object { $_ -notin $examples }) + @('rimsphere.multiplayer')
+        $ordered += @($ids | Where-Object { $_ -in $examples })
+        # Match the playable load order from WorkshopLab/export_config.py.
+        if ($ids -contains 'ferny.loadthemlast') {
+            foreach ($last in 'sk.noambient','vr.missilegirl') {
+                if ($ids -contains $last) {
+                    $ordered = @($ordered | Where-Object { $_ -ne $last }) + @($last)
+                }
+            }
+        }
+        foreach ($ident in ($ordered + @('rimsphere.localprobe'))) {
+            $child = $doc.CreateElement('li')
+            $child.InnerText = $ident
+            [void]$active.AppendChild($child)
+        }
+        # Respect the locally installed load-last rules before the first boot.
+        if ($ids -contains 'ferny.loadthemlast') {
+            foreach ($last in 'sk.noambient','vr.missilegirl') {
+                $node = $active.SelectSingleNode("li[text()='$last']")
+                if ($node) { [void]$active.AppendChild($node) }
+            }
+        }
+        $doc.Save((Join-Path $config 'ModsConfig.xml'))
+        if ($ids -contains 'woolstrand.realruins') {
+            $offline = '<SettingsBlock><ModSettings Class="RealRuins.RealRuins_ModSettings"><offlineMode>true</offlineMode><allowUploads>false</allowUploads><allowDownloads>false</allowDownloads></ModSettings></SettingsBlock>'
+            [IO.File]::WriteAllText((Join-Path $config 'Mod_1552146295_RealRuins_Mod.xml'), $offline, $utf8)
+        }
+        Write-Host "$Role 工坊批次 $WorkshopList 含本体及 DLC 共 $($ids.Count) 项，另加载联机与探针。"
+    } elseif ($FullMods) {
         if ($AutoProbe -and (Split-Path -Leaf $Run) -notlike 'Probe-*') { throw '自动操作助手只能加载到隔离测试目录。' }
         $source = Join-Path $env:USERPROFILE 'AppData/LocalLow/Ludeon Studios/RimWorld by Ludeon Studios/Config'
         $list = Join-Path $source 'ModsConfig.xml'
@@ -111,7 +153,10 @@ function New-LabProfile {
 function Start-LabGame {
     param([string]$Game, [string]$Profile, [switch]$Quick, [switch]$BootProbe, [switch]$AutoProbe, [switch]$Render, [switch]$Hidden)
     $options = @(('"-savedatafolder=' + $Profile + '"'), '-NoFileLog', '-NoCrashDialog')
-    if ($BootProbe) { $options += @('-Headless','-QuitAfterBoot') }
+    if ($BootProbe) {
+        if (!$Render) { $options += '-Headless' }
+        $options += '-QuitAfterBoot'
+    }
     if ($AutoProbe) {
         if (!$Render) { $options += '-Headless' }
         $options += ('-CoopLab' + (Split-Path $Profile -Leaf))

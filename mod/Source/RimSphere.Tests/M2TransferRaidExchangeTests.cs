@@ -187,8 +187,8 @@ public sealed class M2TransferRaidExchangeTests
         await Task.Delay(120);
 
         // Buyer1 and Buyer2 race to buy the exact same offer simultaneously!
-        buyer1.Send(new ExchangeBuyPacket { ClientNonce = "buy_n1", OfferId = offerId });
-        buyer2.Send(new ExchangeBuyPacket { ClientNonce = "buy_n2", OfferId = offerId });
+        buyer1.Send(new ExchangeBuyPacket { ClientNonce = "buy_n1", OfferId = offerId, PriceSilver = 1500 });
+        buyer2.Send(new ExchangeBuyPacket { ClientNonce = "buy_n2", OfferId = offerId, PriceSilver = 1500 });
 
         await WaitUntilAsync(() => { Drain(); return b1Res != null && b2Res != null; }, 4000);
 
@@ -200,6 +200,9 @@ public sealed class M2TransferRaidExchangeTests
         await WaitUntilAsync(() => { Drain(); return (b1Res.Success ? b1Delivery : b2Delivery) != null; }, 3000);
         var winDelivery = b1Res.Success ? b1Delivery : b2Delivery;
         Assert.Equal(TransferKind.ExchangeLot, winDelivery!.Kind);
+        Assert.Empty(server.Database.GetPendingDeliveriesFor(wSeller!.AssignedPlayerId));
+        (b1Res.Success ? buyer1 : buyer2).Send(new TransferAckPacket { TransferId = winDelivery.TransferId, Accepted = true });
+        await WaitUntilAsync(() => server.Database.GetPendingDeliveriesFor(wSeller.AssignedPlayerId).Count == 1, 3000);
 
         // Seller reconnects later and immediately receives queued offline silver payout!
         using var sellerBack = new RimSphereClientTransport();

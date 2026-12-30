@@ -112,7 +112,7 @@ internal static partial class TurretSync
 
     private static string? ExecuteCe(Building_Turret t, Type type, Row row, RemoteCommandPacket cmd)
     {
-        const string stale = "炮塔弹药或可用操作已变化，请重新选择。";
+        string stale = RimText.Get("炮塔弹药或可用操作已变化，请重新选择。");
         if (type == typeof(Building_TurretGun) || Read(t, type, "gunInt") is not ThingWithComps gun ||
             !row.Flags.HasFlag(Flags.CanHold)) return stale;
         if (cmd.Label is "ammo" or "reload")
@@ -129,13 +129,13 @@ internal static partial class TurretSync
                     !cmd.MayControlHostPawns || Read(t, type, "mannableComp") is not CompMannable { ManningPawn: { } pawn } ||
                     pawn.Faction != Faction.OfPlayer || RemoteControlHost.IsPawnLockedToHost(pawn.thingIDNumber) ||
                     Transfer.PawnTransferService.TryGetGuestOwner(pawn.thingIDNumber, out _))
-                    return "需要可操控的炮手且弹匣需要装填。";
+                    return RimText.Get("需要可操控的炮手且弹匣需要装填。");
                 if (command.action?.Target != ammo || command.action.Method.Name != "SyncedTryForceReload" ||
                     command.action.GetInvocationList().Length != 1) return stale;
                 var old = pawn.CurJob;
                 command.action();
                 return Read(t, type, "isReloading") is true || pawn.CurJob != old
-                    ? null : "CE 未开始装填，请检查弹药供应和炮手状态。";
+                    ? null : RimText.Get("CE 未开始装填，请检查弹药供应和炮手状态。");
             }
             if (!row.AmmoChoices.Split('|').Contains(cmd.StuffDefName) || cmd.StuffDefName.Length == 0 ||
                 DefDatabase<ThingDef>.GetNamedSilentFail(cmd.StuffDefName) is not { } chosen ||

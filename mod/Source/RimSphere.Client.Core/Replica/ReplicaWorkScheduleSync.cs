@@ -13,14 +13,21 @@ namespace RimSphere.Client.Replica;
 [HarmonyPatch]
 internal static class ReplicaWorkScheduleSync
 {
+    // Support vanilla 0..4 and extended work-priority mods (e.g. UI Rethemed - Work, Work Tab) up to 9.
+    internal const int MaxAllowedPriority = 9;
+    private static int EffectiveMaxPriority => Math.Max(Pawn_WorkSettings.LowestPriority, MaxAllowedPriority);
     // GetPriority masks all nonzero priorities as 3 in checkbox mode. Preserve the underlying values.
     private static readonly AccessTools.FieldRef<Pawn_WorkSettings, DefMap<WorkTypeDef, int>> RawPriorities =
         AccessTools.FieldRefAccess<Pawn_WorkSettings, DefMap<WorkTypeDef, int>>("priorities");
+    private static readonly AccessTools.FieldRef<Pawn_WorkSettings, Pawn> WorkPawn =
+        AccessTools.FieldRefAccess<Pawn_WorkSettings, Pawn>("pawn");
     private static readonly Dictionary<int, Row> RowsByPawn = new();
     private static WorkTypeDef?[] _work = [];
     private static TimeAssignmentDef?[] _times = [];
     private static bool _manual;
     private static Map? _map;
+    [ThreadStatic] private static bool _applyingFromHost;
+    private static float _lastDeniedToastAt;
 
     public static ReplicaWorkSchedule Capture(Map map)
     {
@@ -69,22 +76,28 @@ internal static class ReplicaWorkScheduleSync
         Pawn pawn = state.LocalPawn;
         if (pawn.Map != _map || !RowsByPawn.TryGetValue(state.RemoteThingId, out var row)) return;
         state.LockedToHost = row.Locked;
-        if (row.Priorities.Any(p => p != Unavailable))
+        bool prev = _applyingFromHost;
+        _applyingFromHost = true;
+        try
         {
-            pawn.workSettings ??= new Pawn_WorkSettings(pawn);
-            // Avoid SetPriority's job cancellation side effects on the frozen replica.
-            ref var raw = ref RawPriorities(pawn.workSettings);
-            raw ??= new DefMap<WorkTypeDef, int>();
-            for (int i = 0; i < _work.Length; i++)
-                if (_work[i] is { } def) raw[def] = row.Priorities[i] == Unavailable ? 0 : row.Priorities[i];
+            if (row.Priorities.Any(p => p != Unavailable))
+            {
+                pawn.workSettings ??= new Pawn_WorkSettings(pawn);
+                // Avoid SetPriority's job cancellation side effects on the frozen replica.
+                ref var raw = ref RawPriorities(pawn.workSettings);
+                raw ??= new DefMap<WorkTypeDef, int>();
+                for (int i = 0; i < _work.Length; i++)
+                    if (_work[i] is { } def) raw[def] = row.Priorities[i] == Unavailable ? 0 : row.Priorities[i];
+            }
+            if (row.Hours.Any(t => t != Unavailable))
+            {
+                if (pawn.timetable?.times?.Count != HoursPerDay) pawn.timetable = new Pawn_TimetableTracker(pawn);
+                for (int h = 0; h < HoursPerDay; h++)
+                    if (row.Hours[h] != Unavailable && _times[row.Hours[h]] is { } def)
+                        pawn.timetable.times[h] = def;
+            }
         }
-        if (row.Hours.Any(t => t != Unavailable))
-        {
-            if (pawn.timetable?.times?.Count != HoursPerDay) pawn.timetable = new Pawn_TimetableTracker(pawn);
-            for (int h = 0; h < HoursPerDay; h++)
-                if (row.Hours[h] != Unavailable && _times[row.Hours[h]] is { } def)
-                    pawn.timetable.times[h] = def;
-        }
+        finally { _applyingFromHost = prev; }
     }
 
     public static void Clear()
@@ -106,13 +119,17 @@ internal static class ReplicaWorkScheduleSync
 
     private readonly record struct PanelScope(bool CheckInput, bool IsWork, bool Restore, bool SavedMode);
 
+    // UI Rethemed draws inside a priority-800 prefix and skips the vanilla
+    // method. Capture input before it consumes the event. Postfix still sees
+    // the edits and Finalizer restores the visitor's own priority mode.
+    [HarmonyPriority(Priority.First + 1)]
     private static void Prefix(MainTabWindow_PawnTable __instance, out PanelScope __state)
     {
         __state = default;
         if (_map == null || _map != Find.CurrentMap || _map != ReplicaClientManager.ActiveMap) return;
         bool work = __instance is MainTabWindow_Work;
         bool input = Event.current.rawType is EventType.MouseDown or EventType.MouseUp or EventType.MouseDrag
-            or EventType.KeyDown || (!work && Input.GetMouseButton(0));
+            or EventType.KeyDown or EventType.ScrollWheel || (!work && Input.GetMouseButton(0));
         // A player visiting a replica from an independent save keeps their own global preference.
         __state = new(input, work, work && !ReplicaClientManager.ShouldIsolatePureCoopReplica,
             Current.Game.playSettings.useWorkPriorities);
@@ -124,6 +141,7 @@ internal static class ReplicaWorkScheduleSync
         if (__state.Restore && Current.Game != null) Current.Game.playSettings.useWorkPriorities = __state.SavedMode;
     }
 
+    // Forward changes made through the work and schedule tables.
     private static void Postfix(PanelScope __state)
     {
         if (!__state.CheckInput || _map == null || _map != ReplicaClientManager.ActiveMap) return;
@@ -152,8 +170,13 @@ internal static class ReplicaWorkScheduleSync
                     if (_work[i] is not { } def || row.Priorities[i] == Unavailable) continue;
                     int next = raw[def];
                     if (next == row.Priorities[i]) continue;
-                    if (!edit || next is < 0 or > Pawn_WorkSettings.LowestPriority)
+                    if (!edit || next < 0 || next > EffectiveMaxPriority)
                     {
+                        if (!edit && Time.realtimeSinceStartup - _lastDeniedToastAt > 1.5f)
+                        {
+                            _lastDeniedToastAt = Time.realtimeSinceStartup;
+                            Messages.Message(RimText.Get("没有工作与日程管理权限或该小人已锁定。"), MessageTypeDefOf.RejectInput, false);
+                        }
                         raw[def] = row.Priorities[i];
                         continue;
                     }
@@ -192,6 +215,17 @@ internal static class ReplicaWorkScheduleSync
             Action = action, PawnId = pawnId, DefName = def, IntValue = value, BoolFlag = flag
         });
 
+    private static readonly bool HasPriorityExtender =
+        AccessTools.TypeByName("UIRethemed.Work.WorkTab") != null ||
+        AccessTools.TypeByName("WorkTab.Pawn_WorkSettings_GetPriority") != null;
+
+    internal static void SetHostPrioritySafe(Pawn pawn, WorkTypeDef work, int priority)
+    {
+        if (pawn.workSettings?.EverWork != true || pawn.WorkTypeIsDisabled(work)) return;
+        int limit = HasPriorityExtender ? EffectiveMaxPriority : Pawn_WorkSettings.LowestPriority;
+        pawn.workSettings.SetPriority(work, Math.Clamp(priority, 0, limit));
+    }
+
     // The server checks ManageLogistics / ControlHostPawns and stamps the sender before forwarding.
     public static bool TryHandleHostMutation(RemoteLogisticsMutatePacket mut)
     {
@@ -221,8 +255,8 @@ internal static class ReplicaWorkScheduleSync
             {
                 var work = DefDatabase<WorkTypeDef>.GetNamedSilentFail(mut.DefName);
                 if (work?.visible == true && pawn.workSettings?.EverWork == true && !pawn.WorkTypeIsDisabled(work)
-                    && mut.IntValue is >= 0 and <= Pawn_WorkSettings.LowestPriority)
-                    pawn.workSettings.SetPriority(work, mut.IntValue);
+                    && mut.IntValue >= 0 && mut.IntValue <= EffectiveMaxPriority)
+                    SetHostPrioritySafe(pawn, work, mut.IntValue);
             }
             else if (mut.IntValue > 0 && mut.IntValue < (1 << HoursPerDay) &&
                      pawn.timetable?.times?.Count == HoursPerDay &&
@@ -234,5 +268,57 @@ internal static class ReplicaWorkScheduleSync
         }
         catch (Exception ex) { Log.WarningOnce($"[RimSphere] 工作和作息修改失败：{ex}", 507720); }
         return true;
+    }
+
+    // Also catch direct Pawn_WorkSettings.SetPriority calls from third-party tables (e.g. Numbers, Work Tab).
+    internal static bool TryInterceptSetPriority(Pawn_WorkSettings settings, WorkTypeDef work, int priority)
+    {
+        if (_applyingFromHost || _map == null || work == null) return true;
+        var pawn = WorkPawn(settings);
+        if (pawn == null || pawn.Map != _map || !ReplicaClientManager.IsReplicaMap(pawn.Map)) return true;
+        if (pawn.WorkTypeIsDisabled(work)) return false;
+
+        bool allowed = RimSphereRuntime.IsConnected && !string.IsNullOrEmpty(ReplicaClientManager.ActiveSettlementKey)
+            && ReplicaClientManager.CurrentPermissions.CanManageWorkSchedule();
+        if (!ReplicaClientManager.TryGetPuppetState(pawn, out var puppet) ||
+            !RowsByPawn.TryGetValue(puppet.RemoteThingId, out var row))
+            return false;
+
+        if (!allowed || row.Locked || puppet.LockedToHost)
+        {
+            if (Time.realtimeSinceStartup - _lastDeniedToastAt > 1.5f)
+            {
+                _lastDeniedToastAt = Time.realtimeSinceStartup;
+                Messages.Message(RimText.Get("没有工作与日程管理权限或该小人已锁定。"), MessageTypeDefOf.RejectInput, false);
+            }
+            return false;
+        }
+
+        int clamped = Math.Clamp(priority, 0, EffectiveMaxPriority);
+        int workIdx = Array.IndexOf(_work, work);
+        if (workIdx >= 0 && workIdx < row.Priorities.Length)
+        {
+            if (row.Priorities[workIdx] == clamped) return false;
+            row.Priorities[workIdx] = (byte)clamped;
+        }
+        bool prev = _applyingFromHost;
+        _applyingFromHost = true;
+        try
+        {
+            ref var raw = ref RawPriorities(settings);
+            raw ??= new DefMap<WorkTypeDef, int>();
+            raw[work] = clamped;
+        }
+        finally { _applyingFromHost = prev; }
+        Send(ChangePriority, puppet.RemoteThingId, work.defName, clamped);
+        return false;
+    }
+
+    [HarmonyPatch(typeof(Pawn_WorkSettings), nameof(Pawn_WorkSettings.SetPriority))]
+    private static class Patch_ReplicaSetPriority
+    {
+        [HarmonyPriority(Priority.First)]
+        private static bool Prefix(Pawn_WorkSettings __instance, WorkTypeDef __0, int __1) =>
+            TryInterceptSetPriority(__instance, __0, __1);
     }
 }

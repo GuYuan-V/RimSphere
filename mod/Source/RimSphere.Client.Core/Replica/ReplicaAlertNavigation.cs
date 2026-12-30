@@ -83,6 +83,6 @@ internal static class ReplicaAlertNavigation
                 if (cell.InBounds(map)) { CameraJumper.TryJump(cell, map); return; }
             }
         }
-        Messages.Message("这条提示在当前地图没有可定位的目标。", MessageTypeDefOf.RejectInput, false);
+        Messages.Message(RimText.Get("这条提示在当前地图没有可定位的目标。"), MessageTypeDefOf.RejectInput, false);
     }
 }

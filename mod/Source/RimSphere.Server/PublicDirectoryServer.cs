@@ -114,6 +114,7 @@ public sealed class PublicDirectoryServer : IAsyncDisposable
         }
     }
 
+    // Refresh the directory listing for a reporting server.
     private (int StatusCode, string Message) ProcessHeartbeat(PublicDirectoryHeartbeatRequest? req, bool isLocal)
     {
         if (req == null)
@@ -244,6 +245,7 @@ public sealed class PublicDirectoryServer : IAsyncDisposable
         }
     }
 
+    // Handle one public directory request.
     private async Task HandleConnectionAsync(TcpClient client, CancellationToken ct)
     {
         try

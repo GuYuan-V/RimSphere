@@ -139,6 +139,7 @@ public sealed class RimSphereClientTransport : IDisposable
         }
     }
 
+    // Keep a connection's send and receive loops in the same lifetime.
     private async Task RunSessionAsync(
         Session session,
         GameAddress input,

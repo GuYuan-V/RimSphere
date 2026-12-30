@@ -83,7 +83,7 @@ internal sealed class SmartCombatTray : Gizmo
 
     internal static string? Execute(Pawn pawn, RemoteGizmoDescriptor d, RemoteCommandPacket cmd)
     {
-        const string error = "战斗状态或可用武器已变化，请重新选择。";
+        string error = RimText.Get("战斗状态或可用武器已变化，请重新选择。");
         if (cmd.Kind != RemoteCommandKind.TriggerGizmo || cmd.Label != d.GizmoKey || cmd.PawnIds.Count != 1 ||
             cmd.PawnIds[0] != pawn.thingIDNumber || cmd.ClickedThingIds.Count != 0 || cmd.IntValue <= 0 ||
             cmd.IntValue > d.Choices.Count || d.Disabled || pawn.Dead || pawn.Downed || !pawn.Spawned) return error;

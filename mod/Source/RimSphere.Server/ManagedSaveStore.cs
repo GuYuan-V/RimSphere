@@ -77,6 +77,7 @@ public sealed partial class ServerDatabase
         }
     }
 
+    // Store each revision with its owner and verification metadata.
     private void InsertVersion(string owner, string guid, long tick, string digest, byte[] bytes,
         bool approved, string actor, string reason)
     {
@@ -110,6 +111,7 @@ public sealed partial class ServerDatabase
         tx.Commit();
     }
 
+    // Check the expected revision before changing the active save.
     internal bool ReviewSave(string owner, long expected, string action, long target, string actor)
     {
         lock (_dbLock)

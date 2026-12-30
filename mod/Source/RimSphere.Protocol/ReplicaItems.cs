@@ -34,6 +34,27 @@ public sealed class ReplicaItems
     public bool SameContents(ReplicaItems? other) => other != null && FirstId == other.FirstId &&
         LastId == other.LastId && Count == other.Count && _data.AsSpan().SequenceEqual(other._data);
 
+    // Items dropped during a battle tend to have new (high) IDs. Keep the
+    // smallest complete interval covering both old and new changes, including
+    // gaps for removals. An empty replacement is a real deletion, not null.
+    internal ReplicaItems ChangedInterval(ReplicaItems? old)
+    {
+        if (old == null || FirstId != old.FirstId || LastId != old.LastId || _data.Length < 4096)
+            return this;
+        var before = old.Unpack();
+        var after = Unpack();
+        int start = 0, endOld = before.Length, end = after.Length;
+        while (start < endOld && start < end && before[start] == after[start]) start++;
+        while (end > start && endOld > start && before[endOld - 1] == after[end - 1]) { endOld--; end--; }
+        if (end == start && endOld == start) return this;
+        int first = Math.Min(start < end ? after[start].Id : int.MaxValue,
+            start < endOld ? before[start].Id : int.MaxValue);
+        int last = Math.Max(end > start ? after[end - 1].Id : 0, endOld > start ? before[endOld - 1].Id : 0);
+        var segment = Pack(Revision, first, new ArraySegment<Row>(after, start, end - start));
+        if (segment.Count != end - start || segment._data.Length >= _data.Length) return this;
+        return new ReplicaItems(Revision, first, last, segment.Count, segment._data);
+    }
+
     public bool TryTake(long lastRevision, int mapWidth, int mapHeight, out Row[] rows)
     {
         rows = [];
@@ -53,7 +74,11 @@ public sealed class ReplicaItems
     public static int Quality(byte flags) => (flags >> 4) - 1;
 
     public static ReplicaItems Pack(long revision, int first, IEnumerable<Row> sorted)
+        => Pack(revision, first, sorted, MaxRows);
+
+    public static ReplicaItems Pack(long revision, int first, IEnumerable<Row> sorted, int rowLimit)
     {
+        if (rowLimit is < 1 or > MaxRows) throw new ArgumentOutOfRangeException(nameof(rowLimit));
         if (first < 1) throw new InvalidDataException("Invalid ground item ID.");
         using var w = new BinaryPackWriter();
         var names = new Dictionary<string, int>(StringComparer.Ordinal) { [string.Empty] = 0 };
@@ -61,7 +86,7 @@ public sealed class ReplicaItems
         foreach (var row in sorted)
         {
             if (row.Id <= previous) throw new InvalidDataException("Ground item IDs must be strictly increasing.");
-            if (count == MaxRows)
+            if (count == rowLimit)
             {
                 last = row.Id - 1;
                 break;

@@ -44,7 +44,7 @@ internal static class SteamIdentity
             {
                 _loggedIdentity = true;
                 RimSphereLog.Info("CLIENT",
-                    $"已自动识别 Steam 账号：{(steamName.Length > 0 ? steamName : "(无昵称)")}（{PlayerIdentityRules.FormatSteamPlayerId(steamId64)}）");
+                    string.Format(RimText.Get("已自动识别 Steam 账号：{0}（{1}）"), (steamName.Length > 0 ? steamName : RimText.Get("(无昵称)")), PlayerIdentityRules.FormatSteamPlayerId(steamId64)));
             }
             return true;
         }

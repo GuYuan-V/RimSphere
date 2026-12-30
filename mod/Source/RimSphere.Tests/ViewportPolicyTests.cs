@@ -240,4 +240,45 @@ public sealed class ViewportPolicyTests(ITestOutputHelper output)
         }
         return (rows, bytes, near);
     }
+
+    [Fact]
+    public void StackedFloorViewportCoversLowerBandsAndNotUpperBands()
+    {
+        const int slot = 252;
+        var views = new ReplicaViewportPolicy();
+        views.SetBandSlot(slot);
+        views.Expect("first", 21);
+        // Camera on Band 2 (z = 550..610 -> local z = 46..106)
+        views.Report(new ReplicaViewportPacket
+        {
+            ViewerId = "first", SnapshotId = 21, Active = true, SettlementKey = "home",
+            MinX = 80, MaxX = 140, MinZ = 2 * slot + 46, MaxZ = 2 * slot + 106
+        }, 250, 3 * slot, 0);
+        Assert.True(views.Ready(1, 0));
+        Assert.True(views.BeginSample(true, 1, 0));
+
+        // Same floor directly in view -> full rate
+        Assert.Equal(0, views.IntervalMs(100, 2 * slot + 68, 8));
+        Assert.True(views.IsNearAnyView(100, 2 * slot + 68));
+        // Lower floor Band 1 directly underneath -> full rate (Open air stacked view)
+        Assert.Equal(0, views.IntervalMs(100, 1 * slot + 68, 8));
+        Assert.True(views.IsNearAnyView(100, 1 * slot + 68));
+        // Lower floor Band 0 directly underneath -> full rate
+        Assert.Equal(0, views.IntervalMs(100, 0 * slot + 68, 8));
+        Assert.True(views.IsNearAnyView(100, 0 * slot + 68));
+        // Distant X/Z on lower floor stays throttled
+        Assert.True(views.IntervalMs(230, 1 * slot + 230, 8) > 0);
+        Assert.False(views.IsNearAnyView(230, 1 * slot + 230));
+
+        // Camera moved down to Band 1 -> Band 2 (above camera) is NOT covered underneath
+        views.Report(new ReplicaViewportPacket
+        {
+            ViewerId = "first", SnapshotId = 21, Active = true, SettlementKey = "home",
+            MinX = 80, MaxX = 140, MinZ = 1 * slot + 46, MaxZ = 1 * slot + 106
+        }, 250, 3 * slot, 10);
+        Assert.True(views.BeginSample(true, 1, 10));
+        Assert.True(views.IntervalMs(100, 2 * slot + 68, 8) > 0);
+        Assert.False(views.IsNearAnyView(100, 2 * slot + 68));
+        Assert.Equal(0, views.IntervalMs(100, 0 * slot + 68, 8));
+    }
 }

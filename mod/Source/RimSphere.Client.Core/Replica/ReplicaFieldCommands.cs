@@ -8,6 +8,7 @@ namespace RimSphere.Client.Replica;
 
 internal static class ReplicaFieldCommands
 {
+    // Restoration writes must not send another command to the host.
     private static bool Remote(Building b) => !ReplicaFieldSync.Restoring && b.Spawned &&
         ReplicaClientManager.IsReplicaMap(b.Map) && ReplicaClientManager.TryGetRemoteId(b, out _);
 
@@ -54,6 +55,7 @@ internal static class ReplicaFieldCommands
         }
     }
 
+    // Keep the native command layout when forwarding building controls.
     private static IEnumerable<Gizmo> Commands(IEnumerable<Gizmo> source, Building b, CompFlickable? flick)
     {
         foreach (var item in source)

@@ -90,6 +90,7 @@ internal static class ReplicaPlanSync
         return false;
     }
 
+    // Apply planning tools to the host map.
     public static bool Execute(Map map, RemoteCommandPacket cmd)
     {
         if (cmd.DefName is not ("PlanAdd" or "PlanRemove"))

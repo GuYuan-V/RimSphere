@@ -54,6 +54,8 @@ internal sealed class ReplicaSelectionRoutes
             if (!_wanted.Contains(id)) _sent.Remove(id);
     }
 
+    internal bool IsSelected(int id) => _wanted.Contains(id);
+
     internal bool Capture(Pawn pawn, int destination, byte flags, long now, List<MapDeltaEvent> events)
     {
         int id = pawn.thingIDNumber;

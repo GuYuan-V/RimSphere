@@ -79,6 +79,7 @@ public sealed class LanDiscoveryResponder : IAsyncDisposable
 
 public static class LanDiscoveryClient
 {
+    // Discover rooms on the selected LAN interface.
     public static async Task<List<LanServerBeacon>> ProbeAsync(
         int discoveryPort = LanDiscoveryResponder.DefaultDiscoveryPort,
         int timeoutMs = 900,

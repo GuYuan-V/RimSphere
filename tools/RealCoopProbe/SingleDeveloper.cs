@@ -8,6 +8,7 @@ namespace RimSphereLab;
 
 internal static partial class Trial
 {
+    // Exercise developer tools in an isolated save.
     private static void SingleDeveloper(Map map, Pawn colonist)
     {
         var type = typeof(RemoteControlHost).Assembly.GetType("RimSphere.Client.Control.DeveloperOrders", true)!;
@@ -17,7 +18,7 @@ internal static partial class Trial
             var r = new BinaryPackReader(PacketRegistry.SerializePayload(cmd));
             return (string?)execute.Invoke(null, [map, RemoteCommandPacket.Read(ref r), granted]);
         }
-        var at = SingleCell(map, 3);
+        var at = SingleCell(map, 3, requireWallSupport: true);
         int Cell(int offset) => RemoteCommandPacket.PackCell(at.x + offset, at.z);
         var spawn = new RemoteCommandPacket { Kind = RemoteCommandKind.DeveloperSpawn, DefName = "Steel",
             PackedCells = [Cell(0)], IntValue = 25, BoolFlag = true };
@@ -41,6 +42,7 @@ internal static partial class Trial
         bool god = DebugSettings.godMode;
         string? build = Apply(instant);
         var wall = (at + IntVec3.East * 2).GetEdifice(map);
+        if (build != null || wall == null) Log($"DEV_WALL_RESULT {build} terrain={(at + IntVec3.East * 2).GetTerrain(map).defName}");
         SingleAssert("DEV_INSTANT_WALL", build == null && wall?.def.defName == "Wall" && wall.Stuff == ThingDefOf.WoodLog);
         SingleAssert("DEV_SCOPE", god == DebugSettings.godMode);
         wall?.Destroy();

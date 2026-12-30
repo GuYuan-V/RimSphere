@@ -4,9 +4,23 @@
 
 选用与你系统匹配的 **x64 独立服务端包**。这两个包已带上 .NET 运行环境和 SQLite，服务器无需安装游戏、模组或 Steam。玩家仍需安装相同版本的星环共境和适用的游戏模组。
 
-## Linux 托管安装
+## Linux 离线安装
 
-适用于 Linux x86-64（glibc、systemd），需要 Bash、curl、tar、sha256sum 和 Python 3.9+。新服务器任选一条命令执行。脚本直接下载 v0.1.3.1 服务端，校验 SHA-256 后安装，无需查询 GitHub API。
+将同批的 `rimsphere.sh`、Linux x64 CLI 压缩包和同名 `.sha256` 放入同一目录，在这个目录下执行。房主与共管玩家请使用同一版本的模组。已有服务器请先备份数据并选择停服时段。
+
+```bash
+sudo bash ./rimsphere.sh install --file ./RimSphere-Server-CLI-v0.1.9-linux-x64.tar.gz
+```
+
+已安装全局菜单的服务器可改用以下升级命令。
+
+```bash
+sudo rimsphere update --file ./RimSphere-Server-CLI-v0.1.9-linux-x64.tar.gz
+```
+
+## Linux 在线安装
+
+适用于 Linux x86-64（glibc、systemd），需要 Bash、curl、tar、sha256sum 和 Python 3.9+。在线安装以远端脚本指定的公开版为准。需要本地包的版本时请用上面的离线命令。
 
 **GitHub 直连**
 
@@ -17,25 +31,25 @@ curl -fsSL https://raw.githubusercontent.com/GuYuan-V/RimSphere/main/install.sh 
 **加速下载**
 
 ```bash
-curl -fsSL --retry 2 https://gh-proxy.com/https://raw.githubusercontent.com/GuYuan-V/RimSphere/v0.1.3.1/install.sh -o rimsphere-install.sh && sudo bash rimsphere-install.sh install fast
+curl -fsSL --retry 2 https://gh-proxy.com/https://raw.githubusercontent.com/GuYuan-V/RimSphere/v0.1.9/install.sh -o rimsphere-install.sh && sudo bash rimsphere-install.sh install fast
 ```
 
 安装后输入 `sudo rimsphere` 打开全局菜单。选 **4** 管理游戏端口和上传人数，选 **5 → 1** 开启网页面板并设置用户名、密码和端口。日后用 `sudo rimsphere update` 检查更新。在线检查依赖 GitHub API，若遇限流可在菜单中选离线更新。
 
 程序装在 `/opt/rimsphere`，配置和数据放在 `/var/lib/rimsphere`。默认只监听 `127.0.0.1:25670`，网页面板和公开展示默认关闭。请先完成管理员首登并设置房间密码，再开放外部访问。
 
-### 从 v6.33 升级
+### 更新已有服务器
 
-已装 v6.33 或 v6.34 的服务器先备份配置和数据。首个公开版重新从 v0.1.0 编号，旧菜单按数字比较版本时会跳过本次更新。请用以下命令获取新版脚本并执行一次迁移。后续可以直接运行 `sudo rimsphere update`。
+请先备份配置和数据。旧版菜单无法识别版本号时，可用下方命令更新。后续可以直接运行 `sudo rimsphere update`。
 
 ```bash
-curl -fsSL https://raw.githubusercontent.com/GuYuan-V/RimSphere/v0.1.3.1/install.sh -o rimsphere-install.sh && sudo bash rimsphere-install.sh update direct
+curl -fsSL https://raw.githubusercontent.com/GuYuan-V/RimSphere/v0.1.9/install.sh -o rimsphere-install.sh && sudo bash rimsphere-install.sh update direct
 ```
 
-也可以离线升级。将 v0.1.3.1 Linux CLI 包和对应的 `.sha256` 放在同一目录，从该目录运行以下命令。更新会短暂停服、备份数据并切换全局菜单，原配置和存档保留。
+也可以离线升级。将 v0.1.9 Linux CLI 包和对应的 `.sha256` 放在同一目录，从该目录运行以下命令。更新会短暂停服、备份数据并切换全局菜单，原配置和存档保留。
 
 ```sh
-sudo rimsphere update --file ./RimSphere-Server-CLI-v0.1.3.1-linux-x64.tar.gz
+sudo rimsphere update --file ./RimSphere-Server-CLI-v0.1.9-linux-x64.tar.gz
 sudo rimsphere
 ```
 
@@ -56,14 +70,14 @@ sudo rimsphere
 适用于使用 systemd 的 glibc x86-64 Linux，需要 Bash 和 Python 3.9+。从可信来源取得 Linux CLI 包，核对 SHA-256。只传一个压缩包就可以从包中运行安装脚本。
 
 ```sh
-pkg=RimSphere-Server-CLI-v0.1.3.1-linux-x64.tar.gz
+pkg=RimSphere-Server-CLI-v0.1.9-linux-x64.tar.gz
 tar -xOzf "$pkg" RimSphere-Server/rimsphere.sh | sudo bash -s -- install --file "$pkg"
 ```
 
 也可以将独立的 `rimsphere.sh`、Linux CLI 压缩包、对应的 `.tar.gz.sha256` 放在同一个目录。只放一个版本时可直接执行 `sudo bash rimsphere.sh`，也可指定文件。
 
 ```sh
-sudo bash rimsphere.sh install --file ./RimSphere-Server-CLI-v0.1.3.1-linux-x64.tar.gz
+sudo bash rimsphere.sh install --file ./RimSphere-Server-CLI-v0.1.9-linux-x64.tar.gz
 sudo rimsphere
 ```
 
@@ -74,7 +88,7 @@ sudo rimsphere
 | 管理菜单 | `sudo rimsphere` |
 | 查看状态、日志、版本、配置路径 | `sudo rimsphere status`、`logs`、`version`、`config` |
 | 启动、停止、重启 | `sudo rimsphere start`、`stop`、`restart` |
-| 离线更新 | `sudo rimsphere update --file ./RimSphere-Server-CLI-v0.1.3.1-linux-x64.tar.gz` |
+| 离线更新 | `sudo rimsphere update --file ./RimSphere-Server-CLI-v0.1.9-linux-x64.tar.gz` |
 | 选择官方直连、默认加速或自定义前缀 | `sudo rimsphere source direct`、`sudo rimsphere source fast`、`sudo rimsphere source https://mirror.example/` |
 | 从 GitHub 正式发行包更新 | `sudo rimsphere update` |
 | 回退到上次程序 | `sudo rimsphere rollback` |
@@ -90,7 +104,7 @@ sudo rimsphere
 **Linux** 使用常见的 glibc x86-64 系统。用普通用户在可写目录中解压，以下命令中的文件名以实际下载的版本为准。
 
 ```sh
-tar -xzf RimSphere-Server-CLI-v0.1.3.1-linux-x64.tar.gz
+tar -xzf RimSphere-Server-CLI-v0.1.9-linux-x64.tar.gz
 cd RimSphere-Server
 ./start-server.sh
 ```
@@ -128,7 +142,7 @@ cd RimSphere-Server
 
 独立服务器会保留离线玩家的据点记录和世界地图标记，并关闭该据点的共管入口与遇袭提示。内置房间只列出本次会话中仍在托管的殖民地。离线后服务器不会继续模拟完整地图。
 
-**地块独占需要 v0.1.1 及以上的服务端和模组**。上方公开下载和引导命令对应 v0.1.3.1。已有 Linux 托管服务请先备份，取得 v0.1.3.1 的 CLI 压缩包和同名校验文件后，可在同目录执行 `sudo rimsphere update --file ./RimSphere-Server-CLI-v0.1.3.1-linux-x64.tar.gz`。
+同一地块同一时间只能由一座殖民地占用。升级前请备份服务器数据。
 
 - 同一服务器内，地块按图层和格号区分。主家和其他已建立的据点各自占格，共管与外交仍用存档原来的入口。切换地图、路过、下线、服务器重启都不会释放地块。
 - 开局选址和定居时，已占用的格子会显示拥有者与据点名。等待建家时为每位玩家临时预留一个位置，最长 10 分钟。断开连接即取消预留。最终登记时服务器再次核验，多个家有一处冲突就整批拒绝。旧版客户端只会上报当前据点，建议全员同步升级。
@@ -136,7 +150,7 @@ cd RimSphere-Server
 - 管理员用 `/lands` 核对图层、格号、玩家 ID 和名字，确认玩家下线、战斗结束后可用 `/release-tile 图层 格号 玩家ID confirm` 单独释放。该命令不编辑游戏存档。若存档中仍有此家，下次连接会重新申请登记。
 - 从旧版本升级时先备份数据库和存档。旧库同一格有多条记录时，按现存记录的 SQLite rowid 顺序保留第一条的地块权，其他记录和存档会保留。遇到冲突需协调迁址，服务器不会自动移动地图、覆盖原家或合并存档。旧版从未上报过的副据点，要在升级后首次载入时才能登记。
 
-| 场景 | v0.1.1 的处理 |
+| 场景 | 地块处理 |
 | --- | --- |
 | 另一位玩家也选了同一格 | 首个成功预留者可以继续建家。已登记的据点持续占用地块，即使拥有者离线也拒绝重复建家。 |
 | 给离线玩家派人支援 | 普通派人支援按玩家和据点投递。服务器先暂存，目标上线并符合接收条件后才投递。 |
@@ -157,7 +171,7 @@ cd RimSphere-Server
 
 ## 域名与快传
 
-v0.1.0 自由模式兼容旧版的存档流程。严格模式要求独立玩家使用 v0.1.0 或更新的 Mod，建议所有玩家与服务器一起更新。直连仍用 `IP:25670` 或 `域名:端口`。服务端在游戏 TCP 端口上同时接受普通数据和 WebSocket 升级请求。公网 WSS 需要前置 TLS 终端，管理面板与公网目录端口不能代替游戏端口。
+请让所有玩家与服务器使用同一版本。直连仍用 `IP:25670` 或 `域名:端口`。服务端在游戏 TCP 端口上同时接受普通数据和 WebSocket 升级请求。公网 WSS 需要前置 TLS 终端，管理面板与公网目录端口不能代替游戏端口。
 
 ### 保留 Cloudflare 橙云
 
@@ -229,13 +243,17 @@ stream {
 
 ## 共管同步与重连
 
-使用 v0.1.3.1 时，房主、共管玩家和独立服务端请同步更新至同版并重启游戏。使用全局菜单管理的 Linux 服可执行 `sudo rimsphere update`，或将 v0.1.3.1 CLI 包与对应的 `.sha256` 放在同一目录后执行 `sudo rimsphere update --file ./RimSphere-Server-CLI-v0.1.3.1-linux-x64.tar.gz`，更新时会短暂停服。
+v0.1.9 使用协议 v7。房主、共管玩家和独立服务端请同步更新，所有玩家重启游戏。使用全局菜单管理的 Linux 服先备份数据库、存档与配置，将同批 CLI 包、校验文件和脚本放在同一目录，执行 `sudo bash ./rimsphere.sh update --file ./RimSphere-Server-CLI-v0.1.9-linux-x64.tar.gz`。更新时会短暂停服。在线更新只提供已经公开的版本。
 
-- 房主打开原版商队交易时，共管端直接使用原生交易窗口查看和调整同一份报价与数量，并兼容常见排序、搜索和交易辅助类界面。调整与成交需要同时获得小人控制和生产清单与禁用权限；赠礼、商人白银不足等需要确认的情形由房主处理。「隐藏」只收起自己的窗口，点「返回共管交易」可重开。
+独立家园玩家共管别人时保持账号在线，自家保留地块并暂停接待。服务器可在面板设置 `HomeClock`，默认 `pause` 暂停自家，`normal` 限制为一倍，`keep` 保留原速。本机联机测试台的「共管时自家速度」位于「全局敌对模式」下方，切换后立即生效。游戏内管理员打开「服务器设置」，在「基础设置」下的「共管时自家速度（全服）」选好后保存。手动暂停不会被强制解除。切回后继续使用自己的世界与存档。纯共管玩家没有独立家园。
+
+世界地图上可选目标据点投送物资。人员和动物支援请选在线主据点，支援人员可返程。交易所中的角色转让会改变归属。玩家可以定向零价赠送，收件人需要主动领取。可在交易所查看收发记录。换机前请等签收完成并保存。自由模式读取旧存档会回退本地数据，请勿用旧档重复结算。
+
+- 房主打开原版商队交易时，共管端直接使用原生交易窗口查看和调整同一份报价与数量，可使用窗口内的搜索和排序功能。调整与成交需要同时获得小人控制和生产清单与禁用权限；赠礼、商人白银不足等需要确认的情形由房主处理。「隐藏」只收起自己的窗口，点「返回共管交易」可重开。
 - 门的「保持敞开」与门扇当前开关分别同步。门、空调和加热器操作需要建筑与模组组件权限。野生动物列表和地图上的狩猎、驯服与取消需要建造规划权限。
 - 访客及非玩家角色的派系、敌对关系、背景、伤情与装备，以及购买或驯服动物的阵营与训练状态随房主更新。局中新出生婴儿或新加入成员会自动补齐完整数据，殖民者、婴儿和动物改名双向同步。
 - 选中功能建筑时按需显示房主端实时状态说明（含定时激活器、休眠机械集群设施与动物产毛产蛋进度等）。
-- 严格联机档新增本地校验缓存：重连时若本地存档与服务器最新版本一致，直接通过校验并免下载载入，换机或回档时自动回退分片下载。
+- 严格模式重连时会校验本地存档。版本匹配时直接载入，换机或回档时从服务器分片下载。
 - 共管端模组不一致时弹窗显示缺失、多出、重复及加载顺序差异，支持备份并一键对齐房主模组后重启。
 - 默认启用「读档或网络中断时自动重连」。纯共管玩家网络中断后保留只读画面最多 30 秒，期间不接收离线指令。原房主仍在同一局并重新开放时，按原身份、据点和本次授权恢复，收到新快照后继续操作。离开、被移出或超时需重新申请。开发者工具必须重新授权。独立玩家仍走已有的存档验证。
 - 在服务端开启模组一致性后，即使全服必装清单为空，也会按模组规则核对房主和共管端的实际加载清单。开启时会重新检查当前共管关系并结束不匹配的共管。按提示调整后彻底重启游戏，服务器不会替玩家卸载本地模组。

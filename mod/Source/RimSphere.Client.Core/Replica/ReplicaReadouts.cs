@@ -39,6 +39,9 @@ internal static class ReplicaReadouts
     }
 
     private static readonly Dictionary<int, ReplicaColonistStatus> Latest = new();
+    private static readonly HashSet<ThingDef> LastNonZeroResources = new();
+    private static readonly Dictionary<string, ThingDef?> ResourceDefCache = new(StringComparer.Ordinal);
+    private static readonly List<ThingDef> ClearedResources = new();
     private static readonly AccessTools.FieldRef<Pawn_DraftController, bool> Drafted =
         AccessTools.FieldRefAccess<Pawn_DraftController, bool>("draftedInt");
     private static readonly AccessTools.FieldRef<Pawn_DraftController, bool> FireAtWill =
@@ -47,6 +50,7 @@ internal static class ReplicaReadouts
     public static ReplicaColonyStatus Capture(Map map, bool initial = false) =>
         CaptureWithViews(map, initial, null);
 
+    // Sample the readouts needed by the active map views.
     public static ReplicaColonyStatus CaptureWithViews(Map map, bool initial, ReplicaViewportPolicy? views)
     {
         var status = new ReplicaColonyStatus { Forecast = ExplicitTimingsForecast.Capture(map) };
@@ -94,6 +98,22 @@ internal static class ReplicaReadouts
         catch (Exception ex) { Log.WarningOnce($"[RimSphere] 环境与气体读取失败：{ex}", 507791); }
         try { status.Quests = ReplicaQuestSync.Capture(map, initial); }
         catch (Exception ex) { Log.WarningOnce($"[RimSphere] 任务读取失败：{ex}", 507793); }
+        try
+        {
+            var extras = new ReplicaColonyExtras
+            {
+                Ideo = ReplicaIdeoSync.Capture(map, initial),
+                History = ReplicaHistorySync.Capture(map, initial),
+                Mechanitor = ReplicaMechanitorSync.Capture(map, initial),
+                SemiRandomResearch = ReplicaResearchSync.CaptureSemiRandom(),
+                Factions = ReplicaFactionSync.Capture(map, initial),
+                Genes = ReplicaGeneSync.Capture(map, initial),
+                GlobalModStates = ModSyncBridge.CaptureGlobals(initial),
+                ItemVisuals = initial ? null : ReplicaItemVisualSync.Capture(map, initial: false)
+            };
+            if (!extras.IsEmpty) status.Extras = extras;
+        }
+        catch (Exception ex) { Log.WarningOnce($"[RimSphere] 扩展殖民地状态采集失败：{ex}", 507795); }
         return status;
     }
 
@@ -141,6 +161,7 @@ internal static class ReplicaReadouts
     public static void Apply(Map map, ReplicaColonyStatus? status, bool applySummary = true)
     {
         if (status == null) return;
+        long t0 = System.Diagnostics.Stopwatch.GetTimestamp();
         if (status.Forecast != null) ExplicitTimingsForecast.Apply(map, status.Forecast);
         bool updateSummary = applySummary || status.Colonists.Count > 0 || status.Resources.Count > 0;
         if (updateSummary)
@@ -148,11 +169,29 @@ internal static class ReplicaReadouts
             Latest.Clear();
             foreach (var p in status.Colonists) Latest[p.ThingId] = p;
             var totals = map.resourceCounter.AllCountedAmounts;
-            foreach (var def in totals.Keys.ToArray())
-                totals[def] = status.Resources.GetValueOrDefault(def.defName);
+            // Clear only previously non-zero defs absent from the new snapshot instead of copying
+            // all 10k-15k modded ThingDef keys every second.
+            ClearedResources.Clear();
+            foreach (var prev in LastNonZeroResources)
+                if (!status.Resources.ContainsKey(prev.defName))
+                    ClearedResources.Add(prev);
+            for (int i = 0; i < ClearedResources.Count; i++)
+            {
+                var def = ClearedResources[i];
+                totals[def] = 0;
+                LastNonZeroResources.Remove(def);
+            }
             foreach (var (name, count) in status.Resources)
-                if (DefDatabase<ThingDef>.GetNamedSilentFail(name) is { } def) totals[def] = count;
+            {
+                if (!ResourceDefCache.TryGetValue(name, out var def))
+                    ResourceDefCache[name] = def = DefDatabase<ThingDef>.GetNamedSilentFail(name);
+                if (def == null) continue;
+                totals[def] = count;
+                if (count > 0) LastNonZeroResources.Add(def);
+                else LastNonZeroResources.Remove(def);
+            }
         }
+        long tSummary = System.Diagnostics.Stopwatch.GetTimestamp();
 
         if (status.Turrets != null)
             try { TurretSync.Apply(map, status.Turrets); }
@@ -161,26 +200,54 @@ internal static class ReplicaReadouts
         catch (Exception ex) { Log.WarningOnce($"[RimSphere] 工作和作息同步失败：{ex}", 507715); }
         try { ReplicaResearchSync.Apply(map, status.Research); }
         catch (Exception ex) { Log.WarningOnce($"[RimSphere] 研究同步失败：{ex}", 507716); }
+        long tResearch = System.Diagnostics.Stopwatch.GetTimestamp();
         try { ReplicaPlanSync.Apply(map, status.Plans); }
         catch (Exception ex) { Log.WarningOnce($"[RimSphere] 规划同步失败：{ex}", 507717); }
         try { ReplicaZoneSync.Apply(map, status.Zones); }
         catch (Exception ex) { Log.WarningOnce($"[RimSphere] 区域同步失败：{ex}", 507721); }
         try { ReplicaItemSync.Apply(map, status.Items); }
         catch (Exception ex) { Log.WarningOnce($"[RimSphere] 物品同步失败：{ex}", 507724); }
+        long tItems = System.Diagnostics.Stopwatch.GetTimestamp();
         try { ReplicaSleepSync.Apply(map, status.Sleep); }
         catch (Exception ex) { Log.WarningOnce($"[RimSphere] 床位同步失败：{ex}", 507725); }
         try { ReplicaBillSync.Apply(map, status.Bills); }
         catch (Exception ex) { Log.WarningOnce($"[RimSphere] 生产清单同步失败：{ex}", 507764); }
         try { ReplicaPawnSync.Apply(map, status.Pawns); }
         catch (Exception ex) { Log.WarningOnce($"[RimSphere] 装备与健康同步失败：{ex}", 507765); }
+        long tPawns = System.Diagnostics.Stopwatch.GetTimestamp();
         try { ReplicaFieldSync.Apply(map, status.Fields); }
         catch (Exception ex) { Log.WarningOnce($"[RimSphere] 作物与建筑同步失败：{ex}", 507766); }
+        long tFields = System.Diagnostics.Stopwatch.GetTimestamp();
         try { ReplicaCargoSync.Apply(map, status.Cargo); }
         catch (Exception ex) { Log.WarningOnce($"[RimSphere] 特殊物品同步失败：{ex}", 507778); }
         try { ReplicaEnvironmentSync.Apply(map, status.Environment); }
         catch (Exception ex) { Log.WarningOnce($"[RimSphere] 环境与气体同步失败：{ex}", 507792); }
         try { ReplicaQuestSync.Apply(map, status.Quests); }
         catch (Exception ex) { Log.WarningOnce($"[RimSphere] 任务同步失败：{ex}", 507794); }
+        long tEnvCargo = System.Diagnostics.Stopwatch.GetTimestamp();
+        if (status.Extras is { } extras)
+        {
+            try { ReplicaIdeoSync.Apply(map, extras.Ideo); }
+            catch (Exception ex) { Log.WarningOnce($"[RimSphere] 文化同步失败：{ex}", 507796); }
+            try { ReplicaHistorySync.Apply(map, extras.History); }
+            catch (Exception ex) { Log.WarningOnce($"[RimSphere] 财富与历史同步失败：{ex}", 507797); }
+            try { ReplicaMechanitorSync.Apply(map, extras.Mechanitor); }
+            catch (Exception ex) { Log.WarningOnce($"[RimSphere] 机械师同步失败：{ex}", 507798); }
+            try { ReplicaResearchSync.ApplySemiRandom(extras.SemiRandomResearch); }
+            catch (Exception ex) { Log.WarningOnce($"[RimSphere] 半随机研究同步失败：{ex}", 507799); }
+            try { ReplicaFactionSync.Apply(map, extras.Factions); }
+            catch (Exception ex) { Log.WarningOnce($"[RimSphere] 派系关系同步失败：{ex}", 507800); }
+            try { ReplicaGeneSync.Apply(map, extras.Genes); }
+            catch (Exception ex) { Log.WarningOnce($"[RimSphere] 基因数据同步失败：{ex}", 507801); }
+            try { ModSyncBridge.RestoreGlobals(extras.GlobalModStates); }
+            catch (Exception ex) { Log.WarningOnce($"[RimSphere] 全局模组状态同步失败：{ex}", 507802); }
+            try { Compat.BuiltInAdapters.VFEEmpireCompatModule.RetryPendingColonistLinks(); }
+            catch { }
+            try { ReplicaItemVisualSync.Apply(map, extras.ItemVisuals); }
+            catch (Exception ex) { Log.WarningOnce($"[RimSphere] 物品外观增量同步失败：{ex}", 508915); }
+        }
+        long tExtras = System.Diagnostics.Stopwatch.GetTimestamp();
+        ReplicaFrameMonitor.RecordApplyPhases(t0, tSummary, tResearch, tItems, tPawns, tFields, tEnvCargo, tExtras);
 
         if (updateSummary)
         {
@@ -207,12 +274,21 @@ internal static class ReplicaReadouts
         catch (Exception ex) { Log.WarningOnce($"[RimSphere] 首次核对作物与建筑失败：{ex}", 507770); }
         try { ReplicaCargoSync.OnBuilt(map); }
         catch (Exception ex) { Log.WarningOnce($"[RimSphere] 首次核对特殊物品失败：{ex}", 507779); }
+        try { ReplicaGeneSync.OnBuilt(map); }
+        catch (Exception ex) { Log.WarningOnce($"[RimSphere] 首次核对基因失败：{ex}", 507803); }
+        try { ReplicaMechanitorSync.OnBuilt(map); }
+        catch (Exception ex) { Log.WarningOnce($"[RimSphere] 首次核对机械师失败：{ex}", 507804); }
+        try { ReplicaItemVisualSync.OnBuilt(map); }
+        catch (Exception ex) { Log.WarningOnce($"[RimSphere] 首次核对物品外观失败：{ex}", 508916); }
     }
 
     public static void Clear()
     {
         ExplicitTimingsForecast.Clear();
         Latest.Clear();
+        LastNonZeroResources.Clear();
+        ClearedResources.Clear();
+        ReplicaItemVisualSync.Clear();
         ReplicaWorkScheduleSync.Clear();
         ReplicaResearchSync.Clear();
         ReplicaPlanSync.Clear();
@@ -224,6 +300,12 @@ internal static class ReplicaReadouts
         ReplicaFieldSync.Clear();
         ReplicaCargoSync.Clear();
         ReplicaQuestSync.Clear();
+        ReplicaIdeoSync.Clear();
+        ReplicaHistorySync.Clear();
+        ReplicaFactionSync.Clear();
+        ReplicaGeneSync.Clear();
+        ReplicaMechanitorSync.Clear();
+        ModSyncBridge.ClearGlobals();
         TurretSync.Clear();
         ComponentBridge.Clear();
     }
@@ -247,6 +329,7 @@ internal static class ReplicaReadouts
         FireAtWill(drafter) = (state.Flags & 0x20) != 0;
         if (!drafted && state.LocalPawn.jobs?.curJob?.def == JobDefOf.Wait_Combat)
             state.LocalPawn.jobs.EndCurrentJob(Verse.AI.JobCondition.InterruptForced, startNewJob: false);
+        ReplicaPawnRegistration.EnsureNonNullIdleJob(state.LocalPawn);
     }
 
     private static void ApplyNeeds(ReplicaClientManager.PuppetVisualState state)
@@ -363,10 +446,10 @@ internal static class Patch_ReplicaActivityIcon
             if (count == 0) return badges == null;
             float size = Math.Min(20f * Find.ColonistBar.Scale, (__0.width - 2f) / count);
             Rect area = new(__0.x + 1, __0.yMax - size - 1, size, size);
-            Draw(caravan, Color.white, "正在组建远行队");
+            Draw(caravan, Color.white, RimText.Get("正在组建远行队"));
             Draw(activity, Color.white, row.JobReport);
-            Draw(burning, Color.white, "着火");
-            Draw(inspired, Color.white, "灵感");
+            Draw(burning, Color.white, RimText.Get("着火"));
+            Draw(inspired, Color.white, RimText.Get("灵感"));
             Draw(identity, tint, null);
             return false;
 

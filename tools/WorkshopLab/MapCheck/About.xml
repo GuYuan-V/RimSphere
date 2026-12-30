@@ -1,0 +1,7 @@
+<ModMetaData>
+  <name>Local quick map check</name>
+  <packageId>local.regression.mapcheck</packageId>
+  <author>Local QA</author>
+  <supportedVersions><li>1.7</li></supportedVersions>
+  <description>Read-only local map and simulation check for disposable quick tests.</description>
+</ModMetaData>

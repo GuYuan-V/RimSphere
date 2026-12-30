@@ -14,8 +14,8 @@ internal static class CoopRecovery
     private static bool _requested, _approved, _awaitingRoster;
     internal static bool Waiting => _deadline != 0;
     internal static bool Approved => _approved;
-    internal static string Status => !R.IsConnected ? "网络中断，正在重连服务器" :
-        _approved ? "已恢复共管，正在同步新快照" : _requested ? "正在核对原共管权限" : "正在等待房主重新上线";
+    internal static string Status => !R.IsConnected ? RimText.Get("网络中断，正在重连服务器") :
+        _approved ? RimText.Get("已恢复共管，正在同步新快照") : _requested ? RimText.Get("正在核对原共管权限") : RimText.Get("正在等待房主重新上线");
     internal static int Seconds => (int)Math.Max(0, (_deadline - Environment.TickCount64 + 999) / 1000);
 
     internal static string StartVisit(string key)
@@ -48,7 +48,7 @@ internal static class CoopRecovery
     // HOST_LEFT precedes the new roster. Don't immediately apply to the stale row.
     internal static void RosterChanged()
     {
-        if (Waiting && !R.Players.Any(p => p.Online && p.PlayerId == _owner && p.ActiveColonyKey == _key))
+        if (Waiting && !R.Players.Any(p => p.HostsColony(_owner, _key)))
             _awaitingRoster = false;
     }
 
@@ -57,16 +57,16 @@ internal static class CoopRecovery
         if (!Waiting || LongEventHandler.AnyEventNowOrWaiting) return;
         if (Seconds == 0 || !RimSphereMod.Settings.AutoReconnectOnLoad)
         {
-            Cancel("共管恢复已结束，请重新申请加入。");
+            Cancel(RimText.Get("共管恢复已结束，请重新申请加入。"));
             return;
         }
         if (!R.IsConnected || _requested || _awaitingRoster) return;
         if (R.LocalPlayerId != _user)
         {
-            Cancel("登录身份已变化，请重新申请共管。");
+            Cancel(RimText.Get("登录身份已变化，请重新申请共管。"));
             return;
         }
-        if (!R.Players.Any(p => p.PlayerId == _owner && p.Online && p.ActiveColonyKey == _key) ||
+        if (!R.Players.Any(p => p.HostsColony(_owner, _key)) ||
             !R.Settlements.Any(s => s.SettlementKey == _key && s.OwnerPlayerId == _owner && s.CoopOpen)) return;
         _requested = R.Transport.Send(new CoopJoinRequestPacket
         {
@@ -81,12 +81,12 @@ internal static class CoopRecovery
             return false;
         if (!decision.Approved || Seconds == 0)
         {
-            Cancel("共管未恢复，请重新申请。" + decision.Reason);
+            Cancel(RimText.Get("共管未恢复，请重新申请。") + decision.Reason);
             if (!decision.Approved && (decision.HostRequiredMods.Count > 0 || decision.BlockedModIds.Count > 0))
             {
                 R.RememberHostModMismatch(decision.Reason, decision.HostRequiredMods, decision.BlockedModIds);
                 Find.WindowStack?.Add(new UI.Dialog_ModMismatch(
-                    decision.Reason, decision.HostRequiredMods, decision.BlockedModIds, targetLabel: "房主"));
+                    decision.Reason, decision.HostRequiredMods, decision.BlockedModIds, targetLabel: RimText.Get("房主")));
             }
             return false;
         }

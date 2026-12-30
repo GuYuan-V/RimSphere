@@ -74,7 +74,7 @@ internal sealed class ServerConfigTransferDialog : Window
     {
         Text.Font = GameFont.Medium;
         Widgets.Label(new Rect(0, 0, rect.width - 36f, 32f),
-            _isExport ? "导出配置" : "导入配置");
+            _isExport ? RimText.Get("导出配置") : RimText.Get("导入配置"));
         Text.Font = GameFont.Small;
 
         if (_isExport) DrawExportBody(rect);
@@ -82,85 +82,88 @@ internal sealed class ServerConfigTransferDialog : Window
 
         if (!string.IsNullOrEmpty(_status))
         {
-            GUI.color = _status.Contains("失败") || _status.Contains("错误")
+            GUI.color = _status.Contains(RimText.Get("失败")) || _status.Contains(RimText.Get("错误"))
                 ? new Color(1f, 0.6f, 0.6f)
                 : new Color(0.74f, 0.96f, 0.80f);
             Widgets.Label(new Rect(0, rect.height - 70f, rect.width, 28f), _status);
             GUI.color = Color.white;
         }
 
-        if (Widgets.ButtonText(new Rect(0, rect.height - 36f, 110f, 34f), "关闭"))
+        if (Widgets.ButtonText(new Rect(0, rect.height - 36f, 110f, 34f), RimText.Get("关闭")))
             Close();
     }
 
+    // Preview the settings included in the export.
     private void DrawExportBody(Rect rect)
     {
         var list = new Listing_Standard();
         list.Begin(new Rect(0, 40f, rect.width, rect.height - 118f));
 
         GUI.color = new Color(0.78f, 0.89f, 1f);
-        list.Label("导出的 server.json 可用于备份或直接复制到独立服务端目录。");
+        list.Label(RimText.Get("导出的 server.json 可用于备份或直接复制到独立服务端目录。"));
         GUI.color = Color.white;
         list.GapLine();
 
-        _bindAddress = list.TextEntryLabeled("监听地址", _bindAddress);
-        _portText = list.TextEntryLabeled("端口", _portText);
+        _bindAddress = list.TextEntryLabeled(RimText.Get("监听地址"), _bindAddress);
+        _portText = list.TextEntryLabeled(RimText.Get("端口"), _portText);
         list.Gap(4f);
 
-        list.CheckboxLabeled($"包含核心模组清单（{_activeCoreModCount} 个）", ref _includeRequiredMods);
+        list.CheckboxLabeled(string.Format(RimText.Get("包含核心模组清单（{0} 个）"), _activeCoreModCount), ref _includeRequiredMods);
         if (_hasWorld)
-            list.CheckboxLabeled("包含当前星球参数", ref _includeWorldParams);
+            list.CheckboxLabeled(RimText.Get("包含当前星球参数"), ref _includeWorldParams);
         else
         {
             GUI.color = new Color(0.7f, 0.72f, 0.76f);
-            list.Label("当前未进入存档，将保留默认星球参数。");
+            list.Label(RimText.Get("当前未进入存档，将保留默认星球参数。"));
             GUI.color = Color.white;
         }
         if (_hasMyId)
-            list.CheckboxLabeled($"将我的 ID 设为管理员（{RimSphereRuntime.LocalPlayerId}）", ref _includeMyAdminId);
-        list.CheckboxLabeled("包含房间密码", ref _includePassword);
+            list.CheckboxLabeled(string.Format(RimText.Get("将我的 ID 设为管理员（{0}）"), RimSphereRuntime.LocalPlayerId), ref _includeMyAdminId);
+        list.CheckboxLabeled(RimText.Get("包含房间密码"), ref _includePassword);
         list.Gap(6f);
 
-        list.Label("导出文件路径：");
+        list.Label(RimText.Get("导出文件路径："));
         _filePath = list.TextEntry(_filePath);
         list.End();
 
         float y = rect.height - 36f;
-        if (Widgets.ButtonText(new Rect(118f, y, 100f, 34f), "打开目录"))
+        if (Widgets.ButtonText(new Rect(118f, y, 100f, 34f), RimText.Get("打开目录")))
             OpenExportFolder();
-        if (Widgets.ButtonText(new Rect(224f, y, 108f, 34f), "复制 JSON"))
+        if (Widgets.ButtonText(new Rect(224f, y, 108f, 34f), RimText.Get("复制 JSON")))
         {
             string json = BuildExportJson();
             GUIUtility.systemCopyBuffer = json;
-            _status = $"已复制配置 JSON 到剪贴板（{json.Length:N0} 字符）。";
+            _status = string.Format(RimText.Get("已复制配置 JSON 到剪贴板（{0:N0} 字符）。"), json.Length);
         }
-        if (Widgets.ButtonText(new Rect(338f, y, 142f, 34f), "另存时间戳备份"))
+        if (Widgets.ButtonText(new Rect(338f, y, 142f, 34f), RimText.Get("另存时间戳备份")))
             WriteBackupFile();
-        if (Widgets.ButtonText(new Rect(rect.width - 168f, y, 168f, 34f), "导出为 server.json"))
+        if (Widgets.ButtonText(new Rect(rect.width - 168f, y, 168f, 34f), RimText.Get("导出为 server.json")))
             WriteMainExportFile();
     }
 
+    // Review the incoming settings before applying them.
     private void DrawImportBody(Rect rect)
     {
         var list = new Listing_Standard();
         list.Begin(new Rect(0, 42f, rect.width, rect.height - 122f));
-        list.Label("支持从 server.json 文件或剪贴板导入配置：");
+        list.Label(RimText.Get("支持从 server.json 文件或剪贴板导入配置："));
         list.Gap(8f);
-        list.Label("配置文件路径：");
+        list.Label(RimText.Get("配置文件路径："));
         _filePath = list.TextEntry(_filePath);
         list.Gap(8f);
         GUI.color = new Color(0.78f, 0.86f, 0.96f);
-        list.Label("导入后点击「保存」或「开启服务端」生效。");
+        list.Label(RimText.Get("导入后点击「保存」或「开启服务端」生效。"));
         GUI.color = Color.white;
         list.End();
 
         float y = rect.height - 36f;
-        if (Widgets.ButtonText(new Rect(rect.width - 332f, y, 166f, 34f), "从剪贴板导入 JSON"))
-            ImportFromText(GUIUtility.systemCopyBuffer, "剪贴板");
-        if (Widgets.ButtonText(new Rect(rect.width - 158f, y, 158f, 34f), "从文件导入"))
+        if (Widgets.ButtonText(new Rect(rect.width - 332f, y, 166f, 34f), RimText.Get("从剪贴板导入 JSON")))
+            ImportFromText(GUIUtility.systemCopyBuffer, RimText.Get("剪贴板"));
+        if (Widgets.ButtonText(new Rect(rect.width - 158f, y, 158f, 34f), RimText.Get("从文件导入")))
             ImportFromFile();
     }
 
+    // Serialize the portable fields selected by the administrator.
     private string BuildExportJson()
     {
         int port = int.TryParse(_portText, out int p) && p is >= 1 and <= 65535 ? p : ProtocolConstants.DefaultPort;
@@ -217,12 +220,12 @@ internal sealed class ServerConfigTransferDialog : Window
             string? dir = Path.GetDirectoryName(target);
             if (!string.IsNullOrEmpty(dir)) Directory.CreateDirectory(dir);
             File.WriteAllText(target, BuildExportJson(), new UTF8Encoding(false));
-            _status = $"已导出：{target}";
-            Messages.Message($"已导出服务端配置：{target}", MessageTypeDefOf.PositiveEvent, false);
+            _status = string.Format(RimText.Get("已导出：{0}"), target);
+            Messages.Message(string.Format(RimText.Get("已导出服务端配置：{0}"), target), MessageTypeDefOf.PositiveEvent, false);
         }
         catch (Exception ex)
         {
-            _status = $"导出失败：{ex.Message}";
+            _status = string.Format(RimText.Get("导出失败：{0}"), ex.Message);
         }
     }
 
@@ -235,12 +238,12 @@ internal sealed class ServerConfigTransferDialog : Window
             Directory.CreateDirectory(dir);
             string backupPath = Path.Combine(dir, $"server-backup-{DateTime.Now:yyyyMMdd-HHmmss}.json");
             File.WriteAllText(backupPath, BuildExportJson(), new UTF8Encoding(false));
-            _status = $"已保存备份：{backupPath}";
-            Messages.Message($"已保存配置备份：{backupPath}", MessageTypeDefOf.PositiveEvent, false);
+            _status = string.Format(RimText.Get("已保存备份：{0}"), backupPath);
+            Messages.Message(string.Format(RimText.Get("已保存配置备份：{0}"), backupPath), MessageTypeDefOf.PositiveEvent, false);
         }
         catch (Exception ex)
         {
-            _status = $"备份失败：{ex.Message}";
+            _status = string.Format(RimText.Get("备份失败：{0}"), ex.Message);
         }
     }
 
@@ -255,7 +258,7 @@ internal sealed class ServerConfigTransferDialog : Window
         }
         catch (Exception ex)
         {
-            _status = $"打开目录失败：{ex.Message}";
+            _status = string.Format(RimText.Get("打开目录失败：{0}"), ex.Message);
         }
     }
 
@@ -264,13 +267,13 @@ internal sealed class ServerConfigTransferDialog : Window
         try
         {
             string path = _filePath.Trim();
-            if (!File.Exists(path)) { _status = $"错误：文件不存在：{path}"; return; }
+            if (!File.Exists(path)) { _status = string.Format(RimText.Get("错误：文件不存在：{0}"), path); return; }
             string json = File.ReadAllText(path, Encoding.UTF8);
             ImportFromText(json, Path.GetFileName(path));
         }
         catch (Exception ex)
         {
-            _status = $"读取文件失败：{ex.Message}";
+            _status = string.Format(RimText.Get("读取文件失败：{0}"), ex.Message);
         }
     }
 
@@ -278,11 +281,11 @@ internal sealed class ServerConfigTransferDialog : Window
     {
         if (!ServerConfigExport.TryDeserialize(json ?? string.Empty, out var cfg, out string err) || cfg == null)
         {
-            _status = $"导入失败：{err}";
+            _status = string.Format(RimText.Get("导入失败：{0}"), err);
             return;
         }
         _onImported?.Invoke(cfg);
-        Messages.Message($"已从 {sourceName} 导入配置「{cfg.ServerName}」（禁用 {cfg.ModPolicy.BlockedModIds.Count}，白名单 {cfg.ModPolicy.ClientOptionalAllowlist.Count}，必装核心 {cfg.RequiredMods.Count}）。", MessageTypeDefOf.PositiveEvent, false);
+        Messages.Message(string.Format(RimText.Get("已从 {0} 导入配置「{1}」（禁用 {2}，白名单 {3}，必装核心 {4}）。"), sourceName, cfg.ServerName, cfg.ModPolicy.BlockedModIds.Count, cfg.ModPolicy.ClientOptionalAllowlist.Count, cfg.RequiredMods.Count), MessageTypeDefOf.PositiveEvent, false);
         Close();
     }
 }

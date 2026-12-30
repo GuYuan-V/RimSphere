@@ -17,7 +17,7 @@ public sealed class LiveReplicaMapParent : MapParent
     public string OwnerPlayerId = string.Empty;
     public string SettlementLabel = string.Empty;
 
-    public override string Label => string.IsNullOrEmpty(SettlementLabel) ? "实时镜像" : $"{SettlementLabel}（实时共管）";
+    public override string Label => string.IsNullOrEmpty(SettlementLabel) ? RimText.Get("实时镜像") : string.Format(RimText.Get("{0}（实时共管）"), SettlementLabel);
     public override Texture2D ExpandingIcon => Faction.OfPlayer.def.FactionIcon;
     public override Color ExpandingIconColor => Faction.OfPlayer.Color;
     public override Material Material => MaterialPool.MatFrom(Faction.OfPlayer.def.settlementTexturePath,
@@ -38,7 +38,7 @@ public sealed class LiveReplicaMapParent : MapParent
         int awayCount = Transfer.PawnTransferService.GetAwayPawns()
             .Count(a => string.Equals(a.TargetSettlementKey, SettlementKey, StringComparison.OrdinalIgnoreCase));
         bool hostCanCtrl = Transfer.PawnTransferService.GetAwayHostCanControl(SettlementKey);
-        string line = $"我方支援小人驻留中：{awayCount} 人（{(hostCanCtrl ? "共控：已开" : "仅我方操控")}）";
+        string line = string.Format(RimText.Get("我方支援小人驻留中：{0} 人（{1}）"), awayCount, (hostCanCtrl ? RimText.Get("共控：已开") : RimText.Get("仅我方操控")));
         return string.IsNullOrEmpty(baseStr) ? line : $"{baseStr}\n{line}";
     }
 
@@ -57,8 +57,8 @@ public sealed class LiveReplicaMapParent : MapParent
         bool hasAway = Transfer.PawnTransferService.HasAwayPawnsAt(SettlementKey);
         yield return new Command_Action
         {
-            defaultLabel = hasAway ? "进入支援基地" : "切到共管基地",
-            defaultDesc = "切换到该殖民地的实时画面（本基地继续后台运行）。",
+            defaultLabel = hasAway ? RimText.Get("进入支援基地") : RimText.Get("切到共管基地"),
+            defaultDesc = string.Format(RimText.Get("切换到该殖民地的实时画面。共管时自家{0}。"), HomeClock.Description),
             icon = ContentFinder<Texture2D>.Get("UI/Commands/ShowMap"),
             hotKey = KeyBindingDefOf.Misc1,
             action = () => ReplicaClientManager.SwitchToReplicaMap()
@@ -69,15 +69,15 @@ public sealed class LiveReplicaMapParent : MapParent
             bool hostCanCtrl = Transfer.PawnTransferService.GetAwayHostCanControl(SettlementKey);
             yield return new Command_Action
             {
-                defaultLabel = hostCanCtrl ? "共控：已开" : "共控：已关",
-                defaultDesc = "切换是否允许对方共同操控你派出的支援小人（你仍可同时操控）。",
+                defaultLabel = hostCanCtrl ? RimText.Get("共控：已开") : RimText.Get("共控：已关"),
+                defaultDesc = RimText.Get("切换是否允许对方共同操控你派出的支援小人（你仍可同时操控）。"),
                 icon = hostCanCtrl ? TexCommand.Install : TexCommand.ForbidOff,
                 action = () => Transfer.PawnTransferService.SetAwayHostCanControl(SettlementKey, !hostCanCtrl)
             };
             yield return new Command_Action
             {
-                defaultLabel = "召回支援小人",
-                defaultDesc = "向宿主机发起归队请求，打包带回最新伤势、经验与战利品。",
+                defaultLabel = RimText.Get("召回支援小人"),
+                defaultDesc = RimText.Get("向宿主机发起归队请求，打包带回最新伤势、经验与战利品。"),
                 icon = TexCommand.Install,
                 action = () => Transfer.PawnTransferService.RequestRecallAwayPawns(SettlementKey, emergencyOffline: false)
             };
@@ -208,6 +208,7 @@ public static partial class ReplicaClientManager
     private static readonly HashSet<int> ReceivedLetterIds = new();
     private static readonly HashSet<Letter> ReplicaLetters = new();
     private static LetterStack? inboxStack;
+    private static LetterStack? localInbox;
     private static string inboxSettlement = "";
 
     private static readonly Dictionary<string, SnapshotAssembly> PendingAssemblies = new(StringComparer.OrdinalIgnoreCase);
@@ -271,7 +272,7 @@ public static partial class ReplicaClientManager
     private static string _lastOpenedSettlementKey = string.Empty;
     private static uint _lastOpenedSnapshotId;
     private static ReplicaViewportReporter? _viewport;
-    internal static string ViewportStatus => _viewport?.Status ?? "未启用，使用全图更新";
+    internal static string ViewportStatus => _viewport?.Status ?? RimText.Get("未启用，使用全图更新");
     private static readonly Dictionary<int, Thing> RemoteIdToLocal = new();
     private static readonly Dictionary<Thing, int> LocalToRemoteId = new(ReferenceEqualityComparer.Instance);
     private static readonly HashSet<int> PendingSnapshotDespawns = new();
@@ -331,6 +332,9 @@ public static partial class ReplicaClientManager
         CloseBlockingTabsForMapSwitch();
         ReplicaVisualEffects.Clear();
         Current.Game.CurrentMap = home;
+        DateReadout.Reset();
+        RimSphereRuntime.SendColonyHeartbeatIfReady();
+        ReplicaTradeClient.Clear();
         Find.Selector?.ClearSelection();
         if (Find.UIRoot is UIRoot_Play play && play.mapUI != null)
         {
@@ -350,6 +354,8 @@ public static partial class ReplicaClientManager
             _lastHomeMap = cur;
         CloseBlockingTabsForMapSwitch();
         Current.Game.CurrentMap = replica;
+        DateReadout.Reset();
+        RimSphereRuntime.SendColonyHeartbeatIfReady();
         Find.Selector?.ClearSelection();
         if (Find.UIRoot is UIRoot_Play play && play.mapUI != null)
         {
@@ -442,7 +448,7 @@ public static partial class ReplicaClientManager
             string.IsNullOrEmpty(_pendingEntrySettlementKey))
             return;
 
-        string msg = string.IsNullOrWhiteSpace(reason) ? "房主已离开当前殖民地，实时镜像已关闭。" : reason;
+        string msg = string.IsNullOrWhiteSpace(reason) ? RimText.Get("房主已离开当前殖民地，实时镜像已关闭。") : reason;
         UI.CoopAccess.Left();
         if (ShouldIsolatePureCoopReplica || _bootstrappingPureCoopPlay)
         {
@@ -467,7 +473,7 @@ public static partial class ReplicaClientManager
         var self = players.FirstOrDefault(p =>
             string.Equals(p.PlayerId, RimSphereRuntime.LocalPlayerId, StringComparison.OrdinalIgnoreCase));
         if (self != null && !string.Equals(self.ActiveColonyKey, ActiveSettlementKey, StringComparison.OrdinalIgnoreCase))
-            OnHostColonyClosed("已结束当前共管，正在返回主菜单...");
+            OnHostColonyClosed(RimText.Get("已结束当前共管，正在返回主菜单..."));
     }
 
     public static void SubscribeToColony(string settlementKey, bool requestControl = true, bool silentSpectate = false)
@@ -483,8 +489,8 @@ public static partial class ReplicaClientManager
         });
         Messages.Message(
             silentSpectate
-                ? "正在以管理员隐身模式进入目标殖民地实时画面..."
-                : $"正在连接「{settlementKey}」实时镜像地图...",
+                ? RimText.Get("正在以管理员隐身模式进入目标殖民地实时画面...")
+                : string.Format(RimText.Get("正在连接「{0}」实时镜像地图..."), settlementKey),
             MessageTypeDefOf.NeutralEvent, false);
     }
 
@@ -525,6 +531,10 @@ public static partial class ReplicaClientManager
             Current.Game.World = World.SharedWorldSync.Generate(world);
             Find.GameInitData.ChooseRandomStartingTile();
             Find.GameInitData.mapSize = 50;
+            // Scenario callbacks can already record tales while generating
+            // starting pawns. Use the same origin as Game.InitNewGame until
+            // ApplyHostClock replaces it with the actual colony's clock.
+            _shellGame.tickManager.gameStartAbsTick = GenTicks.ConfiguredTicksAbsAtGameStart;
             Find.Scenario.PostIdeoChosen();
             Find.GameInitData.PrepForMapGen();
             Find.Scenario.PreMapGenerate();
@@ -582,7 +592,7 @@ public static partial class ReplicaClientManager
         UI.CoopAccess.Left();
         if (notifyServer && ShouldIsolatePureCoopReplica)
         {
-            RimSphereRuntime.Disconnect("退出共管");
+            RimSphereRuntime.Disconnect(RimText.Get("退出共管"));
             return;
         }
         ReplicaBackground.Update(false);
@@ -601,6 +611,7 @@ public static partial class ReplicaClientManager
         }
     }
 
+    // Release map-specific references before switching colonies.
     private static void ResetActiveReplica(bool notifyServer, bool releaseWithShell = false, bool preserveCurrentMapForSwap = false)
     {
         World.TravelSync.CloseView(releaseWithShell);
@@ -697,6 +708,7 @@ public static partial class ReplicaClientManager
         }
     }
 
+    // Assemble fragments for the current settlement.
     public static void OnSnapshotChunk(ReplicaSnapshotChunkPacket chunk)
     {
         if (CoopRecovery.Waiting && (!CoopRecovery.Approved || chunk.IsHostileFoggedViewer ||
@@ -727,9 +739,9 @@ public static partial class ReplicaClientManager
             asm.ReceivedCount++;
             if (asm.ReceivedCount == 1 && asm.TotalChunks > 1)
             {
-                string msg = CoopRecovery.Waiting ? $"共管重连，正在同步快照 (1/{asm.TotalChunks})..." : asm.IsMapSwitch
-                    ? $"房主已切换地图，正在同步快照 (1/{asm.TotalChunks})..."
-                    : $"正在接收基地快照 (1/{asm.TotalChunks})...";
+                string msg = CoopRecovery.Waiting ? string.Format(RimText.Get("共管重连，正在同步快照 (1/{0})..."), asm.TotalChunks) : asm.IsMapSwitch
+                    ? string.Format(RimText.Get("房主已切换地图，正在同步快照 (1/{0})..."), asm.TotalChunks)
+                    : string.Format(RimText.Get("正在接收基地快照 (1/{0})..."), asm.TotalChunks);
                 Messages.Message(msg, MessageTypeDefOf.NeutralEvent, false);
             }
         }
@@ -756,9 +768,9 @@ public static partial class ReplicaClientManager
                 return;
             }
             MapSnapshotData snap = MapSnapshotData.Decode(full);
+            if (!StringComparer.OrdinalIgnoreCase.Equals(snap.SettlementKey, chunk.SettlementKey)) return;
             if (CoopRecovery.Waiting && snap.SettlementKey != ActiveSettlementKey) return;
-            if (!chunk.IsHostileFoggedViewer && asm.PendingMail is { Count: > 0 } mailToKeep &&
-                StringComparer.OrdinalIgnoreCase.Equals(snap.SettlementKey, chunk.SettlementKey))
+            if (!chunk.IsHostileFoggedViewer && asm.PendingMail is { Count: > 0 } mailToKeep)
                 snap.HostLetters = mailToKeep.Concat(snap.HostLetters).DistinctBy(l => l.Id).ToList();
             _lastOpenedSettlementKey = chunk.SettlementKey;
             _lastOpenedSnapshotId = chunk.SnapshotId;
@@ -771,6 +783,43 @@ public static partial class ReplicaClientManager
         }
     }
 
+    // FinalizeInit hooks (e.g. ReGrowth rain splashes) require every terrain cell to exist.
+    // Normal content generation is disabled for mirrors. Use the host grids before these hooks.
+    private static void PopulateReplicaTerrain(Map map, MapSnapshotData snap)
+    {
+        int totalCells = Math.Min(map.cellIndices.NumGridCells, snap.TerrainGrid.Length);
+        TerrainDef? spaceTerr = snap.HostRenderWorld ? DefDatabase<TerrainDef>.GetNamedSilentFail("Space") : null;
+        TerrainDef fallbackTerr = spaceTerr ?? TerrainDefOf.Soil;
+        var terrainCache = snap.DefTable.Select(n => string.IsNullOrEmpty(n) ? fallbackTerr : (DefDatabase<TerrainDef>.GetNamedSilentFail(n) ?? fallbackTerr)).ToArray();
+        var roofCache = snap.DefTable.Select(n => string.IsNullOrEmpty(n) ? null : DefDatabase<RoofDef>.GetNamedSilentFail(n)).ToArray();
+
+        for (int i = 0; i < totalCells; i++)
+        {
+            IntVec3 c = map.cellIndices.IndexToCell(i);
+            if (spaceTerr != null)
+                map.terrainGrid.SetTerrain(c, spaceTerr);
+            if (snap.FoundationGrid.Length > i && snap.FoundationGrid[i] != 0)
+            {
+                TerrainDef fd = terrainCache[Math.Min(snap.FoundationGrid[i], (ushort)(terrainCache.Length - 1))];
+                if (fd.isFoundation)
+                    map.terrainGrid.SetFoundation(c, fd);
+            }
+            TerrainDef td = terrainCache[Math.Min(snap.TerrainGrid[i], (ushort)(terrainCache.Length - 1))];
+            if (td.isFoundation)
+            {
+                if (map.terrainGrid.FoundationAt(i) != td)
+                    map.terrainGrid.SetFoundation(c, td);
+            }
+            else if (td != spaceTerr)
+            {
+                map.terrainGrid.SetTerrain(c, td);
+            }
+            RoofDef? rf = roofCache[Math.Min(snap.RoofGrid[i], (ushort)(roofCache.Length - 1))];
+            if (map.roofGrid.RoofAt(c) != rf) map.roofGrid.SetRoof(c, rf);
+        }
+    }
+
+    // Establish the mirror map before populating its objects.
     private static void OpenReplicaFromSnapshot(MapSnapshotData snap)
     {
         bool worldMismatch = ShouldIsolatePureCoopReplica &&
@@ -781,8 +830,8 @@ public static partial class ReplicaClientManager
             _pendingEntrySnapshot = snap;
             _pendingEntrySettlementKey = snap.SettlementKey;
             RimSphereLog.Info("REPLICA", worldMismatch
-                ? $"已收到新世界基地快照（{snap.SettlementName}，{snap.Things.Count} 物体），正在重建匹配的世界..."
-                : $"已收到基地快照（{snap.SettlementName}，{snap.Things.Count} 物体），正在自动进入实时镜像场景...");
+                ? string.Format(RimText.Get("已收到新世界基地快照（{0}，{1} 物体），正在重建匹配的世界..."), snap.SettlementName, snap.Things.Count)
+                : string.Format(RimText.Get("已收到基地快照（{0}，{1} 物体），正在自动进入实时镜像场景..."), snap.SettlementName, snap.Things.Count));
             BeginPureCoopEntryIfNeeded(snap.SettlementKey);
             return;
         }
@@ -796,9 +845,14 @@ public static partial class ReplicaClientManager
         var savedViewport = _viewport;
         LiveReplicaMapParent? oldParent = ActiveParent;
         Map? oldMap = oldParent?.Map;
+        Map? stayHome = oldMap != null && !ShouldIsolatePureCoopReplica &&
+            string.Equals(oldParent?.SettlementKey, snap.SettlementKey, StringComparison.OrdinalIgnoreCase) &&
+            Find.CurrentMap is { Disposed: false } current && !IsReplicaMap(current) ? current : null;
+        foreach (var letter in ReplicaLetters.OfType<ReplicaMirrorLetter>()) letter.Target = null;
         IntVec3 previousFocus = CoopRecovery.Waiting && oldMap == Find.CurrentMap && Find.CameraDriver != null
             ? Find.CameraDriver.CurrentViewRect.CenterCell : IntVec3.Invalid;
-        bool wasSilent = IsSilentInspecting;
+        bool wasSilent = IsSilentInspecting && !UI.CoopAccess.IsManagingColony(snap.SettlementKey) &&
+            string.Equals(ActiveSettlementKey, snap.SettlementKey, StringComparison.OrdinalIgnoreCase);
 
         RimSphereLog.Info("REPLICA", $"正在打开「{snap.SettlementName}」实时镜像地图（{snap.SizeX}x{snap.SizeZ}，{snap.Things.Count} 物体，{snap.Pawns.Count} 小人）");
         ResetActiveReplica(notifyServer: false, preserveCurrentMapForSwap: oldParent != null);
@@ -825,7 +879,11 @@ public static partial class ReplicaClientManager
         Map map = MapGenerator.GenerateMap(
             new IntVec3(snap.SizeX, 1, snap.SizeZ),
             parent,
-            genDef);
+            genDef, extraInitBeforeContentGen: generated =>
+            {
+                PopulateReplicaTerrain(generated, snap);
+                ReplicaBandSync.ApplyBeforeFinalizeInit(generated, snap);
+            });
 
         // Defense-in-depth: wipe any stray things/pawns spawned by third-party MapComponent.MapGenerated
         // or Harmony postfixes so the replica matches the host map identically.
@@ -845,16 +903,24 @@ public static partial class ReplicaClientManager
         }
         map.fogGrid?.ClearAllFog();
 
-        ActiveParent = parent;
-        Current.Game.CurrentMap = map;
-        UI.CoopAccess.UpdateTools();
-        if (Find.World?.renderer != null && Find.World.renderer.wantedMode != RimWorld.Planet.WorldRenderMode.None)
-            Find.World.renderer.wantedMode = RimWorld.Planet.WorldRenderMode.None;
+        // Re-assert authoritative NPC settlements & static world sites idempotently after InitNewGame/FinalizeInit
+        // so late third-party redistribution steps (e.g. Boots_SensibleFactions) never leave mismatched sites.
+        if (ShouldIsolatePureCoopReplica && World.SharedWorldSync.HostWorld != null)
+            World.SharedWorldSync.ApplyAuthoritativeWorldLayout(Current.Game?.World, World.SharedWorldSync.HostWorld);
 
-        // Focus camera directly on host colonists' center instead of empty map corner/center.
-        IntVec3 focusCell = previousFocus.IsValid && previousFocus.InBounds(map) &&
-            oldMap?.Size == map.Size ? previousFocus : ComputeHostColonistsFocusCell(map, snap);
-        CameraJumper.TryJump(focusCell, map);
+        ActiveParent = parent;
+        if (Current.Game != null)
+            Current.Game.CurrentMap = stayHome ?? map;
+        UI.CoopAccess.UpdateTools();
+        if (stayHome == null)
+        {
+            if (Find.World?.renderer != null && Find.World.renderer.wantedMode != RimWorld.Planet.WorldRenderMode.None)
+                Find.World.renderer.wantedMode = RimWorld.Planet.WorldRenderMode.None;
+            IntVec3 focusCell = previousFocus.IsValid && previousFocus.InBounds(map) &&
+                oldMap?.Size == map.Size ? previousFocus : ComputeHostColonistsFocusCell(map, snap);
+            ReplicaBandSync.SyncCameraBand(map, focusCell);
+            CameraJumper.TryJump(focusCell, map);
+        }
 
         // Dispose the previous replica map AFTER the new map is active so RimWorld never drops to 0 maps.
         if (oldParent != null && !ReferenceEquals(oldParent, parent))
@@ -863,7 +929,7 @@ public static partial class ReplicaClientManager
             {
                 Find.Selector?.ClearSelection();
                 if (oldMap != null && !oldMap.Disposed)
-                    Current.Game.DeinitAndRemoveMap(oldMap, notifyPlayer: false);
+                    Current.Game?.DeinitAndRemoveMap(oldMap, notifyPlayer: false);
                 if (Find.WorldObjects != null && Find.WorldObjects.Contains(oldParent))
                     Find.WorldObjects.Remove(oldParent);
             }
@@ -895,37 +961,6 @@ public static partial class ReplicaClientManager
             CleanupPureCoopShellColony(map);
         World.SharedWorldSync.SyncRemoteSettlements(RimSphereRuntime.Settlements, RimSphereRuntime.LocalPlayerId);
 
-        // Apply terrain, foundation, roof, and fog grids immediately (fast array pass).
-        int totalCells = Math.Min(map.cellIndices.NumGridCells, snap.TerrainGrid.Length);
-        TerrainDef? spaceTerr = snap.HostRenderWorld ? DefDatabase<TerrainDef>.GetNamedSilentFail("Space") : null;
-        TerrainDef fallbackTerr = spaceTerr ?? TerrainDefOf.Soil;
-        var terrainCache = snap.DefTable.Select(n => string.IsNullOrEmpty(n) ? fallbackTerr : (DefDatabase<TerrainDef>.GetNamedSilentFail(n) ?? fallbackTerr)).ToArray();
-        var roofCache = snap.DefTable.Select(n => string.IsNullOrEmpty(n) ? null : DefDatabase<RoofDef>.GetNamedSilentFail(n)).ToArray();
-
-        for (int i = 0; i < totalCells; i++)
-        {
-            IntVec3 c = map.cellIndices.IndexToCell(i);
-            if (spaceTerr != null)
-                map.terrainGrid.SetTerrain(c, spaceTerr);
-            if (snap.FoundationGrid.Length > i && snap.FoundationGrid[i] != 0)
-            {
-                TerrainDef fd = terrainCache[Math.Min(snap.FoundationGrid[i], (ushort)(terrainCache.Length - 1))];
-                if (fd.isFoundation)
-                    map.terrainGrid.SetFoundation(c, fd);
-            }
-            TerrainDef td = terrainCache[Math.Min(snap.TerrainGrid[i], (ushort)(terrainCache.Length - 1))];
-            if (td.isFoundation)
-            {
-                if (map.terrainGrid.FoundationAt(i) != td)
-                    map.terrainGrid.SetFoundation(c, td);
-            }
-            else if (td != spaceTerr)
-            {
-                map.terrainGrid.SetTerrain(c, td);
-            }
-            RoofDef? rf = roofCache[Math.Min(snap.RoofGrid[i], (ushort)(roofCache.Length - 1))];
-            if (map.roofGrid.RoofAt(c) != rf) map.roofGrid.SetRoof(c, rf);
-        }
         ReplicaFogSync.ApplySnapshotFog(map, snap.FogGrid);
         if (ModsConfig.OdysseyActive && snap.HostRenderWorld && map.Biome?.inVacuum == true)
         {
@@ -935,6 +970,8 @@ public static partial class ReplicaClientManager
         // Re-apply gas/snow/sand/pollution/conditions AFTER terrain setup so SetTerrain never wipes them.
         try { ReplicaEnvironmentSync.Apply(map, snap.ColonyStatus?.Environment); }
         catch (Exception ex) { Log.WarningOnce($"[RimSphere] 初始环境与气体同步失败：{ex.Message}", 507793); }
+        try { ReplicaItemVisualSync.Apply(map, snap.ItemVisuals); }
+        catch (Exception ex) { Log.WarningOnce($"[RimSphere] 初始物品外观同步失败：{ex.Message}", 508913); }
 
         // Unpack exact host colonist Scribe payload ONCE (preserves mod races/genes/hair/clothes/weapons/traits!).
         var unpackedColonists = new Dictionary<int, Pawn>();
@@ -1143,15 +1180,16 @@ public static partial class ReplicaClientManager
     private static void CompactLoadingDeltas()
     {
         if (LoadingDeltas.Count < 2) return;
-        var latest = ReplicaCatchUp.Merge(LoadingDeltas);
+        var latest = ReplicaCatchUp.MergeForPlayback(LoadingDeltas);
         LoadingDeltas.Clear();
         LoadingDeltas.Enqueue(latest);
     }
 
+    // Apply one batch in host order.
     private static void ApplyDeltaBatch(ReplicaDeltaBatchPacket batch)
     {
         Map? map = ActiveMap;
-        if (map == null || map.Disposed || !string.Equals(batch.SettlementKey, ActiveSettlementKey, StringComparison.OrdinalIgnoreCase))
+        if (map == null || !CurrentReplica(map) || !string.Equals(batch.SettlementKey, ActiveSettlementKey, StringComparison.OrdinalIgnoreCase))
             return;
 
         double arrivalMs = batch.ReceivedAtMs > 0 ? batch.ReceivedAtMs : Environment.TickCount64;
@@ -1212,10 +1250,19 @@ public static partial class ReplicaClientManager
         }
 
         // Associate new pawns with their latest position before the budgeted spawn.
+        List<MapDeltaEvent>? animalRoster = null;
         if (batch.CustomDeltaBlob.Length > 0)
         {
             foreach (var ev in MapDeltaEvent.DecodeList(batch.CustomDeltaBlob))
             {
+                if (ev.Kind == MapDeltaEventKind.AnimalRoster)
+                {
+                    if (ev.Flags == 0) animalRoster = new();
+                    animalRoster?.Add(ev);
+                    continue;
+                }
+                if (ev.Kind is MapDeltaEventKind.PawnSpawned or MapDeltaEventKind.PawnDespawned)
+                    animalRoster = null;
                 if (ev.Kind == MapDeltaEventKind.PawnProfile)
                 {
                     batch.ColonyStatus?.Pawns?.AttachProfile(ev);
@@ -1246,7 +1293,7 @@ public static partial class ReplicaClientManager
                 // initial spawn and designation queues are still in flight.
                 if (_buildingThings && ev.Kind is MapDeltaEventKind.DesignationAdded or MapDeltaEventKind.DesignationRemoved
                     or MapDeltaEventKind.PowerDevice or MapDeltaEventKind.PowerCircuit or MapDeltaEventKind.MiningPage
-                    or MapDeltaEventKind.NeedLevel)
+                    or MapDeltaEventKind.NeedLevel or MapDeltaEventKind.ModState)
                 {
                     ProgressiveBuildQueue.Enqueue(() => ApplyDeltaEvent(map, ev));
                     continue;
@@ -1258,11 +1305,18 @@ public static partial class ReplicaClientManager
         }
 
         // Reconcile only after new objects in this update have their remote IDs.
-        if (batch.ColonyStatus is { } status && !status.IsFogOnly())
-            ReplicaReadouts.Apply(map, status, applySummary: batch.HasEnvSync);
-        ReplicaReadouts.ApplyCombat(map, batch);
         if (batch.ColonyStatus?.FogMask is { Length: > 0 } mask)
             ReplicaFogSync.Apply(map, mask);
+        // Record authoritative hits before ApplyHealth derives fallback numbers
+        // from the same update. Ignore replayed frames for both types of cues.
+        if (CombatTimeline.TryReceive(batch, frameMs))
+            foreach (var fx in batch.CombatVisuals)
+                if (fx.Kind == CombatVisualKind.DamagePulse)
+                    ReplicaDamageNumbers.EmitFromVisual(fx);
+        if (batch.ColonyStatus is { } status && !status.IsFogOnly())
+            ReplicaReadouts.Apply(map, status, applySummary: batch.HasEnvSync);
+        if (animalRoster != null) ApplyAnimalRoster(map, animalRoster);
+        ReplicaReadouts.ApplyCombat(map, batch);
         foreach (var pd in batch.PawnDeltas)
         {
             if (PendingPawns.TryGetValue(pd.ThingId, out var arrival))
@@ -1280,14 +1334,6 @@ public static partial class ReplicaClientManager
                 }
                 UpdatePuppet(map, puppet, pd, frameMs);
             }
-        }
-
-        CombatTimeline.Receive(batch, frameMs);
-        for (int i = 0; i < batch.CombatVisuals.Count; i++)
-        {
-            var fx = batch.CombatVisuals[i];
-            if (fx.Kind == CombatVisualKind.DamagePulse)
-                ReplicaDamageNumbers.EmitFromVisual(fx);
         }
     }
 
@@ -1402,16 +1448,62 @@ public static partial class ReplicaClientManager
     private sealed class ReplicaMirrorLetter : StandardLetter
     {
         public int MatchedQuestId = -1;
+        public int DeliveryId;
+        public MapDeltaEvent? Target;
+
+        private bool CanJump()
+        {
+            if (Target is not { } target || !CanReadHostLetters || !ReplicaLetters.Contains(this) ||
+                Find.CurrentMap is not { } map || !CurrentReplica(map) || WorldRendererUtility.WorldSelected) return false;
+            if (target.ThingId > 0)
+            {
+                if (!TryResolveRemoteThing(target.ThingId, out var thing) || !thing.Spawned || thing.Map != map ||
+                    thing.Position.Fogged(map) || thing is Pawn p && p.IsHiddenFromPlayer()) return false;
+                lookTargets = new LookTargets(thing);
+            }
+            else
+            {
+                var cell = new IntVec3(target.CellX, 0, target.CellZ);
+                if (!cell.InBounds(map) || cell.Fogged(map)) return false;
+                lookTargets = new LookTargets(cell, map);
+            }
+            return true;
+        }
+
+        public override void CheckForMouseOverTextAt(float topY)
+        {
+            if (Mouse.IsOver(new Rect(Verse.UI.screenWidth - 50f, topY, 38f, 30f)) && CanJump())
+                lookTargets.TryHighlight();
+            base.CheckForMouseOverTextAt(topY);
+        }
+
+        public override void Removed()
+        {
+            // Native close options and right click both call Find.LetterStack.RemoveLetter.
+            // A visiting player's copy lives in the detached stack. Keep its delivery ID.
+            if (ReplicaLetters.Remove(this) && inboxStack != localInbox)
+                inboxStack?.LettersListForReading.Remove(this);
+            base.Removed();
+        }
 
         public override IEnumerable<DiaOption> Choices
         {
             get
             {
                 yield return Option_Close;
+                if (CanJump())
+                {
+                    var jump = Option_JumpToLocation;
+                    jump.action = () =>
+                    {
+                        if (CanJump()) Option_JumpToLocation.action();
+                    };
+                    yield return jump;
+                }
                 if (MatchedQuestId >= 0 && ReplicaQuestSync.FindSynced(MatchedQuestId) != null)
                 {
                     int targetId = MatchedQuestId;
-                    yield return new DiaOption("查看任务")
+                    yield return new DiaOption(RimText.Get("查看任务"))
                     {
                         action = () => ReplicaQuestSync.OpenQuestInTab(targetId),
                         resolveTree = true
@@ -1421,22 +1513,43 @@ public static partial class ReplicaClientManager
         }
     }
 
-    private static void ResetLetterInbox()
+    // Only redirect drawing. Serialization, letter delivery, the archive and outgoing
+    // snapshots must always see the original home stack, including during GUI events.
+    [HarmonyPatch(typeof(LetterStack), nameof(LetterStack.LettersOnGUI))]
+    private static class Patch_VisitingInbox
+    {
+        private static bool Prefix(LetterStack __instance, float __0, ref float ___lastTopYInt)
+        {
+            if (__instance != localInbox || inboxStack == null || inboxStack == __instance ||
+                !CurrentReplica(Find.CurrentMap) || WorldRendererUtility.WorldSelected || !CanReadHostLetters ||
+                !string.Equals(inboxSettlement, ActiveSettlementKey, StringComparison.OrdinalIgnoreCase)) return true;
+            inboxStack.LettersOnGUI(__0);
+            ___lastTopYInt = inboxStack.LastTopY;
+            return false;
+        }
+    }
+
+    private static bool CanReadHostLetters => !IsSilentInspecting && UI.CoopAccess.IsManagingColony(ActiveSettlementKey) &&
+        (CurrentPermissions & ColonyPermissionFlags.View) != 0;
+
+    internal static void ResetLetterInbox()
     {
         inboxStack?.LettersListForReading.RemoveAll(ReplicaLetters.Contains);
         ReplicaLetters.Clear();
         ReceivedLetterIds.Clear();
         inboxStack = null;
+        localInbox = null;
         inboxSettlement = "";
     }
 
+    // Keep host notifications scoped to the active colony.
     private static void ApplyHostRightPanel(List<RemoteAlertDto> alerts, List<RemoteLetterDto> letters)
     {
         SyncedHostAlerts = alerts ?? new List<RemoteAlertDto>();
         ReplicaAlertNavigation.BeginPanel();
         HasSyncedHostAlerts = true;
 
-        if (!ShouldIsolatePureCoopReplica || Find.LetterStack == null)
+        if (!CanReadHostLetters || Find.LetterStack == null)
             return;
 
         try
@@ -1444,11 +1557,13 @@ public static partial class ReplicaClientManager
             // Letters are deliveries, never a replacement for this player's inbox.
             // Keep the IDs when the same world refreshes its snapshot, including
             // IDs whose local copies the player has already opened or dismissed.
-            if (inboxStack != Find.LetterStack ||
+            if (inboxStack == null || localInbox != Find.LetterStack ||
+                (inboxStack == localInbox) != ShouldIsolatePureCoopReplica ||
                 !string.Equals(inboxSettlement, ActiveSettlementKey, StringComparison.OrdinalIgnoreCase))
             {
                 ResetLetterInbox();
-                inboxStack = Find.LetterStack;
+                localInbox = Find.LetterStack;
+                inboxStack = ShouldIsolatePureCoopReplica ? localInbox : new LetterStack();
                 inboxSettlement = ActiveSettlementKey;
             }
             var localLetters = inboxStack.LettersListForReading;
@@ -1470,13 +1585,14 @@ public static partial class ReplicaClientManager
                     ReplicaQuestSync.TryMatchQuestForLetter(dto.Label, dto.Text, out matchedQuestId);
                     var cl = new ReplicaMirrorLetter
                     {
-                        ID = Find.UniqueIDsManager?.GetNextLetterID() ?? dto.Id,
+                        ID = inboxStack == localInbox ? Find.UniqueIDsManager?.GetNextLetterID() ?? dto.Id : dto.Id,
                         def = targetDef,
                         Label = dto.Label,
                         Text = dto.Text ?? string.Empty,
                         arrivalTick = Find.TickManager?.TicksGame ?? 0,
                         arrivalTime = Time.time,
-                        MatchedQuestId = matchedQuestId
+                        MatchedQuestId = matchedQuestId,
+                        DeliveryId = dto.Id
                     };
                     localLetters.Add(cl);
                     ReplicaLetters.Add(cl);
@@ -1502,6 +1618,7 @@ public static partial class ReplicaClientManager
             GenScene.GoToMainMenu();
     }
 
+    // Share frame time between pending work and movement playback.
     public static void TickFrameBudgetAndInterpolation()
     {
         // Never touch maps, cleanup, or pending snapshot while RimWorld is executing a LongEvent.
@@ -1559,7 +1676,11 @@ public static partial class ReplicaClientManager
             }
         }
 
-        if (ProgressiveBuildQueue.Count == 0) _buildingThings = false;
+        if (ProgressiveBuildQueue.Count == 0 && _buildingThings)
+        {
+            _buildingThings = false;
+            ReplicaBandSync.DirtySeeBelow(ActiveMap);
+        }
         if (!_spawningPawns && _pendingEntrySnapshot == null && HasActiveReplica && !PendingAssemblies.ContainsKey(ActiveSettlementKey))
         {
             if (LoadingDeltas.Count > 1) CompactLoadingDeltas();
@@ -1679,6 +1800,7 @@ public static partial class ReplicaClientManager
         }
     }
 
+    // Release the temporary map used during direct co-op entry.
     private static void CleanupPureCoopShellColony(Map replicaMap)
     {
         try
@@ -1810,6 +1932,7 @@ public static partial class ReplicaClientManager
             rec.AuthorName);
     }
 
+    // Resolve the definition before placing a mirrored object.
     private static void SpawnReplicaThingInternal(
         Map map,
         int remoteThingId,
@@ -1873,7 +1996,7 @@ public static partial class ReplicaClientManager
                 : (DefDatabase<ThingDef>.GetNamedSilentFail(stuffName) ?? GenStuff.DefaultStuffFor(def));
         }
 
-        Thing thing = ThingMaker.MakeThing(def, stuff);
+        Thing thing = ReplicaItemSync.MakeDisplayThing(def, stuff);
         ReplicaItemSync.ApplyQuality(thing, thing is Building_Door ? (byte)(flags & ~ReplicaDoor.Held) : flags);
         float? fireSizeToApply = null;
         if (thing is Fire spawnFire)
@@ -1932,6 +2055,14 @@ public static partial class ReplicaClientManager
         look.FactionTag == 1 && (snap.ColonistScribeThingIds.Contains(look.ThingId) ||
             DefDatabase<ThingDef>.GetNamedSilentFail(snap.ResolveDef(look.RaceDefIdx))?.race?.Humanlike == true);
 
+    // A continuous random age cannot hit a single allowed value reliably.
+    // Such modded kinds would exhaust the game's 300 retries for each puppet.
+    // The host's age ticks are still applied by ReplicaPawnProfile afterwards.
+    internal static float? FixedKindAge(PawnKindDef kind) =>
+        kind.minGenerationAge == kind.maxGenerationAge && kind.minGenerationAge >= 0
+            ? kind.minGenerationAge : null;
+
+    // Create the local pawn used to display the host's character.
     private static void SpawnReplicaPuppet(Map map, MapSnapshotData snap, CompactPawnLook look, CompactPawnDelta? state, Pawn? exactPawn)
     {
         bool colonist = IsPlayerHumanlike(snap, look);
@@ -1951,7 +2082,7 @@ public static partial class ReplicaClientManager
                 {
                     pawn = exactPawn!;
                     if (!ReplicaPawnRegistration.ReadyForSpawn(pawn))
-                        throw new InvalidOperationException("完整人物缺少必需组件或无法作为活动人物生成。");
+                        throw new InvalidOperationException(RimText.Get("完整人物缺少必需组件或无法作为活动人物生成。"));
                     if (pawn.Faction != Faction.OfPlayer) pawn.SetFactionDirect(Faction.OfPlayer);
                     RestoreReplicaGear(pawn, snap, look, generated: false);
                 }
@@ -1961,7 +2092,8 @@ public static partial class ReplicaClientManager
                         DefDatabase<PawnKindDef>.GetNamedSilentFail(snap.ResolveDef(look.KindDefIdx)) ?? PawnKindDefOf.Colonist;
                     pawn = PawnGenerator.GeneratePawn(new PawnGenerationRequest(kind, ReplicaHostility.FactionFor(look.FactionTag),
                         PawnGenerationContext.NonPlayer, forceGenerateNewPawn: true, allowDead: false, allowDowned: !colonist,
-                        canGeneratePawnRelations: false, fixedGender: look.Gender is 1 or 2 ? (Gender)look.Gender : null));
+                        canGeneratePawnRelations: false, fixedBiologicalAge: FixedKindAge(kind),
+                        fixedGender: look.Gender is 1 or 2 ? (Gender)look.Gender : null));
                     if (pawn.health?.hediffSet != null)
                     {
                         pawn.health.hediffSet.hediffs.Clear();
@@ -1977,7 +2109,7 @@ public static partial class ReplicaClientManager
                 if (pawn.needs?.mood != null)
                     pawn.needs.mood.CurLevel = Math.Clamp((state?.MoodPercent ?? look.MoodPercent) / 100f, 0.01f, 1f);
                 if (colonist && pawn.Faction != Faction.OfPlayer)
-                    throw new InvalidOperationException("镜像人物未加入本地玩家派系。");
+                    throw new InvalidOperationException(RimText.Get("镜像人物未加入本地玩家派系。"));
                 ReplicaPawnRegistration.Spawn(map, pawn, cell, new Rot4(state?.Rotation ?? 2), look.ThingId, attempt == 0);
                 break;
             }
@@ -2119,14 +2251,23 @@ public static partial class ReplicaClientManager
         }
     }
 
+    // Route each delta to the matching map subsystem.
     private static void ApplyDeltaEvent(Map map, MapDeltaEvent ev)
     {
         try
         {
             switch (ev.Kind)
             {
+                case MapDeltaEventKind.ModState:
+                    Compat.ModSyncBridge.Restore(map, ev);
+                    break;
                 case MapDeltaEventKind.AlertTarget:
                     ReplicaAlertNavigation.Receive(ev);
+                    break;
+                case MapDeltaEventKind.LetterTarget:
+                    if (CanReadHostLetters && CurrentReplica(map))
+                        foreach (var letter in ReplicaLetters.OfType<ReplicaMirrorLetter>())
+                            if (letter.DeliveryId == ev.IntValue) letter.Target = ev;
                     break;
                 case MapDeltaEventKind.NeedLevel:
                     if (TryResolveRemoteThing(ev.ThingId, out var targetNeed) && targetNeed is Pawn pawnNeed &&
@@ -2155,6 +2296,7 @@ public static partial class ReplicaClientManager
                             ReplicaHostility.CleanupDespawningPawn(map, p);
                         }
                         if (!existing.Destroyed) existing.Destroy(DestroyMode.Vanish);
+                        ReplicaBandSync.DirtySeeBelow(map);
                     }
                     break;
 
@@ -2173,7 +2315,7 @@ public static partial class ReplicaClientManager
                         Pawn newPawn = passenger ?? PawnGenerator.GeneratePawn(new PawnGenerationRequest(pk, pf,
                             PawnGenerationContext.NonPlayer, forceGenerateNewPawn: true, allowDead: false, allowDowned: true,
                             canGeneratePawnRelations: false,
-                            fixedBiologicalAge: isYoung ? (devStage == DevelopmentalStage.Newborn ? 0f : devStage == DevelopmentalStage.Baby ? 0.1f : 5f) : null,
+                            fixedBiologicalAge: isYoung ? (devStage == DevelopmentalStage.Newborn ? 0f : devStage == DevelopmentalStage.Baby ? 0.1f : 5f) : FixedKindAge(pk),
                             fixedGender: rawGender is 1 or 2 ? (Gender)rawGender : null,
                             developmentalStages: isYoung ? devStage : DevelopmentalStage.Adult));
                         if (passenger == null && newPawn.RaceProps.Humanlike)
@@ -2240,6 +2382,7 @@ public static partial class ReplicaClientManager
                         ev.Flags,
                         factionTag: fTag,
                         ev.Label);
+                    ReplicaBandSync.DirtySeeBelow(map);
                     break;
 
                 case MapDeltaEventKind.ThingUpdated:
@@ -2251,6 +2394,13 @@ public static partial class ReplicaClientManager
                             break;
                         }
                         if (upd is Building_Door changedDoor) ApplyDoor(changedDoor, ev.Flags);
+                        if (ev.IntValue > 0 && upd.Spawned && upd.Map == map && upd.def.defName == ev.DefName &&
+                            ReplicaItemSync.Eligible(upd) && upd.def.stackLimit > 1 &&
+                            ev.IntValue <= upd.def.stackLimit && upd.stackCount != ev.IntValue)
+                        {
+                            upd.stackCount = ev.IntValue;
+                            upd.DirtyMapMesh(map);
+                        }
                         ReplicaForbidState.Apply(upd, (ev.Flags & 1) != 0);
                     }
                     break;
@@ -2258,13 +2408,20 @@ public static partial class ReplicaClientManager
                 case MapDeltaEventKind.TerrainChanged:
                     TerrainDef? terr = DefDatabase<TerrainDef>.GetNamedSilentFail(ev.DefName);
                     IntVec3 tc = new IntVec3(ev.CellX, 0, ev.CellZ);
-                    if (terr != null && tc.InBounds(map)) map.terrainGrid.SetTerrain(tc, terr);
+                    if (terr != null && tc.InBounds(map))
+                    {
+                        map.terrainGrid.SetTerrain(tc, terr);
+                        ReplicaBandSync.DirtySeeBelow(map);
+                    }
                     break;
 
                 case MapDeltaEventKind.RoofChanged:
                     IntVec3 rc = new IntVec3(ev.CellX, 0, ev.CellZ);
                     if (rc.InBounds(map))
+                    {
                         map.roofGrid.SetRoof(rc, string.IsNullOrEmpty(ev.DefName) ? null : DefDatabase<RoofDef>.GetNamedSilentFail(ev.DefName));
+                        ReplicaBandSync.DirtySeeBelow(map);
+                    }
                     break;
 
                 case MapDeltaEventKind.DesignationAdded:
@@ -2307,7 +2464,10 @@ public static partial class ReplicaClientManager
                         Buffer.BlockCopy(seg, 0, fullBlob, writePos, seg.Length);
                         writePos += seg.Length;
                     }
-                    HydrateExactColonist(map, ev.ThingId, new IntVec3(ev.CellX, 0, ev.CellZ), new Rot4(ev.Rotation), fullBlob);
+                    if (ev.CellX == 65535 && ev.CellZ == 65535 && ev.Rotation == 255)
+                        Compat.BuiltInAdapters.VFEEmpireCompatModule.ReceiveHydratedNoble(ev.ThingId, fullBlob);
+                    else
+                        HydrateExactColonist(map, ev.ThingId, new IntVec3(ev.CellX, 0, ev.CellZ), new Rot4(ev.Rotation), fullBlob);
                     break;
             }
         }
@@ -2319,6 +2479,7 @@ public static partial class ReplicaClientManager
         }
     }
 
+    // Bind full character data to the existing host identity.
     private static void HydrateExactColonist(Map map, int remoteThingId, IntVec3 fallbackCell, Rot4 fallbackRot, byte[] blob)
     {
         try
@@ -2388,32 +2549,39 @@ public static partial class ReplicaClientManager
         if (desDef == null) return;
 
         IntVec3 cell = new IntVec3(cx, 0, cz);
-        if (desDef.targetType == TargetType.Thing)
+        bool prev = Control.WildlifeOrders.ApplyingHostDesignations;
+        Control.WildlifeOrders.ApplyingHostDesignations = true;
+        try
         {
-            if (!RemoteIdToLocal.TryGetValue(targetThingId, out var thing)) return;
-            var existing = map.designationManager.DesignationOn(thing, desDef);
-            if (add && existing == null) map.designationManager.AddDesignation(new Designation(thing, desDef));
-            else if (!add && existing != null) map.designationManager.RemoveDesignation(existing);
-        }
-        else if (cell.InBounds(map))
-        {
-            var existing = map.designationManager.DesignationAt(cell, desDef);
-            if (add && existing == null)
+            if (desDef.targetType == TargetType.Thing)
             {
-                map.designationManager.AddDesignation(new Designation(cell, desDef));
-                if (!string.IsNullOrEmpty(author)) PlanAttributionTracker.RecordPlanCell(map, cell, author);
+                if (!TryResolveRemoteThing(targetThingId, out var thing)) return;
+                var existing = map.designationManager.DesignationOn(thing, desDef);
+                if (add && existing == null) map.designationManager.AddDesignation(new Designation(thing, desDef));
+                else if (!add && existing != null) map.designationManager.RemoveDesignation(existing);
             }
-            else if (!add && existing != null)
+            else if (cell.InBounds(map))
             {
-                map.designationManager.RemoveDesignation(existing);
-                PlanAttributionTracker.RemovePlanCell(map, cell);
+                var existing = map.designationManager.DesignationAt(cell, desDef);
+                if (add && existing == null)
+                {
+                    map.designationManager.AddDesignation(new Designation(cell, desDef));
+                    if (!string.IsNullOrEmpty(author)) PlanAttributionTracker.RecordPlanCell(map, cell, author);
+                }
+                else if (!add && existing != null)
+                {
+                    map.designationManager.RemoveDesignation(existing);
+                    PlanAttributionTracker.RemovePlanCell(map, cell);
+                }
             }
         }
+        finally { Control.WildlifeOrders.ApplyingHostDesignations = prev; }
     }
 
     private static void RegisterReplicaThing(int remoteId, Thing localThing)
     {
         RemoteIdToLocal[remoteId] = localThing;
         LocalToRemoteId[localThing] = remoteId;
+        ReplicaItemVisualSync.OnThingSpawned(localThing.Map, remoteId, localThing);
     }
 }

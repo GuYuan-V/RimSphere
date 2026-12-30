@@ -17,6 +17,7 @@
     <Reference Include="UnityStubs" HintPath="$(RimWorldDir)\UnityStubs.dll" Private="false" />
     <Reference Include="0Harmony" HintPath="$(HarmonyDllPath)" Private="false" />
     <Reference Include="RimSphere" HintPath="$(ClientLib)\RimSphere.dll" Private="false" />
+    <Reference Include="RimSphere.Compat.Api" HintPath="$(ClientLib)\RimSphere.Compat.Api.dll" Private="false" />
     <Reference Include="RimSphere.Protocol" HintPath="$(ClientLib)\RimSphere.Protocol.dll" Private="false" />
     <Reference Include="RimSphere.Transport" HintPath="$(ClientLib)\RimSphere.Transport.dll" Private="false" />
   </ItemGroup>

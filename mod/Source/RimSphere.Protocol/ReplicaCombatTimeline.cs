@@ -19,9 +19,12 @@ public sealed class ReplicaCombatTimeline
     public IReadOnlyList<Mark> Marks => _marks;
     public double RenderTick { get; private set; }
 
-    public void Receive(ReplicaDeltaBatchPacket batch, double hostMs)
+    public void Receive(ReplicaDeltaBatchPacket batch, double hostMs) => TryReceive(batch, hostMs);
+
+    // Immediate cues and buffered flight must agree on which frames are new.
+    public bool TryReceive(ReplicaDeltaBatchPacket batch, double hostMs)
     {
-        if (_sequence != 0 && unchecked((int)(batch.Sequence - _sequence)) <= 0) return;
+        if (_frames.Count > 0 && unchecked((int)(batch.Sequence - _sequence)) <= 0) return false;
         _sequence = batch.Sequence;
         int tick = batch.HostTicksGame;
         if (_frames.Count > 0 && (hostMs < _ms || tick < _tick))
@@ -42,13 +45,16 @@ public sealed class ReplicaCombatTimeline
         }
         if (_frames.Count == 24) _frames.Dequeue();
         _frames.Enqueue((hostMs, tick));
-        int free = MaxActive - Math.Min(batch.CombatVisuals.Count, CombatVisualEvent.MaxPerBatch);
+        int buffered = batch.CombatVisuals.Count(fx => fx.Kind != CombatVisualKind.DamagePulse);
+        int free = MaxActive - Math.Min(buffered, CombatVisualEvent.MaxPerBatch);
         if (_marks.Count > free) _marks.RemoveRange(0, _marks.Count - free);
         foreach (var fx in batch.CombatVisuals)
         {
             if (_marks.Count == MaxActive) break;
+            if (fx.Kind == CombatVisualKind.DamagePulse) continue;
             _marks.Add(new(fx, tick - fx.AgeTicks));
         }
+        return true;
     }
 
     public void Advance(double hostMs, double elapsedMs)

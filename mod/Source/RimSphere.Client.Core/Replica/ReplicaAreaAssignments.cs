@@ -18,7 +18,7 @@ internal static partial class ReplicaZoneSync
     private static bool CanAssignHost(Pawn pawn, Map map) =>
         pawn.thingIDNumber > 0 && pawn.Spawned && pawn.Map == map && !pawn.Dead &&
         pawn.Faction == Faction.OfPlayer && pawn.HostFaction == null &&
-        (pawn.IsFreeColonist || pawn.IsColonyAnimal) && pawn.playerSettings?.SupportsAllowedAreas == true &&
+        (pawn.IsFreeColonist || pawn.IsColonyAnimal || pawn.IsColonyMech) && pawn.playerSettings?.SupportsAllowedAreas == true &&
         !pawn.RaceProps.Dryad && (!pawn.IsMutant || pawn.mutant.Def.respectsAllowedArea) &&
         !Transfer.PawnTransferService.TryGetGuestOwner(pawn.thingIDNumber, out _) &&
         !Combat.WarClientManager.TryGetInvader(pawn.thingIDNumber, out _);
@@ -42,17 +42,17 @@ internal static partial class ReplicaZoneSync
     private static string? AssignHost(Map map, RemoteCommandPacket cmd, ReplicaZoneEdit edit)
     {
         if (cmd.PawnIds.Count != 1 || cmd.PawnIds[0] != edit.PawnId ||
-            RemoteControlHost.IsPawnLockedToHost(edit.PawnId)) return "活动区分配目标无效或已锁定。";
+            RemoteControlHost.IsPawnLockedToHost(edit.PawnId)) return RimText.Get("活动区分配目标无效或已锁定。");
         var pawn = map.mapPawns.SpawnedPawnsInFaction(Faction.OfPlayer)
             .FirstOrDefault(p => p.thingIDNumber == edit.PawnId);
-        if (pawn == null || !CanAssignHost(pawn, map)) return "只能分配本殖民地支持活动区的殖民者和动物。";
+        if (pawn == null || !CanAssignHost(pawn, map)) return RimText.Get("只能分配本殖民地支持活动区的殖民者、动物或机械体。");
         Area? area = edit.ZoneId switch
         {
             ReplicaZones.Unrestricted => null,
             ReplicaZones.HomeArea => map.areaManager.Home,
             _ => map.areaManager.AllAreas.FirstOrDefault(a => a is Area_Allowed && a.ID == edit.ZoneId)
         };
-        if (edit.ZoneId != ReplicaZones.Unrestricted && area?.Map != map) return "所选活动区已不存在。";
+        if (edit.ZoneId != ReplicaZones.Unrestricted && area?.Map != map) return RimText.Get("所选活动区已不存在。");
         if (pawn.playerSettings.AreaRestrictionInPawnCurrentMap != area)
             pawn.playerSettings.AreaRestrictionInPawnCurrentMap = area;
         return null;
@@ -71,7 +71,8 @@ internal static partial class ReplicaZoneSync
         else if (Allowed.TryGetValue(areaId, out var area)) areas[map] = area;
     }
 
-    private static bool HasPawnControl => ReplicaClientManager.ShouldIsolatePureCoopReplica &&
+    private static bool HasPawnControl => !ReplicaClientManager.IsSilentInspecting &&
+        _map != null && Active(Find.CurrentMap) &&
         ReplicaClientManager.CurrentPermissions.CanControlHostPawns();
 
     private static void ApplyAssignments(Map map, ReplicaZones.Assignment[] rows, bool same)

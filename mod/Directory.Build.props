@@ -11,7 +11,7 @@
     <RimWorldDir Condition="'$(RimWorldDir)' == ''">D:\SteamLibrary\steamapps\common\RimWorld</RimWorldDir>
     <HarmonyDllPath Condition="'$(HarmonyDllPath)' == '' and '$(HARMONY_DLL)' != ''">$(HARMONY_DLL)</HarmonyDllPath>
     <HarmonyDllPath Condition="'$(HarmonyDllPath)' == ''">$(RimWorldDir)\..\..\workshop\content\294100\2009463077\1.7\Assemblies\0Harmony.dll</HarmonyDllPath>
-    <Version>0.1.4</Version>
+    <Version>0.1.9</Version>
     <Authors>RimSphere Team</Authors>
     <Product>RimSphere</Product>
   </PropertyGroup>

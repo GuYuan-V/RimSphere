@@ -103,6 +103,7 @@ public sealed class WarBattleStatusPacket : IPacket
         }
     }
 
+    // Decode the battle outcome and participating sides.
     public static WarBattleStatusPacket Read(ref BinaryPackReader r)
     {
         var p = new WarBattleStatusPacket
@@ -399,6 +400,7 @@ public sealed class RemoteLogisticsSnapshotPacket : IPacket
         w.WriteVarInt32(StoragePriority);
     }
 
+    // Rebuild the logistics view from its bounded row counts.
     public static RemoteLogisticsSnapshotPacket Read(ref BinaryPackReader r)
     {
         var p = new RemoteLogisticsSnapshotPacket

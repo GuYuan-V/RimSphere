@@ -1,6 +1,6 @@
 <Window x:Class="CoopDesk.MainWindow" xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
  xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml" xmlns:local="clr-namespace:CoopDesk"
- Title="星环共境 · 联机测试台" Width="670" Height="790" MinWidth="480" MinHeight="504"
+ Title="星环共境 · 联机测试台" Width="670" Height="836" MinWidth="480" MinHeight="504"
  Background="#F1F5F9" Foreground="#1C314C" FontFamily="Microsoft YaHei UI" FontSize="13"
  WindowStartupLocation="CenterScreen" UseLayoutRounding="True" TextOptions.TextFormattingMode="Display"
  Loaded="Ready" Closing="CloseDesk">
@@ -36,9 +36,9 @@
         <StackPanel>
           <Grid>
             <StackPanel Orientation="Horizontal">
-              <TextBlock Text="本机双开" FontWeight="Bold" FontSize="16" Margin="0,0,18,0"/>
-              <CheckBox x:Name="Full" IsChecked="True" VerticalAlignment="Center" VerticalContentAlignment="Center" Content="日常模组"
-                ToolTip="取消勾选后只启用本体、Harmony 和星环共境。每一轮的测试存档都单独保存。"/>
+              <TextBlock Text="本机双开" FontWeight="Bold" FontSize="16" VerticalAlignment="Center"/>
+              <TextBlock x:Name="ModModeNote" Foreground="{StaticResource Teal}" FontSize="12" Margin="14,0,0,0" VerticalAlignment="Center"
+                Text="计算模组数量中…"/>
             </StackPanel>
             <StackPanel Orientation="Horizontal" HorizontalAlignment="Right">
               <Button Content="选择游戏" Style="{StaticResource Link}" Margin="0,0,10,0" x:Name="Browse" Click="PickGame"/>
@@ -46,6 +46,21 @@
                 MinWidth="106" IsEnabled="False" Click="OpenGames"/>
             </StackPanel>
           </Grid>
+          <StackPanel Orientation="Horizontal" Margin="0,8,0,0" x:Name="ModModeBar">
+            <TextBlock Text="模组模式" FontWeight="SemiBold" Margin="0,0,12,0" VerticalAlignment="Center"/>
+            <Border Background="#F0F4F8" CornerRadius="7" Padding="3">
+              <StackPanel Orientation="Horizontal">
+                <RadioButton x:Name="ModeLastFixed" Style="{StaticResource Mode}" Content="精简清单" GroupName="ModMode" Tag="LastFixed" IsChecked="True" Click="ChooseModMode"
+                  ToolTip="仅启用精简清单中的模组，用于本机双开"/>
+                <RadioButton x:Name="ModeCoreOnly" Style="{StaticResource Mode}" Content="核心模组" GroupName="ModMode" Tag="CoreOnly" Click="ChooseModMode"
+                  ToolTip="自动排除 UI、美化、重绘贴图、音效与纯汉化包，仅保留玩法核心模组与前置依赖"/>
+                <RadioButton x:Name="ModeAllMods" Style="{StaticResource Mode}" Content="全部模组" GroupName="ModMode" Tag="AllMods" Click="ChooseModMode"
+                  ToolTip="完整加载日常配置中的全部模组"/>
+                <RadioButton x:Name="ModeMinimal" Style="{StaticResource Mode}" Content="仅本体" GroupName="ModMode" Tag="Minimal" Click="ChooseModMode"
+                  ToolTip="只启用 Harmony、游戏本体与星环共境"/>
+              </StackPanel>
+            </Border>
+          </StackPanel>
           <Border Background="#E8EDF3" Height="1" Margin="0,12,0,6"/>
           <Grid Height="40">
             <TextBlock Text="房主" FontWeight="SemiBold" Foreground="#245F9F"/>
@@ -91,6 +106,19 @@
                 Text="当前：允许开发者 · 允许敌对"/>
             </StackPanel>
           </Grid>
+          <StackPanel Orientation="Horizontal" Margin="0,4,0,3"
+                      ToolTip="本次测试服全员生效。先建立独立家园，再共管别人的基地。手动暂停的家园不会自动运行。">
+            <TextBlock Text="共管时自家速度" FontWeight="SemiBold" Margin="0,0,12,0"/>
+            <Border Background="#F0F4F8" CornerRadius="7" Padding="3">
+              <StackPanel Orientation="Horizontal">
+                <RadioButton x:Name="HomePause" Style="{StaticResource Mode}" Content="自动暂停" GroupName="HomeClock" Tag="pause" IsChecked="True" Click="ChooseHomeClock"/>
+                <RadioButton x:Name="HomeNormal" Style="{StaticResource Mode}" Content="一倍速" GroupName="HomeClock" Tag="normal" Click="ChooseHomeClock"/>
+                <RadioButton x:Name="HomeKeep" Style="{StaticResource Mode}" Content="保持原速" GroupName="HomeClock" Tag="keep" Click="ChooseHomeClock"/>
+              </StackPanel>
+            </Border>
+            <TextBlock x:Name="HomeClockNote" Foreground="{StaticResource Teal}" FontSize="12" Margin="12,0,0,0"
+                       Text="全服 · 自动暂停"/>
+          </StackPanel>
           <Border x:Name="NoticeBar" Margin="0,5,0,0" Background="#FFF4DF" Padding="10,6" CornerRadius="6">
             <TextBlock x:Name="Notice" Foreground="#87490C" FontSize="12" TextWrapping="Wrap"
               Text="测试服已内置，请勿在游戏中开服。点击上方地址即可复制。"/>

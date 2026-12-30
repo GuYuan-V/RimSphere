@@ -40,14 +40,14 @@ internal static class RemoteMenuVisuals
     {
         int c = dto.IconColor;
         Color color = new Color32((byte)(c >> 24), (byte)(c >> 16), (byte)(c >> 8), (byte)c);
-        var result = new FloatMenuOption(dto.Label, action);
+        var result = new FloatMenuOption(RimText.Received(dto.Label), action);
         if (dto.IconDef.Length > 0 && DefDatabase<ThingDef>.GetNamedSilentFail(dto.IconDef) is { } def)
-            result = new FloatMenuOption(dto.Label, action, def);
+            result = new FloatMenuOption(RimText.Received(dto.Label), action, def);
         else if (dto.IconPath.Length > 0 && RemoteGizmoIcons.TryResolve(dto.IconPath) is Texture2D icon)
-            result = new FloatMenuOption(dto.Label, action, icon, color);
+            result = new FloatMenuOption(RimText.Received(dto.Label), action, icon, color);
         else if (ReplicaClientManager.TryResolveRemoteThing(dto.IconThingId > 0 ? dto.IconThingId : dto.TargetId,
                      out var thing) && thing.Spawned && thing.Map == Find.CurrentMap)
-            result = new FloatMenuOption(dto.Label, action, thing, color);
+            result = new FloatMenuOption(RimText.Received(dto.Label), action, thing, color);
         if (action != null) result.Priority = (MenuOptionPriority)dto.Priority;
         result.orderInPriority = dto.Order;
         result.isGoto = dto.IsGoto;

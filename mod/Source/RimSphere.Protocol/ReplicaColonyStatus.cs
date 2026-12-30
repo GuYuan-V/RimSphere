@@ -29,6 +29,7 @@ public sealed class ReplicaColonyStatus
     public ReplicaThreatForecast? Forecast { get; set; }
     public ReplicaEnvironment? Environment { get; set; }
     public ReplicaQuests? Quests { get; set; }
+    public ReplicaColonyExtras? Extras { get; set; }
     // Full copy for joining. Subsequent turret changes use the faster combat stream.
     public ReplicaTurrets? Turrets { get; set; }
     // One bit per cell, only when exploration changes or a recovery refresh is due.
@@ -53,11 +54,12 @@ public sealed class ReplicaColonyStatus
         Forecast == null &&
         Environment == null &&
         Quests == null &&
+        Extras == null &&
         Turrets == null;
 
     // Omitted sections mean unchanged. While the play scene loads, a newer
     // status must not erase any earlier update before the viewer has seen it.
-    internal ReplicaColonyStatus WithPrevious(ReplicaColonyStatus prior)
+    internal ReplicaColonyStatus WithPrevious(ReplicaColonyStatus prior, bool playback = false)
     {
         ReplicaColonyStatus copy;
         if (Resources.Count == 0 && Colonists.Count == 0 && (prior.Resources.Count > 0 || prior.Colonists.Count > 0))
@@ -77,6 +79,7 @@ public sealed class ReplicaColonyStatus
                 Forecast = Forecast,
                 Environment = Environment,
                 Quests = Quests,
+                Extras = Extras,
                 Turrets = Turrets,
                 FogMask = FogMask
             };
@@ -99,8 +102,9 @@ public sealed class ReplicaColonyStatus
         copy.Fields = ReplicaReadoutFilter.CarryForward(prior.Fields, copy.Fields);
         copy.Cargo ??= prior.Cargo;
         copy.Forecast ??= prior.Forecast;
-        copy.Environment = ReplicaEnvironment.Merge(prior.Environment, copy.Environment);
+        copy.Environment = ReplicaEnvironment.Merge(prior.Environment, copy.Environment, playback);
         copy.Quests ??= prior.Quests;
+        copy.Extras = ReplicaColonyExtras.Merge(prior.Extras, copy.Extras);
         copy.Turrets ??= prior.Turrets;
         return copy;
     }
@@ -190,6 +194,7 @@ public sealed class ReplicaColonyStatus
         status.Forecast?.WriteTail(w, limit);
         status.Environment?.WriteTail(w, limit);
         status.Quests?.WriteTail(w, limit);
+        status.Extras?.WriteTail(w, limit);
     }
 
     public static ReplicaColonyStatus? Read(ref BinaryPackReader r)
@@ -231,6 +236,7 @@ public sealed class ReplicaColonyStatus
         status.Forecast = ReplicaThreatForecast.ReadTail(ref r);
         status.Environment = ReplicaEnvironment.ReadTail(ref r);
         status.Quests = ReplicaQuests.ReadTail(ref r);
+        status.Extras = ReplicaColonyExtras.ReadTail(ref r);
         return status;
     }
 }

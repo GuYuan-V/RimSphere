@@ -1,0 +1,7 @@
+<ModMetaData>
+  <name>Local isolated save and reload control</name>
+  <packageId>local.regression.savereloadcheck</packageId>
+  <author>Local QA</author>
+  <supportedVersions><li>1.7</li></supportedVersions>
+  <description>Runs only in a newly prepared, isolated quicktest control. No multiplayer dependency.</description>
+</ModMetaData>

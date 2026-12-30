@@ -1,0 +1,7 @@
+<ModMetaData>
+  <name>Local isolated save and reload control 3</name>
+  <packageId>local.regression.savereloadcheck3</packageId>
+  <author>Local QA</author>
+  <supportedVersions><li>1.7</li></supportedVersions>
+  <description>Quicktest save verification, drug definition diagnostics and pausing window trace after reload. No multiplayer dependency.</description>
+</ModMetaData>

@@ -64,7 +64,7 @@ public static partial class RemoteControlClient
                 if (target.HasThing && (!target.Thing.Spawned || target.Thing.Map != Find.CurrentMap ||
                     !ReplicaClientManager.TryGetRemoteId(target.Thing, out id)))
                 {
-                    Messages.Message("所选目标尚未同步，请重新选择。", MessageTypeDefOf.RejectInput, false);
+                    Messages.Message(RimText.Get("所选目标尚未同步，请重新选择。"), MessageTypeDefOf.RejectInput, false);
                     return;
                 }
                 foreach (var attack in _group)

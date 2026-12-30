@@ -37,7 +37,7 @@ public sealed class Round44DomainTokenAndResetTests
         server.Start();
 
         var accounts = new ServerAccounts();
-        const string steamId = "steam_76561198447941730";
+        const string steamId = "steam_76561198000000077";
         string ipAddr = $"127.0.0.1:{server.BoundPort}";
 
         // First login via raw IP
@@ -98,37 +98,37 @@ public sealed class Round44DomainTokenAndResetTests
         using var db = new ServerDatabase(":memory:");
         var admins = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
 
-        var first = db.AuthenticateOrCreatePlayer("steam_76561198447941730", "", "Owner", "s1", 100, admins);
+        var first = db.AuthenticateOrCreatePlayer("steam_76561198000000077", "", "Owner", "s1", 100, admins);
         Assert.True(first.Ok);
         Assert.Equal(PlayerRole.SuperAdmin, first.Role);
 
         // Wrong/empty token fails with clear localized message
-        var bad = db.AuthenticateOrCreatePlayer("steam_76561198447941730", "", "Owner", "s1", 100, admins);
+        var bad = db.AuthenticateOrCreatePlayer("steam_76561198000000077", "", "Owner", "s1", 100, admins);
         Assert.False(bad.Ok);
         Assert.Equal(RejectReason.AuthFailed, bad.RejectReason);
         Assert.Contains("/reset-token", bad.Detail);
 
         // Reset using bare 17-digit Steam64 ID
-        Assert.True(db.ResetPlayerAuthToken("76561198447941730"));
+        Assert.True(db.ResetPlayerAuthToken("76561198000000077"));
 
         // Re-login with empty token issues fresh token and preserves SuperAdmin
-        var reissued = db.AuthenticateOrCreatePlayer("steam_76561198447941730", "", "Owner", "s1", 100, admins);
+        var reissued = db.AuthenticateOrCreatePlayer("steam_76561198000000077", "", "Owner", "s1", 100, admins);
         Assert.True(reissued.Ok);
         Assert.Equal(PlayerRole.SuperAdmin, reissued.Role);
         Assert.False(string.IsNullOrEmpty(reissued.IssuedToken));
         Assert.NotEqual(first.IssuedToken, reissued.IssuedToken);
 
         // Old token is now rejected, new token succeeds
-        Assert.False(db.AuthenticateOrCreatePlayer("steam_76561198447941730", first.IssuedToken, "Owner", "s1", 100, admins).Ok);
-        Assert.True(db.AuthenticateOrCreatePlayer("steam_76561198447941730", reissued.IssuedToken, "Owner", "s1", 100, admins).Ok);
+        Assert.False(db.AuthenticateOrCreatePlayer("steam_76561198000000077", first.IssuedToken, "Owner", "s1", 100, admins).Ok);
+        Assert.True(db.AuthenticateOrCreatePlayer("steam_76561198000000077", reissued.IssuedToken, "Owner", "s1", 100, admins).Ok);
     }
 
     [Theory]
-    [InlineData("steam_76561198447941730", "steam_76561198447941730")]
-    [InlineData("steam_76561198447941730", "76561198447941730")]
-    [InlineData("76561198447941730", "steam_76561198447941730")]
-    [InlineData("steam:76561198447941730", "steam_76561198447941730")]
-    [InlineData("steam_76561198447941730", "steam:76561198447941730")]
+    [InlineData("steam_76561198000000077", "steam_76561198000000077")]
+    [InlineData("steam_76561198000000077", "76561198000000077")]
+    [InlineData("76561198000000077", "steam_76561198000000077")]
+    [InlineData("steam:76561198000000077", "steam_76561198000000077")]
+    [InlineData("steam_76561198000000077", "steam:76561198000000077")]
     public void ModPolicy_MatchesSteamUnderscoreColonAndBareIds(string ruleEntry, string playerId)
     {
         Assert.True(ModPolicyConfig.MatchesPlayerEntry([ruleEntry], playerId));

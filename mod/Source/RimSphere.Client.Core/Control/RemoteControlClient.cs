@@ -92,6 +92,12 @@ public static partial class RemoteControlClient
             if (desc.GizmoKey == RemoteGizmoDescriptor.FireAtWillKey && (status & 1) == 0) continue;
             yield return BuildProjectedGizmo(state, desc);
         }
+        if (ModsConfig.BiotechActive && localPawn.mechanitor != null && MechanitorUtility.IsMechanitor(localPawn))
+        {
+            foreach (var g in localPawn.mechanitor.GetGizmos())
+                if (g is MechanitorBandwidthGizmo or MechanitorControlGroupGizmo)
+                    yield return g;
+        }
     }
 
     private sealed class ProjectedAction(RemoteGizmoDescriptor descriptor) : Command_Action
@@ -103,6 +109,7 @@ public static partial class RemoteControlClient
             ? $"{descriptor.CooldownRemainingPct:P0}" : descriptor.TopRightLabel;
     }
 
+    // Rebuild the visible command from the host's description.
     private static Gizmo BuildProjectedGizmo(ReplicaClientManager.PuppetVisualState state, RemoteGizmoDescriptor desc)
     {
         int pawnId = state.RemoteThingId;
@@ -180,7 +187,7 @@ public static partial class RemoteControlClient
                 int targetId = 0;
                 if (target.HasThing && !ReplicaClientManager.TryGetRemoteId(target.Thing, out targetId))
                 {
-                    Messages.Message("所选目标尚未同步，请重新选择。", MessageTypeDefOf.RejectInput, false);
+                    Messages.Message(RimText.Get("所选目标尚未同步，请重新选择。"), MessageTypeDefOf.RejectInput, false);
                     return;
                 }
                 Trigger(target.Cell.x + 0.5f, target.Cell.z + 0.5f, targetId);
@@ -308,7 +315,7 @@ public static partial class RemoteControlClient
             return true;
         }
 
-        Messages.Message($"远程镜像暂不支持该工具：{designator.LabelCap}", MessageTypeDefOf.RejectInput, false);
+        Messages.Message(string.Format(RimText.Get("远程镜像暂不支持该工具：{0}"), designator.LabelCap), MessageTypeDefOf.RejectInput, false);
         return true;
     }
 
@@ -333,6 +340,7 @@ public static partial class RemoteControlClient
         _ => null
     };
 
+    // Resolve the outstanding interaction on the viewer's map.
     public static void OnRemoteReply(RemoteReplyPacket reply)
     {
         if (World.TravelSync.Reply(reply)) return;
@@ -356,7 +364,7 @@ public static partial class RemoteControlClient
             if (!reply.Success || reply.MenuOptions.Count == 0)
             {
                 if (!string.IsNullOrEmpty(reply.Message))
-                    Messages.Message(reply.Message, MessageTypeDefOf.RejectInput, false);
+                    Messages.Message(RimText.Received(reply.Message), MessageTypeDefOf.RejectInput, false);
                 return;
             }
 
@@ -396,7 +404,7 @@ public static partial class RemoteControlClient
 
         if (!string.IsNullOrEmpty(reply.Message))
         {
-            Messages.Message(reply.Message, reply.Success ? MessageTypeDefOf.NeutralEvent : MessageTypeDefOf.RejectInput, false);
+            Messages.Message(RimText.Received(reply.Message), reply.Success ? MessageTypeDefOf.NeutralEvent : MessageTypeDefOf.RejectInput, false);
         }
     }
 }

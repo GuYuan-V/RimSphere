@@ -1,0 +1,12 @@
+<?xml version="1.0" encoding="utf-8"?>
+<Patch>
+  <!-- Random pawns (including book authors) enumerate this list on 1.7.
+       Do not add effects, or override a list supplied by Anty or another patch. -->
+  <Operation Class="PatchOperationConditional">
+    <xpath>/Defs/ThingDef[defName="Eraser_jelly_thing" and comps/li/chemical="Eraser_jelly_chemical"]/ingestible[not(outcomeDoers)]</xpath>
+    <match Class="PatchOperationAdd">
+      <xpath>/Defs/ThingDef[defName="Eraser_jelly_thing" and comps/li/chemical="Eraser_jelly_chemical"]/ingestible[not(outcomeDoers)]</xpath>
+      <value><outcomeDoers /></value>
+    </match>
+  </Operation>
+</Patch>

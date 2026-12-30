@@ -1,5 +1,6 @@
 namespace RimSphere.Protocol;
 
+// Fields visible to anyone browsing rooms.
 public sealed class PublicDirectoryEntry
 {
     public string ServerId { get; set; } = string.Empty;
@@ -16,6 +17,7 @@ public sealed class PublicDirectoryEntry
     public long LastHeartbeatUnix { get; set; }
 }
 
+// Registration data travels only between the server and the directory.
 public sealed class PublicDirectoryHeartbeatRequest
 {
     public string ServerToken { get; set; } = string.Empty;

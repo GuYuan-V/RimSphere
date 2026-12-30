@@ -6,9 +6,10 @@ namespace RimSphere.Client.Replica;
 
 internal static partial class ReplicaZoneSync
 {
+    // Validate the requested cells on the host map.
     private static string? ExecuteShape(Map map, ReplicaZoneEdit edit)
     {
-        if (edit.Cells.Length > 0 && edit.Cells[^1] >= map.cellIndices.NumGridCells) return "划区超出地图。";
+        if (edit.Cells.Length > 0 && edit.Cells[^1] >= map.cellIndices.NumGridCells) return RimText.Get("划区超出地图。");
         var cells = Array.ConvertAll(edit.Cells, i => map.cellIndices.IndexToCell(i));
         string name = edit.Name.Trim();
         var areas = map.areaManager;
@@ -27,12 +28,12 @@ internal static partial class ReplicaZoneSync
         if (edit.Action >= ZoneAction.AreaCreate)
         {
             var area = areas.AllAreas.OfType<Area_Allowed>().FirstOrDefault(a => a.ID == edit.ZoneId && a.Map == map);
-            if (area == null && edit.Action != ZoneAction.AreaCreate) return "活动区已不存在。";
+            if (area == null && edit.Action != ZoneAction.AreaCreate) return RimText.Get("活动区已不存在。");
             switch (edit.Action)
             {
                 case ZoneAction.AreaCreate:
                 case ZoneAction.AreaCopy:
-                    if (!areas.TryMakeNewAllowed(out var created)) return "活动区已达到上限。";
+                    if (!areas.TryMakeNewAllowed(out var created)) return RimText.Get("活动区已达到上限。");
                     if (edit.Action == ZoneAction.AreaCopy)
                         foreach (var c in area!.ActiveCells) created[c] = true;
                     break;
@@ -40,14 +41,14 @@ internal static partial class ReplicaZoneSync
                 case ZoneAction.AreaColor: area!.SetColor(UnpackColor(edit.Value)); break;
                 case ZoneAction.AreaInvert: area!.Invert(); break;
                 case ZoneAction.AreaRename:
-                    if (areas.AllAreas.Any(a => a != area && a.Label == name)) return "活动区名称已被使用。";
+                    if (areas.AllAreas.Any(a => a != area && a.Label == name)) return RimText.Get("活动区名称已被使用。");
                     area!.RenamableLabel = name;
                     break;
                 case ZoneAction.AreaAdd:
                 case ZoneAction.AreaRemove:
                     foreach (var c in cells) area![c] = edit.Action == ZoneAction.AreaAdd;
                     break;
-                default: return "活动区操作无效。";
+                default: return RimText.Get("活动区操作无效。");
             }
             return null;
         }
@@ -55,7 +56,7 @@ internal static partial class ReplicaZoneSync
             return Extend(map, null, cells, edit.Action == ZoneAction.CreateGrowing, (StorageSettingsPreset)edit.Value);
 
         var zone = map.zoneManager.AllZones.FirstOrDefault(z => z.ID == edit.ZoneId && z.Map == map);
-        if (zone is not (Zone_Growing or Zone_Stockpile) || zone.CellCount == 0) return "目标区域已不存在。";
+        if (zone is not (Zone_Growing or Zone_Stockpile) || zone.CellCount == 0) return RimText.Get("目标区域已不存在。");
         switch (edit.Action)
         {
             case ZoneAction.Expand:
@@ -69,10 +70,10 @@ internal static partial class ReplicaZoneSync
             case ZoneAction.Hide: zone.Hidden = edit.Value != 0; break;
             case ZoneAction.Rename:
                 if (map.zoneManager.AllZones.Any(z => z != zone && z.label == name) ||
-                    map.storageGroups.HasGroupWithName(name)) return "区域名称已被使用。";
+                    map.storageGroups.HasGroupWithName(name)) return RimText.Get("区域名称已被使用。");
                 zone.RenamableLabel = name;
                 break;
-            default: return "区域操作无效。";
+            default: return RimText.Get("区域操作无效。");
         }
         return null;
     }
@@ -81,17 +82,17 @@ internal static partial class ReplicaZoneSync
     // in the host map context, then register the connected shapes without hijacking host input.
     private static string? Extend(Map map, Zone? selected, IntVec3[] cells, bool growing, StorageSettingsPreset preset)
     {
-        if (!ReferenceEquals(Find.CurrentMap, map)) return "划区地图已切换。";
+        if (!ReferenceEquals(Find.CurrentMap, map)) return RimText.Get("划区地图已切换。");
         Designator_ZoneAdd? tool = growing
             ? DesignatorUtility.FindAllowedDesignator<Designator_ZoneAdd_Growing>()
             : preset == StorageSettingsPreset.DumpingStockpile
                 ? DesignatorUtility.FindAllowedDesignator<Designator_ZoneAddStockpile_Dumping>()
                 : DesignatorUtility.FindAllowedDesignator<Designator_ZoneAddStockpile_Resources>();
-        if (tool == null) return "房主当前无法使用该划区工具。";
+        if (tool == null) return RimText.Get("房主当前无法使用该划区工具。");
         var open = new HashSet<IntVec3>();
         foreach (var c in cells)
             if (map.zoneManager.ZoneAt(c) == null && tool.CanDesignateCell(c).Accepted) open.Add(c);
-        if (open.Count == 0) return "没有可用的划区格子。";
+        if (open.Count == 0) return RimText.Get("没有可用的划区格子。");
 
         var pending = new Queue<IntVec3>();
         var parts = new List<List<IntVec3>>();
@@ -115,9 +116,9 @@ internal static partial class ReplicaZoneSync
             }
             if (selected == null || touches) parts.Add(part);
             if (selected == null && (parts.Count > 128 || parts.Count + map.zoneManager.AllZones.Count > ReplicaZones.MaxZones))
-                return "划分出的区域过多，请缩小范围。";
+                return RimText.Get("划分出的区域过多，请缩小范围。");
         }
-        if (parts.Count == 0) return "扩展格必须与目标区域相邻。";
+        if (parts.Count == 0) return RimText.Get("扩展格必须与目标区域相邻。");
         foreach (var part in parts)
         {
             var zone = selected;

@@ -253,7 +253,7 @@ public sealed record ReplicaZoneEdit
         return value;
     }
 
-    private const int MaxNames = 16384;
+    internal const int MaxNames = 16384;
     private static bool GroupAction(ZoneAction action) => action is ZoneAction.GroupSettings or ZoneAction.ShelfLink or
         ZoneAction.ShelfUnlink or ZoneAction.GroupRename;
     private static int[] ReadShelfIds(ref BinaryPackReader r)

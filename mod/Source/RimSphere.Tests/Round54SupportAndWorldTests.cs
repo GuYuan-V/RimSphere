@@ -946,6 +946,114 @@ public sealed class Round54SupportAndWorldTests
         Assert.False(lastList!.Settlements.Single(s => s.SettlementKey == "stl_aid").UnderRaid);
     }
 
+    [Fact]
+    public void WorldParamsNpcLayout_RoundTripsStaticWorldObjectsAndCustomDefs()
+    {
+        var wp = new WorldParamsDto
+        {
+            WorldName = "StaticSitesWorld",
+            SeedString = "site-seed",
+            PlanetCoverage = 0.3f,
+            NpcFactions =
+            [
+                new() { DefName = "TribeRough", Name = "红部落", ColorFromSpectrum = 0.1f },
+                new() { DefName = "HiddenFactionMod", Name = "隐藏派系", ColorFromSpectrum = 0.8f }
+            ],
+            NpcSettlements =
+            [
+                new() { FactionIndex = 0, FactionDefName = "TribeRough", TileId = 1234, LayerId = 0, Name = "狄皮古" },
+                new() { FactionIndex = 1, FactionDefName = "HiddenFactionMod", TileId = 5678, LayerId = 0, Name = "秘境前哨" }
+            ],
+            CustomSettlementDefs = new Dictionary<int, string> { [1] = "Mod_CustomSettlement" },
+            NpcWorldObjects =
+            [
+                new() { DefName = "DMS_MechGraveyard", FactionIndex = -1, FactionDefName = "", TileId = 9001, LayerId = 0, Name = "机兵坟场" },
+                new() { DefName = "Mod_LogisticsTerminal", FactionIndex = 1, FactionDefName = "HiddenFactionMod", TileId = 9002, LayerId = 0, Name = "物流终端站" }
+            ]
+        };
+
+        var w = new BinaryPackWriter();
+        wp.WriteNpcWorldLayout(w);
+        byte[] layoutBytes = w.ToArray();
+        var r = new BinaryPackReader(layoutBytes);
+        var restored = new WorldParamsDto();
+        restored.ReadNpcWorldLayout(ref r);
+
+        Assert.Equal(2, restored.NpcFactions.Count);
+        Assert.Equal(2, restored.NpcSettlements.Count);
+        Assert.Equal("狄皮古", restored.NpcSettlements[0].Name);
+        Assert.Equal("Mod_CustomSettlement", restored.CustomSettlementDefs[1]);
+        Assert.Equal(2, restored.NpcWorldObjects.Count);
+        Assert.Equal("DMS_MechGraveyard", restored.NpcWorldObjects[0].DefName);
+        Assert.Equal(9001, restored.NpcWorldObjects[0].TileId);
+        Assert.Equal("物流终端站", restored.NpcWorldObjects[1].Name);
+        Assert.Equal(1, restored.NpcWorldObjects[1].FactionIndex);
+
+        // Verify CoopJoinDecisionPacket carries static objects even when settlements list is empty.
+        var joinOnlyStatic = new CoopJoinDecisionPacket
+        {
+            TargetSettlementKey = "stl_static",
+            RequesterPlayerId = "p2",
+            Approved = true,
+            HostWorld = new WorldParamsDto
+            {
+                SeedString = "only-static",
+                NpcWorldObjects = [new() { DefName = "Site", TileId = 777, LayerId = 0, Name = "终端" }]
+            }
+        };
+        var joinDst = Assert.IsType<CoopJoinDecisionPacket>(RoundTrip(joinOnlyStatic));
+        Assert.NotNull(joinDst.HostWorld);
+        Assert.Single(joinDst.HostWorld!.NpcWorldObjects);
+        Assert.Equal(777, joinDst.HostWorld.NpcWorldObjects[0].TileId);
+    }
+
+    [Fact]
+    public void WorldParamsNpcLayout_BackwardCompatibleWithoutTrailingStaticObjects()
+    {
+        var w = new BinaryPackWriter();
+        var factions = new List<NpcFactionDto> { new() { DefName = "OutlanderCivil", Name = "旧派系", ColorFromSpectrum = 0.5f } };
+        var settlements = new List<NpcSettlementDto> { new() { FactionIndex = 0, FactionDefName = "OutlanderCivil", TileId = 42, LayerId = 0, Name = "旧据点" } };
+        w.WriteList(factions, static (bw, f) => f.Write(bw));
+        w.WriteList(settlements, static (bw, s) => s.Write(bw));
+
+        var r = new BinaryPackReader(w.ToArray());
+        var dto = new WorldParamsDto();
+        dto.ReadNpcWorldLayout(ref r);
+        Assert.Single(dto.NpcFactions);
+        Assert.Single(dto.NpcSettlements);
+        Assert.Equal("旧据点", dto.NpcSettlements[0].Name);
+        Assert.Empty(dto.NpcWorldObjects);
+        Assert.Empty(dto.CustomSettlementDefs);
+    }
+
+    [Fact]
+    public void ScribeXmlScrubber_KeepNodesPreservesRecordsWhileStillScrubbingUnsafeRefs()
+    {
+        const string rawXml = """
+            <RimSphereTransfer>
+              <items>
+                <li Class="Pawn">
+                  <def>Human</def>
+                  <id>Human200</id>
+                  <faction>Faction_1</faction>
+                  <royalty><titles /></royalty>
+                  <records><vals><li>12</li><li>34</li></vals></records>
+                  <health><hediffSet><hediffs><li><def>BionicEye</def><sourceFaction>Faction_2</sourceFaction></li></hediffs></hediffSet></health>
+                </li>
+              </items>
+            </RimSphereTransfer>
+            """;
+
+        string scrubbed = ScribeXmlScrubber.Scrub(rawXml, isPawnPayload: true, keepNodes: ["records"]);
+        var doc = System.Xml.Linq.XDocument.Parse(scrubbed);
+        var pawn = doc.Root!.Element("items")!.Element("li")!;
+        Assert.Null(pawn.Element("faction"));
+        Assert.Null(pawn.Element("royalty"));
+        Assert.NotNull(pawn.Element("records"));
+        Assert.Contains("34", pawn.Element("records")!.ToString());
+        Assert.Equal("null", pawn.Element("health")!.Descendants("sourceFaction").Single().Value);
+    }
+
     private static async Task WaitUntilAsync(Func<bool> predicate, int timeoutMs)
     {
         long deadline = Environment.TickCount64 + timeoutMs;

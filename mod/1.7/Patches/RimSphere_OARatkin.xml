@@ -1,0 +1,12 @@
+<?xml version="1.0" encoding="utf-8"?>
+<Patch>
+  <!-- The game needs a memeConcept when naming deities. Reuse each
+       affected meme's own localized creed. Prefer any existing concept. -->
+  <Operation Class="PatchOperationConditional">
+    <xpath>/Defs/MemeDef[defName="OA_RK_meme_Elite" or defName="OA_RK_meme_Friendly"]/generalRules/rulesStrings[li[starts-with(normalize-space(.),"memeCreed->")] and not(li[starts-with(normalize-space(.),"memeConcept")])]</xpath>
+    <match Class="PatchOperationAdd">
+      <xpath>/Defs/MemeDef[defName="OA_RK_meme_Elite" or defName="OA_RK_meme_Friendly"]/generalRules/rulesStrings[li[starts-with(normalize-space(.),"memeCreed->")] and not(li[starts-with(normalize-space(.),"memeConcept")])]</xpath>
+      <value><li>memeConcept-&gt;[memeCreed]</li></value>
+    </match>
+  </Operation>
+</Patch>

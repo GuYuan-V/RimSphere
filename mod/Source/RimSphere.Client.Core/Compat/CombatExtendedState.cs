@@ -69,6 +69,7 @@ internal static class CombatExtendedState
         return new(gun.thingIDNumber, gun.def.defName, magazine, loaded, next, fire, aim, target);
     }
 
+    // Restore weapon state after the pawn's equipment is available.
     public static void Apply(Pawn pawn, ReplicaPawnDetails row, IReadOnlyDictionary<int, Thing> items,
         bool inventoryChanged)
     {

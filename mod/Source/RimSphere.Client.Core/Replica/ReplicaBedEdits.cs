@@ -18,7 +18,7 @@ internal static class ReplicaBuildingCommand
             !rights.CanManageZonesAndStorage() ||
             (pawn != null && !rights.CanControlHostPawns()))
         {
-            Messages.Message("当前没有操作这座建筑的权限。", MessageTypeDefOf.RejectInput, false);
+            Messages.Message(RimText.Get("当前没有操作这座建筑的权限。"), MessageTypeDefOf.RejectInput, false);
             return;
         }
         var packet = new RemoteCommandPacket
@@ -100,13 +100,13 @@ internal static class ReplicaBedEdits
     internal static string? Execute(Map map, RemoteCommandPacket cmd)
     {
         if (ReplicaBuildingCommand.Resolve(map, cmd) is not Building_Bed bed || bed.CompAssignableToPawn is not { } comp)
-            return "这张床已移走。";
-        const string changed = "床位已变化，请按最新状态重新选择。";
+            return RimText.Get("这张床已移走。");
+        string changed = RimText.Get("床位已变化，请按最新状态重新选择。");
         static bool Locked(Building_Bed b) => b.OwnersForReading.Any(p => RemoteControlHost.IsPawnLockedToHost(p.thingIDNumber));
         switch (cmd.Label)
         {
             case "Medical" when cmd.PawnIds.Count == 0 && cmd.IntValue is 0 or 1:
-                if (!bed.def.building.bed_canBeMedical || Locked(bed)) return "这张床不能更改医疗用途。";
+                if (!bed.def.building.bed_canBeMedical || Locked(bed)) return RimText.Get("这张床不能更改医疗用途。");
                 bed.Medical = cmd.IntValue == 1;
                 return null;
             case "Type" when cmd.PawnIds.Count == 0 && cmd.IntValue is >= 0 and <= 2:
@@ -117,13 +117,13 @@ internal static class ReplicaBedEdits
                     (type == BedOwnerType.Slave && !ModsConfig.IdeologyActive)) return changed;
                 var room = bed.GetRoom();
                 if (type == BedOwnerType.Prisoner && (room == null || !Building_Bed.RoomCanBePrisonCell(room)))
-                    return "请在封闭房间内设置囚犯床。";
+                    return RimText.Get("请在封闭房间内设置囚犯床。");
                 var beds = new HashSet<Building_Bed> { bed };
                 if (room != null)
                     foreach (var other in room.ContainedBeds)
                         if (other.Faction == Faction.OfPlayer && (other.ForPrisoners || type == BedOwnerType.Prisoner))
                             beds.Add(other);
-                if (beds.Any(Locked)) return "房间内有房主锁定的床位。";
+                if (beds.Any(Locked)) return RimText.Get("房间内有房主锁定的床位。");
                 foreach (var b in beds) b.ForOwnerType = type;
                 return null;
             case "Assign" or "Release" when cmd.PawnIds.Count == 1:
@@ -143,7 +143,7 @@ internal static class ReplicaBedEdits
                     return changed;
                 comp.TryAssignPawn(pawn);
                 return pawn.ownership.OwnedBed == bed ? null : changed;
-            default: return "不支持这项床位操作。";
+            default: return RimText.Get("不支持这项床位操作。");
         }
     }
 }

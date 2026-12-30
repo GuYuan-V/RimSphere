@@ -7,13 +7,16 @@
 | 原版规则的配方、作物、武器、工作台 | 沿用对应的联机操作。自定义参数需另查 |
 | Explicit Timings 的袭击预报 | 房主读取该模组生成的文字、说明与危险等级。队友通过本机模组绘制，保留颜色变化和悬停说明。右键只在本机隐藏，房主隐藏后仍给队友更新 |
 | 玩家建筑的组件说明、普通独立开关 | 选中后会向房主查询，符合下文条件的按钮可以直接用 |
-| 进度、储量、开关状态 | 添加 XML，所有挂载该组件的物品都可以复用 |
+| 支持范围内的进度、储量、开关状态 | 使用下方 XML 规则，适合少量布尔值、整数或有限浮点数字段 |
+| 人物、宠物、建筑、物品、植物或地图的自定义选项与操作 | [QuickSync 三行接入](../../../../examples/QuickSync/README.md) 和 [Sync、Mirror、On 接口指南](../../RimSphere.Compat.Api/README.md) |
+| 全局殖民地/世界状态（`GameComponent`、`WorldComponent`、列表、策略） | `host.SyncGlobal<V>(key, read, apply, valid, trySet)` / `MirrorGlobal<V>` / `OnGlobal<V>`（单通道最高 16 KB JSON，空闲 0 字节） |
 | 用普通动作按钮切换一个开关 | XML 里额外声明按钮和状态的对应关系 |
-| 自定义窗口、多步选目标、世界地图炮击、会改变多个对象的操作 | 需要单独处理选项、权限、有效目标和执行结果。参考同目录的 TurretCommands.cs 和 CombatExtendedLoadouts.cs |
+| 自定义建筑按钮、模式、档位、整数滑条 | 用 [IBuildingSettingsHost 和独立示例](../../../../examples/BuildingSetting/README.md) 注册可写设置。队友提交目标值，房主校验后将结果同步给全体共管端 |
+| 自定义窗口、多步选目标、世界地图炮击、会改变多个对象的操作 | 需要单独处理选项、权限、有效目标和执行结果。参考 [TurretCommands.cs](TurretCommands.cs) 和 [CombatExtendedLoadouts.cs](CombatExtendedLoadouts.cs) |
 
-## 示例
+## 只读字段与普通开关的 XML 示例
 
-在双方启用、依赖星环共境的模组或兼容补丁的 `Defs` 目录下放一个 XML 文件。以下类型和字段均为示例，请替换为目标组件实际使用的名字。只需要显示数值时可以省略整个 `switches` 节点。内置用例见 `mod/Common/Defs/RimSphere_Defs.xml`。
+在双方启用、依赖星环共境的模组或兼容补丁的 `Defs` 目录下放一个 XML 文件。以下类型和字段均为示例，请替换为目标组件实际使用的名字。只需要显示数值时可以省略整个 `switches` 节点。内置用例见 [RimSphere_Defs.xml](../../../Common/Defs/RimSphere_Defs.xml)。已有 C# 适配器负责同一字段时，请保留一处注册，避免两条路径重复写入。
 
 ```xml
 <?xml version="1.0" encoding="utf-8"?>

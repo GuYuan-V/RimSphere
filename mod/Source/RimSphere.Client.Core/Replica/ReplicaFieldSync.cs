@@ -26,6 +26,7 @@ internal static class ReplicaFieldSync
     private static readonly ConditionalWeakTable<Map, Cursor> Cursors = new();
     private static bool _built;
     private static readonly Queue<ReplicaFields> Pending = new();
+    private static readonly HashSet<int> InitializedBuildings = new();
     internal static bool Restoring { get; private set; }
 
     // Cycle through the game's indexed collections. A new subscriber must not
@@ -106,6 +107,7 @@ internal static class ReplicaFieldSync
         }
     }
 
+    // Capture interactive building settings.
     public static ReplicaFields Capture(Map map, bool initial)
     {
         var c = initial ? new Cursor() : Cursors.GetValue(map, static _ => new Cursor());
@@ -181,6 +183,7 @@ internal static class ReplicaFieldSync
     public static void Clear()
     {
         Pending.Clear();
+        InitializedBuildings.Clear();
         ReplicaSocialSync.Clear();
         _built = false;
         Restoring = false;
@@ -195,6 +198,7 @@ internal static class ReplicaFieldSync
     private static T? Resolve<T>(Map map, int id) where T : Thing =>
         ReplicaClientManager.TryResolveRemoteThing(id, out var obj) && obj is T item && item.Spawned && item.Map == map ? item : null;
 
+    // Restore fields without echoing commands to the host.
     public static void Apply(Map map, ReplicaFields? data)
     {
         if (data == null || map.Disposed || map != ReplicaClientManager.ActiveMap || !ReplicaClientManager.IsReplicaMap(map)) return;
@@ -232,16 +236,18 @@ internal static class ReplicaFieldSync
                 {
                     bool dirty = row.Health > 0 && b.def.useHitPoints && b.HitPoints != row.Health;
                     if (dirty) b.HitPoints = row.Health;
+                    bool powerChanged = !InitializedBuildings.Add(row.Id);
                     if ((row.State & 1) != 0 && b.GetComp<CompPowerTrader>() is { } power)
                     {
-                        dirty |= Power(power) != ((row.State & 2) != 0);
-                        Power(power) = (row.State & 2) != 0;
+                        bool nextPower = (row.State & 2) != 0;
+                        if (Power(power) != nextPower) { Power(power) = nextPower; dirty = true; powerChanged = true; }
                     }
                     if ((row.State & 4) != 0 && b.GetComp<CompFlickable>() is { } flick)
                     {
-                        dirty |= Switch(flick) != ((row.State & 8) != 0);
-                        Switch(flick) = (row.State & 8) != 0;
-                        Wanted(flick) = (row.State & 64) != 0;
+                        bool nextSwitch = (row.State & 8) != 0;
+                        bool nextWant = (row.State & 64) != 0;
+                        if (Switch(flick) != nextSwitch) { Switch(flick) = nextSwitch; dirty = true; powerChanged = true; }
+                        if (Wanted(flick) != nextWant) { Wanted(flick) = nextWant; powerChanged = true; }
                     }
                     if ((row.State & 16) != 0 && b.GetComp<CompTempControl>() is { } temp)
                     {
@@ -251,10 +257,9 @@ internal static class ReplicaFieldSync
                     if ((row.State & 32) != 0 && b is Building_PlantGrower grower &&
                         DefDatabase<ThingDef>.GetNamedSilentFail(row.CropDef) is { plant: not null } def &&
                         grower.GetPlantDefToGrow() != def) grower.SetPlantDefToGrow(def);
-                    // The mirror does not tick. Refresh presentation only, after
-                    // both switches and supply are final. Do not fire host jobs,
-                    // modded power events or startup sounds on the viewer.
-                    if ((row.State & 5) != 0)
+                    // Only rebuild power overlays and glow grids when power/flick state actually transitions
+                    // (or on initial bind for this building) to prevent periodic 200+ ms stalls on large maps.
+                    if (powerChanged && (row.State & 5) != 0)
                     {
                         if (b.GetComp<CompPowerTrader>() is { } supply) UpdatePowerOverlays(supply);
                         if (b.GetComp<CompGlower>() is { } light)
@@ -286,15 +291,15 @@ internal static class ReplicaFieldSync
 
     internal static string? Execute(Map map, RemoteCommandPacket cmd)
     {
-        if (ReplicaBuildingCommand.Resolve(map, cmd) is not { } b || cmd.PawnIds.Count != 0) return "建筑已移走。";
+        if (ReplicaBuildingCommand.Resolve(map, cmd) is not { } b || cmd.PawnIds.Count != 0) return RimText.Get("建筑已移走。");
         switch (cmd.Label)
         {
             case "Crop" when b is Building_PlantGrower grower:
                 var plant = DefDatabase<ThingDef>.GetNamedSilentFail(cmd.DefName);
                 if (plant?.plant == null || !PlantUtility.CanSowOnGrower(plant, grower) ||
-                    !Command_SetPlantToGrow.IsPlantAvailable(plant, map)) return "该建筑不能种植这种作物。";
+                    !Command_SetPlantToGrow.IsPlantAvailable(plant, map)) return RimText.Get("该建筑不能种植这种作物。");
                 if (grower.GetPlantDefToGrow() == plant) return null;
-                if ((grower.GetPlantDefToGrow()?.defName ?? "") != cmd.StuffDefName) return "作物刚刚已由其他人更改。";
+                if ((grower.GetPlantDefToGrow()?.defName ?? "") != cmd.StuffDefName) return RimText.Get("作物刚刚已由其他人更改。");
                 grower.SetPlantDefToGrow(plant);
                 return null;
             case "Flick" when cmd.IntValue is 0 or 1 && b.GetComp<CompFlickable>() is { } flick:
@@ -307,7 +312,7 @@ internal static class ReplicaFieldSync
                 temp.TargetTemperature = cmd.IntValue == 0 ? 21f :
                     Math.Clamp(temp.TargetTemperature + cmd.IntValue / 1000f, -273.15f, 1000f);
                 return null;
-            default: return "这座建筑不支持此操作。";
+            default: return RimText.Get("这座建筑不支持此操作。");
         }
     }
 }

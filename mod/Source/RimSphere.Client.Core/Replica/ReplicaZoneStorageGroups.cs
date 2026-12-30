@@ -80,6 +80,7 @@ internal static partial class ReplicaZoneSync
         map.storageGroups.StorageGroupsForReading.Remove(group);
     }
 
+    // Reconcile linked storage members.
     private static void ApplyGroups(Map map, GroupRow[] rows, bool same)
     {
         if (!same)
@@ -158,9 +159,10 @@ internal static partial class ReplicaZoneSync
         return false;
     }
 
+    // Resolve group operations against the current storage list.
     private static string? ExecuteGroup(Map map, ReplicaZoneEdit edit)
     {
-        const string stale = "货架或联组成员已改变，请重新选择。";
+        string stale = RimText.Get("货架或联组成员已改变，请重新选择。");
         var manager = map.storageGroups;
         bool Taken(string name) => manager.HasGroupWithName(name) || map.zoneManager.AllZones.Any(z => z.label == name) ||
             map.haulDestinationManager.AllHaulDestinationsListForReading.OfType<Building_Storage>().Any(b => b.label == name);
@@ -181,14 +183,14 @@ internal static partial class ReplicaZoneSync
                     var parent = member.ParentStoreSettings?.filter;
                     if (parent == null || edit.Allow.Any(name =>
                         DefDatabase<ThingDef>.GetNamedSilentFail(name) is not { } def || !parent.Allows(def)))
-                        return "联组中有货架不支持所选物品。";
+                        return RimText.Get("联组中有货架不支持所选物品。");
                 }
                 return ExecuteStorage(group, edit);
             case ZoneAction.GroupRename:
                 if (group == null) return stale;
                 string label = edit.Name.Trim();
                 if (group.RenamableLabel == label) return null;
-                if (Taken(label)) return "储存名称已被使用。";
+                if (Taken(label)) return RimText.Get("储存名称已被使用。");
                 group.RenamableLabel = label;
                 return null;
             case ZoneAction.ShelfUnlink:
@@ -210,13 +212,13 @@ internal static partial class ReplicaZoneSync
                     if (!all.TryGetValue(id, out var b) || !MemberOf(b, map, shelves.Count == 0 ? group : null))
                         return stale;
                     if (shelves.Count != 0 && ((IStorageGroupMember)b).StorageGroupTag != shelves[0].StorageGroupTag)
-                        return "这些货架不能共享储存设置。";
+                        return RimText.Get("这些货架不能共享储存设置。");
                     shelves.Add(b);
                 }
                 if (group == null)
                 {
                     string? name = edit.Name.Length == 0 ? null : edit.Name.Trim();
-                    if (name != null && Taken(name)) return "储存名称已被使用。";
+                    if (name != null && Taken(name)) return RimText.Get("储存名称已被使用。");
                     group = manager.NewGroup(name);
                     group.InitFrom(shelves[0]);
                 }

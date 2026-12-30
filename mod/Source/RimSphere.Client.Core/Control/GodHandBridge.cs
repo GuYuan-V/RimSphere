@@ -34,7 +34,7 @@ internal static class GodHandBridge
                 if (!cell.InBounds(map)) return false;
                 if (Input.GetKey(KeyCode.LeftShift) || Input.GetKey(KeyCode.RightShift))
                 {
-                    DeveloperOrders.Reject("共管神之手目前只支持单个小人或物品。");
+                    DeveloperOrders.Reject(RimText.Get("共管神之手目前只支持单个小人或物品。"));
                     return false;
                 }
                 bool item = AccessTools.Field(Tool, "currentMode").GetValue(__instance)?.ToString() == "Item";
@@ -68,17 +68,17 @@ internal static class GodHandBridge
 
     internal static string? Move(Map map, Thing thing, string expected, IntVec3 to)
     {
-        if (Controller == null || HandInput == null) return "房主没有启用兼容的神之手。";
+        if (Controller == null || HandInput == null) return RimText.Get("房主没有启用兼容的神之手。");
         if (thing.def.defName != expected || (thing is not Pawn && thing.def.category != ThingCategory.Item) ||
             !to.InBounds(map) || to.Fogged(map) || !to.Standable(map) || thing.Position == to ||
             thing.Position.Fogged(map) || thing is Pawn { Dead: true })
-            return "神之手目标或落点不可用。";
+            return RimText.Get("神之手目标或落点不可用。");
         if (AccessTools.Property(HandInput, "IsVirtual")?.GetValue(null) is not false)
-            return "房主的神之手正忙。";
+            return RimText.Get("房主的神之手正忙。");
         var controller = Activator.CreateInstance(Controller);
         var release = AccessTools.Method(Controller, "ForceReleaseGrab");
         var end = AccessTools.Method(HandInput, "EndVirtual");
-        if (controller == null || release == null || end == null) return "神之手版本不兼容。";
+        if (controller == null || release == null || end == null) return RimText.Get("神之手版本不兼容。");
         IntVec3 from = thing.Position;
         try
         {
@@ -95,6 +95,6 @@ internal static class GodHandBridge
             finally { end.Invoke(null, null); }
         }
         return thing.Destroyed || (thing.Spawned && thing.Position != from)
-            ? null : "神之手未移动目标，请检查房主的解锁、暂停及消耗条件。";
+            ? null : RimText.Get("神之手未移动目标，请检查房主的解锁、暂停及消耗条件。");
     }
 }

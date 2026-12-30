@@ -90,7 +90,7 @@ internal sealed class MainWindow : Window
 
     public MainWindow()
     {
-        Title = "星环共境服务端管理器 v0.1.4 (RimSphere Server GUI)";
+        Title = "星环共境服务端管理器 v0.1.9 (RimSphere Server GUI)";
         Width = 940;
         Height = 680;
         MinWidth = 780;
@@ -156,7 +156,7 @@ internal sealed class MainWindow : Window
                         Spacing = 2,
                         Children =
                         {
-                            new TextBlock { Text = "星环共境服务端管理器 v0.1.4", FontSize = 18, FontWeight = FontWeight.Bold },
+                            new TextBlock { Text = "星环共境服务端管理器 v0.1.9", FontSize = 18, FontWeight = FontWeight.Bold },
                             _statusBadge
                         }
                     }
@@ -175,6 +175,7 @@ internal sealed class MainWindow : Window
         return root;
     }
 
+    // Bind the monitor to live server statistics.
     private Control BuildMonitorTab()
     {
         var panel = new StackPanel { Spacing = 8, Margin = new Thickness(10) };
@@ -270,6 +271,7 @@ internal sealed class MainWindow : Window
         }
     }
 
+    // Present editable room and connection options.
     private Control BuildBasicTab()
     {
         var panel = new StackPanel { Spacing = 8, Margin = new Thickness(10) };
@@ -343,6 +345,7 @@ internal sealed class MainWindow : Window
         return new ScrollViewer { Content = panel };
     }
 
+    // Keep package rules and administrator controls together.
     private Control BuildModAndAdminTab()
     {
         var panel = new StackPanel { Spacing = 8, Margin = new Thickness(10) };
@@ -474,6 +477,7 @@ internal sealed class MainWindow : Window
         return new ScrollViewer { Content = panel };
     }
 
+    // Pair command input with server responses.
     private Control BuildConsoleTab()
     {
         var grid = new Grid
@@ -847,6 +851,7 @@ internal sealed class MainWindow : Window
         };
     }
 
+    // Export a portable copy of the selected settings.
     private async Task ExportConfigAsync()
     {
         if (!SaveConfigFromUi(applyLive: false)) return;
@@ -927,6 +932,7 @@ internal sealed class MainWindow : Window
         AppendLog($"[GUI] 已导出配置到：{fallbackPath}");
     }
 
+    // Preview the imported configuration before applying it.
     private async Task ImportConfigAsync()
     {
         string json;
@@ -1027,6 +1033,7 @@ internal sealed class MainWindow : Window
         }
     }
 
+    // Validate the edited settings before writing the server file.
     private bool SaveConfigFromUi(bool applyLive)
     {
         if (!int.TryParse(_portBox.Text, out int port) || port is < 1 or > 65535)
@@ -1043,7 +1050,8 @@ internal sealed class MainWindow : Window
         { AppendLog("[GUI][错误] 目录服务端口范围必须为 1~65535。"); return false; }
         if (_hostDirectoryCheck.IsChecked == true && dirPort == port)
         { AppendLog("[GUI][错误] 目录服务端口不能与游戏端口相同。"); return false; }
-        int webPort = int.TryParse(_webPanelPortBox.Text, out int wp) && wp is >= 1 and <= 65535 ? wp : ProtocolConstants.DefaultWebPanelPort;
+        if (!int.TryParse(_webPanelPortBox.Text, out int webPort) || webPort is < 1 or > 65535)
+        { AppendLog("[GUI][错误] Web 管理面板端口范围必须为 1~65535。"); return false; }
         if (_webPanelCheck.IsChecked == true && (webPort == port || (_hostDirectoryCheck.IsChecked == true && webPort == dirPort)))
         { AppendLog("[GUI][错误] Web 管理面板端口不能与游戏或目录端口相同。"); return false; }
 

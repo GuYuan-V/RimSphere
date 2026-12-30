@@ -192,7 +192,8 @@ public enum RemoteCommandKind : byte
     DeveloperSpawn = 24,
     DeveloperNeed = 25,
     DeveloperBuild = 26,
-    GodHandMove = 27
+    GodHandMove = 27,
+    ModAction = 28
 }
 
 public sealed class RemoteMenuOptionDto
@@ -447,6 +448,8 @@ public sealed class CoopJoinDecisionPacket : IPacket
     private const byte JoinModMismatchMagic0 = 0x7D;
     private const byte JoinModMismatchMagic1 = 0xE8;
     private const byte JoinNoWorldSentinel = 0xFF;
+    private const byte JoinNpcLayoutMagic0 = 0x4E;
+    private const byte JoinNpcLayoutMagic1 = 0x4C;
 
     public void Write(BinaryPackWriter w)
     {
@@ -476,6 +479,12 @@ public sealed class CoopJoinDecisionPacket : IPacket
                 w.WriteByte(JoinExtMagic1);
                 w.WriteVarUInt32(ext);
             }
+            if (HostWorld.NpcFactions.Count > 0 || HostWorld.NpcSettlements.Count > 0 || HostWorld.NpcWorldObjects.Count > 0)
+            {
+                w.WriteByte(JoinNpcLayoutMagic0);
+                w.WriteByte(JoinNpcLayoutMagic1);
+                HostWorld.WriteNpcWorldLayout(w);
+            }
         }
         else if (ext != 0)
         {
@@ -486,6 +495,7 @@ public sealed class CoopJoinDecisionPacket : IPacket
         }
     }
 
+    // Read the command envelope before the type-specific fields.
     public static CoopJoinDecisionPacket Read(ref BinaryPackReader r)
     {
         var pkt = new CoopJoinDecisionPacket
@@ -541,6 +551,15 @@ public sealed class CoopJoinDecisionPacket : IPacket
                         uint ext = tail.ReadVarUInt32();
                         pkt.GrantedPermissions |= (ColonyPermissionFlags)(ext << 8);
                         r = tail;
+                    }
+                }
+                if (r.Remaining >= 2)
+                {
+                    var npcTail = r;
+                    if (npcTail.ReadByte() == JoinNpcLayoutMagic0 && npcTail.ReadByte() == JoinNpcLayoutMagic1)
+                    {
+                        pkt.HostWorld.ReadNpcWorldLayout(ref npcTail);
+                        r = npcTail;
                     }
                 }
             }

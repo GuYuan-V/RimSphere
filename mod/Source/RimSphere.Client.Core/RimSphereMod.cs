@@ -156,59 +156,102 @@ public sealed class RimSphereMod : Mod
     public RimSphereMod(ModContentPack content) : base(content)
     {
         Instance = this;
+        Client.Compat.DynamicPortraitCompat.Install();
         Settings = GetSettings<RimSphereSettings>();
         Settings.EnsureDefaults();
         Compat = new CompatRegistry(
             info => Log.Message(info),
-            warn => Log.Warning(warn));
+            warn => Log.Warning(warn))
+        {
+            BuildingTransport = new Client.Compat.BuildingSettingsBridge(),
+            SyncTransport = new Client.Compat.ModSyncBridge()
+        };
 
         var harmony = new Harmony(HarmonyId);
-        harmony.PatchAll(typeof(RimSphereMod).Assembly);
+        PatchAssemblySafely(harmony, typeof(RimSphereMod).Assembly);
+        Client.Compat.DiscoveriesCompat.Install(harmony);
+        LongEventHandler.ExecuteWhenFinished(Client.Compat.DeityConceptCompat.Install);
         LongEventHandler.ExecuteWhenFinished(() => Client.Compat.ExplicitTimingsForecast.Install(harmony));
 
         DiscoverExternalCompatModules();
         LongEventHandler.ExecuteWhenFinished(Client.Compat.ModContentIndex.Begin);
         LongEventHandler.ExecuteWhenFinished(() => Settings.SyncSteamDefaults(writeIfChanged: true));
-        AppDomain.CurrentDomain.ProcessExit += (_, _) => RimSphereRuntime.StopLocalDedicatedServer();
-        RimSphereLog.Info("CLIENT", $"星环共境 v0.1.4 loaded (RimWorld {VersionControl.CurrentVersionStringWithRev}, Protocol v{RimSphere.Protocol.ProtocolConstants.ProtocolVersion})");
+        AppDomain.CurrentDomain.ProcessExit += (_, _) => RimSphereRuntime.DisposeServerAtExit();
+        RimSphereLog.Info("CLIENT", $"星环共境 v0.1.9 loaded (RimWorld {VersionControl.CurrentVersionStringWithRev}, Protocol v{RimSphere.Protocol.ProtocolConstants.ProtocolVersion})");
+    }
+
+    private static void PatchAssemblySafely(Harmony harmony, System.Reflection.Assembly assembly)
+    {
+        foreach (Type type in AccessTools.GetTypesFromAssembly(assembly))
+        {
+            if (type.GetCustomAttributes(typeof(HarmonyPatch), inherit: true).Length == 0)
+                continue;
+            try
+            {
+                harmony.CreateClassProcessor(type).Patch();
+            }
+            catch (Exception ex)
+            {
+                Log.Warning($"[RimSphere] 补丁类 {type.FullName} 遇到第三方异常已降级逐项修补：{ex.GetBaseException().Message}");
+                FallbackPatchMethods(harmony, type);
+            }
+        }
+    }
+
+    private static void FallbackPatchMethods(Harmony harmony, Type type)
+    {
+        const System.Reflection.BindingFlags bf = System.Reflection.BindingFlags.Static |
+            System.Reflection.BindingFlags.Public | System.Reflection.BindingFlags.NonPublic;
+        var targetMethods = type.GetMethod("TargetMethods", bf, null, Type.EmptyTypes, null);
+        if (targetMethods == null) return;
+        IEnumerable<System.Reflection.MethodBase>? methods;
+        try { methods = targetMethods.Invoke(null, null) as IEnumerable<System.Reflection.MethodBase>; }
+        catch { return; }
+        if (methods == null) return;
+
+        var pre = type.GetMethod("Prefix", bf);
+        var post = type.GetMethod("Postfix", bf);
+        var trans = type.GetMethod("Transpiler", bf);
+        var fin = type.GetMethod("Finalizer", bf);
+        foreach (var m in methods)
+        {
+            if (m == null) continue;
+            try
+            {
+                harmony.Patch(
+                    m,
+                    prefix: pre != null ? new HarmonyMethod(pre) : null,
+                    postfix: post != null ? new HarmonyMethod(post) : null,
+                    transpiler: trans != null ? new HarmonyMethod(trans) : null,
+                    finalizer: fin != null ? new HarmonyMethod(fin) : null);
+            }
+            catch (Exception ex)
+            {
+                Log.Warning($"[RimSphere] 跳过不可修补的第三方方法 {m.DeclaringType?.FullName}.{m.Name}：{ex.GetBaseException().Message}");
+            }
+        }
     }
 
     private static void DiscoverExternalCompatModules()
     {
-        var activeIds = new HashSet<string>(
-            ModsConfig.ActiveModsInLoadOrder.Select(m => m.PackageId.ToLowerInvariant()),
-            StringComparer.OrdinalIgnoreCase);
-
-        foreach (var asm in AppDomain.CurrentDomain.GetAssemblies())
+        var activeIds = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        foreach (var mod in ModsConfig.ActiveModsInLoadOrder)
         {
-            string? asmName = asm.GetName().Name;
-            if (string.IsNullOrEmpty(asmName) || asmName.StartsWith("System") || asmName.StartsWith("Microsoft") || asmName == "Assembly-CSharp")
-                continue;
+            if (!string.IsNullOrWhiteSpace(mod.PackageId)) activeIds.Add(mod.PackageId);
+            // Workshop and local copies can have a source suffix on the active ID.
+            if (!string.IsNullOrWhiteSpace(mod.PackageIdNonUnique)) activeIds.Add(mod.PackageIdNonUnique);
+        }
 
-            Type[] types;
+        foreach (Type t in ModuleDiscovery.Find(AppDomain.CurrentDomain.GetAssemblies()))
+        {
             try
             {
-                types = asm.GetTypes();
+                if (Activator.CreateInstance(t) is IRimSphereCompatModule module)
+                    Compat.TryRegisterModule(module, activeIds.Contains);
             }
-            catch
+            catch (Exception ex)
             {
-                continue;
-            }
-
-            foreach (Type t in types)
-            {
-                if (t.IsAbstract || t.IsInterface || !typeof(IRimSphereCompatModule).IsAssignableFrom(t))
-                    continue;
-
-                try
-                {
-                    if (Activator.CreateInstance(t) is IRimSphereCompatModule module)
-                        Compat.TryRegisterModule(module, id => activeIds.Contains(id));
-                }
-                catch (Exception ex)
-                {
-                    Log.Warning($"[RimSphere] Failed to instantiate compat module {t.FullName}: {ex.Message}");
-                }
+                Log.Warning($"[RimSphere] Failed to instantiate compat module {t.FullName}: {ex.Message}");
             }
         }
     }
@@ -217,6 +260,7 @@ public sealed class RimSphereMod : Mod
     private Vector2 _settingsScroll;
     private float _settingsHeight = 550f;
 
+    // Keep account controls separate from preferences shared across colonies.
     public override void DoSettingsWindowContents(Rect inRect)
     {
         var list = new Listing_Standard();
@@ -225,7 +269,7 @@ public sealed class RimSphereMod : Mod
         list.Begin(view);
         string prevName = Settings.PlayerName;
         string editedName = list.TextEntryLabeled("RimSphere_PlayerName".Translate() + " ", Settings.PlayerName);
-        bool en = LanguageDatabase.activeLanguage?.folderName == "English";
+        bool en = !RimText.Chinese;
         if (!string.Equals(editedName, prevName, StringComparison.Ordinal))
         {
             Settings.PlayerName = editedName;

@@ -45,6 +45,7 @@ internal static partial class ReplicaZoneSync
         Poll(Groups, now);
     }
 
+    // Compare the edited zone with its last received state.
     private static void Poll(Dictionary<int, LocalZone> entries, long now)
     {
         foreach (var item in entries.Values)
@@ -56,7 +57,7 @@ internal static partial class ReplicaZoneSync
                 if (now - item.SentAt < 5000) continue;
                 item.Pending = null;
                 Restore(item);
-                Messages.Message("区域操作尚未收到房主确认，已恢复最近同步的设置。", MessageTypeDefOf.RejectInput, false);
+                Messages.Message(RimText.Get("区域操作尚未收到房主确认，已恢复最近同步的设置。"), MessageTypeDefOf.RejectInput, false);
                 continue;
             }
             if (!Changed(item) || item.Target is Zone { CellCount: 0 }) continue;
@@ -66,7 +67,7 @@ internal static partial class ReplicaZoneSync
                 if (!ReplicaClientManager.CurrentPermissions.CanManageZonesAndStorage())
                 {
                     Restore(item);
-                    Messages.Message("房主尚未授予区域管理权限。", MessageTypeDefOf.RejectInput, false);
+                    Messages.Message(RimText.Get("房主尚未授予区域管理权限。"), MessageTypeDefOf.RejectInput, false);
                     continue;
                 }
                 var prior = item.Baseline;
@@ -125,7 +126,7 @@ internal static partial class ReplicaZoneSync
                     SettlementKey = ReplicaClientManager.ActiveSettlementKey,
                     ZoneEdit = edit
                 };
-                if (!RimSphereRuntime.Transport.Send(cmd)) throw new IOException("网络发送队列已满");
+                if (!RimSphereRuntime.Transport.Send(cmd)) throw new IOException(RimText.Get("网络发送队列已满"));
                 item.Baseline = current;
                 item.SentAt = now;
                 item.Pending = cmd.RequestId;
@@ -133,7 +134,7 @@ internal static partial class ReplicaZoneSync
             catch (Exception ex)
             {
                 Restore(item);
-                Messages.Message($"区域修改发送失败，{ex.Message}", MessageTypeDefOf.RejectInput, false);
+                Messages.Message(string.Format(RimText.Get("区域修改发送失败，{0}"), ex.Message), MessageTypeDefOf.RejectInput, false);
             }
         }
     }
@@ -155,7 +156,7 @@ internal static partial class ReplicaZoneSync
     public static string? Execute(Map map, RemoteCommandPacket cmd)
     {
         if (map.Disposed || ReplicaClientManager.IsReplicaMap(map) || cmd.Kind != RemoteCommandKind.EditZone ||
-            cmd.ZoneEdit is not { } edit || !edit.Valid()) return "区域操作无效。";
+            cmd.ZoneEdit is not { } edit || !edit.Valid()) return RimText.Get("区域操作无效。");
         if (edit.RequiresPawnControl) return AssignHost(map, cmd, edit);
         if (edit.GroupOperation) return ExecuteGroup(map, edit);
         if (edit.RequiresPlanning) return ExecuteShape(map, edit);
@@ -164,11 +165,11 @@ internal static partial class ReplicaZoneSync
             var building = map.haulDestinationManager.AllHaulDestinationsListForReading
                 .OfType<Building_Storage>().FirstOrDefault(b => b.thingIDNumber == edit.ZoneId);
             if (building == null || !IsShelf(building, map) || building.def.defName != edit.Name)
-                return "货架不存在、已编组或不属于该殖民地。";
+                return RimText.Get("货架不存在、已编组或不属于该殖民地。");
             return ExecuteStorage(building, edit);
         }
         var zone = map.zoneManager.AllZones.FirstOrDefault(z => z.ID == edit.ZoneId);
-        if (zone == null || zone.CellCount == 0 || zone.Map != map) return "区域已不存在。";
+        if (zone == null || zone.CellCount == 0 || zone.Map != map) return RimText.Get("区域已不存在。");
 
         if (edit.Growing && zone is Zone_Growing crop)
         {
@@ -178,14 +179,14 @@ internal static partial class ReplicaZoneSync
                 // Same checks as the native 1.7 picker, evaluated on the host's actual map.
                 if (def?.category != ThingCategory.Plant || def.plant == null ||
                     !PlantUtility.CanSowOnGrower(def, crop) || !Command_SetPlantToGrow.IsPlantAvailable(def, map))
-                    return "该种植区当前不能种植所选作物。";
+                    return RimText.Get("该种植区当前不能种植所选作物。");
                 crop.SetPlantDefToGrow(def);
             }
             if (edit.AllowSow is bool sow) crop.allowSow = sow;
             if (edit.AllowCut is bool cut) crop.allowCut = cut;
             return null;
         }
-        if (!edit.Storage || zone is not Zone_Stockpile stock) return "区域类型与操作不匹配。";
+        if (!edit.Storage || zone is not Zone_Stockpile stock) return RimText.Get("区域类型与操作不匹配。");
         return ExecuteStorage(stock, edit);
     }
 
@@ -197,7 +198,7 @@ internal static partial class ReplicaZoneSync
             var parent = stock.GetParentStoreSettings()?.filter;
             if ((edit.HitPoints != null && parent?.allowedHitPointsConfigurable == false) ||
                 (edit.Quality != null && parent?.allowedQualitiesConfigurable == false))
-                return "此储存设施不支持该筛选范围。";
+                return RimText.Get("此储存设施不支持该筛选范围。");
             // Validate into an unowned copy. One invalid def rejects the entire edit,
             // and a category change only triggers one haulables notification on commit.
             var staged = new ThingFilter();
@@ -208,14 +209,14 @@ internal static partial class ReplicaZoneSync
                 {
                     var def = DefDatabase<ThingDef>.GetNamedSilentFail(name);
                     if (def == null || (allow && parent?.Allows(def) != true))
-                        return $"储存区不支持物品 {name}。";
+                        return string.Format(RimText.Get("储存区不支持物品 {0}。"), name);
                     staged.SetAllow(def, allow);
                 }
                 foreach (string name in allow ? edit.AllowSpecial : edit.DisallowSpecial)
                 {
                     var def = DefDatabase<SpecialThingFilterDef>.GetNamedSilentFail(name);
                     if (def == null || !def.configurable || parent?.hiddenSpecialFilters?.Contains(def) == true)
-                        return $"储存区不支持筛选项 {name}。";
+                        return string.Format(RimText.Get("储存区不支持筛选项 {0}。"), name);
                     staged.SetAllow(def, allow);
                 }
             }

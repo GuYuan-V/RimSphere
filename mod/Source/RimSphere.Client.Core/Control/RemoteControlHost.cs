@@ -49,12 +49,13 @@ public static partial class RemoteControlHost
         return null;
     }
 
+    // Dispatch input against authoritative game objects.
     public static void OnRemoteCommand(RemoteCommandPacket cmd)
     {
         Map? map = ReplicaHostSampler.ResolveHostedMap(cmd.SettlementKey);
         if (map == null || map.Disposed)
         {
-            SendReply(cmd, false, "目标殖民地地图当前不可用。");
+            SendReply(cmd, false, RimText.Get("目标殖民地地图当前不可用。"));
             return;
         }
 
@@ -64,6 +65,16 @@ public static partial class RemoteControlHost
             using var remote = new UI.CoopAccess.RemoteScope();
             switch (cmd.Kind)
             {
+                case RemoteCommandKind.ModAction:
+                    if (Replica.ReplicaMechanitorSync.TryHandleHostAction(map, cmd))
+                    {
+                        SendReply(cmd, true, string.Empty);
+                        break;
+                    }
+                    string? modError = ModSyncBridge.Execute(map, cmd);
+                    if (modError == null) ReplicaHostSampler.RequestPanelRefresh(map);
+                    SendReply(cmd, modError == null, modError ?? string.Empty);
+                    break;
                 case RemoteCommandKind.DeveloperBuild:
                 case RemoteCommandKind.DeveloperSpawn:
                 case RemoteCommandKind.DeveloperNeed:
@@ -87,6 +98,7 @@ public static partial class RemoteControlHost
                     }
                     ReplicaQuestSync.ForceNextCapture(map);
                     ReplicaModStateSync.ForceNextCapture(map);
+                    Compat.ModSyncBridge.ForceRefreshGlobals();
                     ReplicaHostSampler.RequestPanelRefresh(map);
                     return;
                 case RemoteCommandKind.DraftToggle:
@@ -131,7 +143,7 @@ public static partial class RemoteControlHost
                         (cmd.PawnIds.Count != 1 || cmd.PawnIds[0] != cmd.ZoneEdit.PawnId ||
                          ResolveControllablePawns(map, cmd, allowDowned: true).Count != 1))
                     {
-                        SendReply(cmd, false, "这名角色不能由你分配活动区。");
+                        SendReply(cmd, false, RimText.Get("这名角色不能由你分配活动区。"));
                         return;
                     }
                     // Zone IDs are local to a map. A command that outlived its subscription
@@ -139,7 +151,7 @@ public static partial class RemoteControlHost
                     string? zoneError = string.Equals(ReplicaHostSampler.FriendlyStreamKey(map),
                         cmd.SettlementKey, StringComparison.OrdinalIgnoreCase)
                         ? ReplicaZoneSync.Execute(map, cmd)
-                        : "区域所属地图已关闭，请重新加入共管。";
+                        : RimText.Get("区域所属地图已关闭，请重新加入共管。");
                     SendReply(cmd, zoneError == null, zoneError ?? string.Empty);
                     ReplicaHostSampler.RequestPanelRefresh(map);
                     break;
@@ -159,7 +171,7 @@ public static partial class RemoteControlHost
                     if (!string.Equals(ReplicaHostSampler.FriendlyStreamKey(map), cmd.SettlementKey, StringComparison.OrdinalIgnoreCase)
                         || ReplicaClientManager.IsReplicaMap(map) || string.IsNullOrEmpty(cmd.SenderPlayerId))
                     {
-                        SendReply(cmd, false, "这张地图已结束共管。");
+                        SendReply(cmd, false, RimText.Get("这张地图已结束共管。"));
                         return;
                     }
                     if (cmd.Kind is RemoteCommandKind.QueryComponents or RemoteCommandKind.EditComponent)
@@ -168,9 +180,10 @@ public static partial class RemoteControlHost
                         return;
                     }
                     if ((cmd.Kind == RemoteCommandKind.EditPawn || (cmd.Kind == RemoteCommandKind.EditBed && cmd.PawnIds.Count != 0))
-                        && (cmd.PawnIds.Count != 1 || ResolveControllablePawns(map, cmd, allowDowned: true).Count != 1))
+                        && (cmd.PawnIds.Count != 1 || ResolveControllablePawns(map, cmd, allowDowned: true).Count != 1)
+                        && ReplicaPawnSync.PrisonerForEdit(map, cmd) == null)
                     {
-                        SendReply(cmd, false, "这名小人无法由你操作。");
+                        SendReply(cmd, false, RimText.Get("这名小人无法由你操作。"));
                         return;
                     }
                     string? error = cmd.Kind switch
@@ -192,7 +205,7 @@ public static partial class RemoteControlHost
         catch (Exception ex)
         {
             Log.Warning($"[RimSphere.Control] Remote command {cmd.Kind} from {cmd.SenderName} failed: {ex.Message}");
-            SendReply(cmd, false, $"宿主机执行失败：{ex.Message}");
+            SendReply(cmd, false, string.Format(RimText.Get("宿主机执行失败：{0}"), ex.Message));
         }
     }
 
@@ -202,12 +215,14 @@ public static partial class RemoteControlHost
         var idSet = new HashSet<int>(cmd.PawnIds);
         foreach (Pawn p in map.mapPawns.AllPawnsSpawned)
         {
-            if (p == null || !idSet.Contains(p.thingIDNumber) || p.Dead || (!allowDowned && p.Downed)) continue;
+            if (p == null || !idSet.Contains(p.thingIDNumber) || p.Dead || p.IsPrisoner ||
+                (!allowDowned && (p.Downed || p.InMentalState))) continue;
 
             // 1. Active PvP invading pawn: ONLY its attacking player can command it remotely.
-            if (Combat.WarClientManager.TryGetInvader(p.thingIDNumber, out var invader))
+            if (Combat.WarClientManager.TryGetDeployedInvader(p, out var invader))
             {
-                if (string.Equals(invader.AttackerPlayerId, cmd.SenderPlayerId, StringComparison.OrdinalIgnoreCase))
+                if (Combat.WarClientManager.CanCommandInvader(p) &&
+                    string.Equals(invader.AttackerPlayerId, cmd.SenderPlayerId, StringComparison.OrdinalIgnoreCase))
                     result.Add(p);
                 continue;
             }
@@ -243,12 +258,12 @@ public static partial class RemoteControlHost
         var pawns = ResolveControllablePawns(map, cmd);
         if (pawns.Count == 0)
         {
-            SendReply(cmd, false, "没有可操作的小人（可能已被房主锁定）。");
+            SendReply(cmd, false, RimText.Get("没有可操作的小人（可能已被房主锁定）。"));
             return;
         }
         foreach (var p in pawns)
         {
-            if (Combat.WarClientManager.TryGetInvader(p.thingIDNumber, out _))
+            if (Combat.WarClientManager.TryGetDeployedInvader(p, out _))
                 Combat.WarClientManager.SetInvaderDrafted(p, cmd.BoolFlag);
             else if (p.drafter != null)
                 p.drafter.Drafted = cmd.BoolFlag;
@@ -260,9 +275,14 @@ public static partial class RemoteControlHost
     private static void ExecuteFireAtWillToggle(Map map, RemoteCommandPacket cmd)
     {
         var pawns = ResolveControllablePawns(map, cmd);
+        if (pawns.Count == 0)
+        {
+            SendReply(cmd, false, RimText.Get("没有可操作的小人（可能已被房主锁定）。"));
+            return;
+        }
         foreach (var p in pawns)
         {
-            if (Combat.WarClientManager.TryGetInvader(p.thingIDNumber, out _))
+            if (Combat.WarClientManager.TryGetDeployedInvader(p, out _))
                 Combat.WarClientManager.SetInvaderFireAtWill(p, cmd.BoolFlag);
             else if (p.drafter != null)
                 p.drafter.FireAtWill = cmd.BoolFlag;
@@ -300,10 +320,10 @@ public static partial class RemoteControlHost
         var pawns = ResolveControllablePawns(map, cmd);
         if (pawns.Count == 0)
         {
-            SendReply(cmd, false, "所选小人不可操控或已被房主锁定。");
+            SendReply(cmd, false, RimText.Get("所选小人不可操控或已被房主锁定。"));
             return;
         }
-        if (pawns.All(p => Combat.WarClientManager.TryGetInvader(p.thingIDNumber, out _)))
+        if (pawns.All(p => Combat.WarClientManager.TryGetDeployedInvader(p, out _)))
         {
             HandleInvaderFloatMenuQuery(map, pawns, cmd);
             return;
@@ -318,7 +338,7 @@ public static partial class RemoteControlHost
                 : null;
             if (clicked == null || clicked.Position.Fogged(map))
             {
-                SendReply(cmd, false, "目标已离开地图或不再可见。");
+                SendReply(cmd, false, RimText.Get("目标已离开地图或不再可见。"));
                 return;
             }
             pos = clicked.DrawPos;
@@ -331,7 +351,7 @@ public static partial class RemoteControlHost
             SettlementKey = cmd.SettlementKey,
             TargetPlayerId = cmd.SenderPlayerId,
             Success = true,
-            FloatMenuTitle = pawns.Count == 1 ? pawns[0].LabelShortCap : $"{pawns.Count} 名殖民者"
+            FloatMenuTitle = pawns.Count == 1 ? pawns[0].LabelShortCap : string.Format(RimText.Get("{0} 名殖民者"), pawns.Count)
         };
 
         bool hasAction = opts.Any(o => o != null && !o.Disabled && !o.isGoto);
@@ -345,18 +365,39 @@ public static partial class RemoteControlHost
         RimSphereRuntime.Transport.Send(reply);
     }
 
+    // Rebuild the menu on the host before invoking a choice.
     private static void ExecuteFloatMenuInvoke(Map map, RemoteCommandPacket cmd)
     {
         if (World.GravshipCoopGuard.TryHandleDirectLaunchRequest(map, cmd))
             return;
 
+        if (cmd.DefName is "DirectEquip" or "DirectWear" && cmd.ClickedThingIds.Count == 1)
+        {
+            var equipPawns = ResolveControllablePawns(map, cmd);
+            if (equipPawns.Count != 1)
+            {
+                SendReply(cmd, false, RimText.Get("所选小人不可操控。"));
+                return;
+            }
+            var item = map.listerThings.AllThings.FirstOrDefault(t => t.thingIDNumber == cmd.ClickedThingIds[0]);
+            if (item is not { Spawned: true } || item.Position.Fogged(map))
+            {
+                SendReply(cmd, false, RimText.Get("目标装备已移走或不可见。"));
+                return;
+            }
+            var jobDef = cmd.DefName == "DirectEquip" ? JobDefOf.Equip : JobDefOf.Wear;
+            bool ok = equipPawns[0].jobs?.TryTakeOrderedJob(JobMaker.MakeJob(jobDef, item), Verse.AI.JobTag.Misc) == true;
+            SendReply(cmd, ok, ok ? string.Empty : RimText.Get("无法安排穿戴或装备。"));
+            return;
+        }
+
         var pawns = ResolveControllablePawns(map, cmd);
         if (pawns.Count == 0)
         {
-            SendReply(cmd, false, "所选小人不可操控。");
+            SendReply(cmd, false, RimText.Get("所选小人不可操控。"));
             return;
         }
-        if (pawns.All(p => Combat.WarClientManager.TryGetInvader(p.thingIDNumber, out _)))
+        if (pawns.All(p => Combat.WarClientManager.TryGetDeployedInvader(p, out _)))
         {
             HandleInvaderFloatMenuInvoke(map, pawns, cmd);
             return;
@@ -372,7 +413,7 @@ public static partial class RemoteControlHost
         {
             if (livePawn.Position.Fogged(map))
             {
-                SendReply(cmd, false, "目标不再可见。");
+                SendReply(cmd, false, RimText.Get("目标不再可见。"));
                 return;
             }
             pos = livePawn.DrawPos;
@@ -389,7 +430,7 @@ public static partial class RemoteControlHost
         }
         if (cmd.ClickedThingIds.Count > 1 || chosen?.action == null)
         {
-            SendReply(cmd, false, "该右键操作已失效或条件变化。");
+            SendReply(cmd, false, RimText.Get("该右键操作已失效或条件变化。"));
             return;
         }
 
@@ -425,13 +466,13 @@ public static partial class RemoteControlHost
             ?? (BuildableDef?)DefDatabase<TerrainDef>.GetNamedSilentFail(cmd.DefName);
         if (buildable == null)
         {
-            SendReply(cmd, false, $"宿主机未找到建筑定义：{cmd.DefName}");
+            SendReply(cmd, false, string.Format(RimText.Get("宿主机未找到建筑定义：{0}"), cmd.DefName));
             return;
         }
 
         if (!buildable.IsResearchFinished)
         {
-            SendReply(cmd, false, $"该殖民地尚未研究：{buildable.LabelCap}");
+            SendReply(cmd, false, string.Format(RimText.Get("该殖民地尚未研究：{0}"), buildable.LabelCap));
             return;
         }
 
@@ -452,7 +493,7 @@ public static partial class RemoteControlHost
             IntVec3 cell = new IntVec3(cx, 0, cz);
             if (!cell.InBounds(map)) continue;
 
-            if (GenConstruct.CanPlaceBlueprintAt(buildable, cell, rot, map, godMode: false, thingToIgnore: null, thing: null, stuffDef: stuff).Accepted)
+            if (CheckRemoteBlueprint(buildable, cell, rot, map, stuff).Accepted)
             {
                 Blueprint_Build bp = GenConstruct.PlaceBlueprintForBuild(buildable, cell, map, rot, Faction.OfPlayer, stuff);
                 if (bp != null)
@@ -463,12 +504,17 @@ public static partial class RemoteControlHost
             }
         }
 
-        SendReply(cmd, placed > 0, placed > 0 ? $"已放置 {placed} 处「{buildable.LabelCap}」蓝图" : "所选位置无法放置蓝图。");
+        SendReply(cmd, placed > 0, placed > 0 ? string.Format(RimText.Get("已放置 {0} 处「{1}」蓝图"), placed, buildable.LabelCap) : RimText.Get("所选位置无法放置蓝图。"));
     }
 
     internal static bool ApplyWorkOrder(Map map, IntVec3 cell, RemoteCommandPacket cmd, Designator_Cancel cancel)
     {
         if (!cell.InBounds(map) || Find.CurrentMap != map || ReplicaClientManager.IsReplicaMap(map)) return false;
+        // A generic cancel must not bypass the host lock on a slaughter or release order.
+        bool ProtectedAnimal(Thing t) => t is Pawn p && p.IsAnimal &&
+            (map.designationManager.DesignationOn(p, DesignationDefOf.Slaughter) != null ||
+             map.designationManager.DesignationOn(p, DesignationDefOf.ReleaseAnimalToWild) != null) &&
+            !ReplicaPawnSync.CanEditAnimal(p, cmd);
         if (cmd.DefName == "CancelThing")
         {
             if (cmd.ClickedThingIds.Count != 1 || cmd.PackedCells.Count != 1) return false;
@@ -478,14 +524,14 @@ public static partial class RemoteControlHost
             // Never cancel a finished building or a different project in this cell.
             target ??= things.Find(t => t is Frame frame && frame.Position == cell &&
                 ConstructionTransition.Matches(frame, cmd.ClickedThingIds[0]));
-            if (target == null || !cancel.CanDesignateThing(target).Accepted ||
+            if (target == null || ProtectedAnimal(target) || !cancel.CanDesignateThing(target).Accepted ||
                 (target is Frame or Blueprint && target.Faction != Faction.OfPlayer)) return false;
             cancel.DesignateThing(target);
             return true;
         }
         if (cmd.DefName == "Cancel")
         {
-            if (!cancel.CanDesignateCell(cell).Accepted) return false;
+            if (cell.GetThingList(map).Any(ProtectedAnimal) || !cancel.CanDesignateCell(cell).Accepted) return false;
             cancel.DesignateSingleCell(cell);
             return true;
         }
@@ -507,21 +553,22 @@ public static partial class RemoteControlHost
         return true;
     }
 
+    // Apply designations to the host's current targets.
     private static void ExecuteDesignateOrder(Map map, RemoteCommandPacket cmd)
     {
         string order = cmd.DefName;
         if (order == DesignationDefOf.Hunt.defName || order == DesignationDefOf.Tame.defName)
         {
             int count = WildlifeOrders.Execute(map, cmd);
-            SendReply(cmd, count > 0, count == 0 ? "动物已离开或不符合指定条件。" :
-                count < cmd.ClickedThingIds.Count ? $"已处理 {count}/{cmd.ClickedThingIds.Count} 只动物，其余目标不可用。" : "");
+            SendReply(cmd, count > 0, count == 0 ? RimText.Get("动物已离开或不符合指定条件。") :
+                count < cmd.ClickedThingIds.Count ? string.Format(RimText.Get("已处理 {0}/{1} 只动物，其余目标不可用。"), count, cmd.ClickedThingIds.Count) : "");
             return;
         }
         if (order is "PlanAdd" or "PlanRemove" or "PlanDelete" or "PlanColor" or "PlanHidden" or "PlanName")
         {
             bool ok = ReplicaPlanSync.Execute(map, cmd);
             ReplicaHostSampler.RequestPanelRefresh(map);
-            SendReply(cmd, ok, ok ? string.Empty : "规划已变化，请重新选择。");
+            SendReply(cmd, ok, ok ? string.Empty : RimText.Get("规划已变化，请重新选择。"));
             return;
         }
         int applied = 0;
@@ -575,34 +622,75 @@ public static partial class RemoteControlHost
                         applied++;
                     }
                     break;
-                default:
-                    DesignationDef? desDef = DefDatabase<DesignationDef>.GetNamedSilentFail(order);
-                    if (desDef == null) break;
-                    if (desDef.targetType == TargetType.Cell)
-                    {
-                        if (map.designationManager.DesignationAt(cell, desDef) == null)
+                    default:
+                        DesignationDef? desDef = DefDatabase<DesignationDef>.GetNamedSilentFail(order);
+                        if (desDef == null) break;
+                        bool remove = cmd.Label == "DirectRemove";
+                        if (desDef.targetType == TargetType.Cell)
                         {
-                            map.designationManager.AddDesignation(new Designation(cell, desDef));
-                            applied++;
-                        }
-                    }
-                    else
-                    {
-                        foreach (Thing t in cell.GetThingList(map))
-                        {
-                            if (t is Pawn) continue;
-                            if (map.designationManager.DesignationOn(t, desDef) == null)
+                            var existing = map.designationManager.DesignationAt(cell, desDef);
+                            if (remove)
                             {
-                                map.designationManager.AddDesignation(new Designation(t, desDef));
+                                if (existing != null)
+                                {
+                                    map.designationManager.RemoveDesignation(existing);
+                                    applied++;
+                                }
+                            }
+                            else if (existing == null)
+                            {
+                                map.designationManager.AddDesignation(new Designation(cell, desDef));
                                 applied++;
                             }
                         }
-                    }
-                    break;
+                        else if (cmd.ClickedThingIds.Count > 0)
+                        {
+                            var targetSet = cmd.ClickedThingIds.ToHashSet();
+                            foreach (Thing t in cell.GetThingList(map))
+                            {
+                                if (!targetSet.Contains(t.thingIDNumber)) continue;
+                                var existing = map.designationManager.DesignationOn(t, desDef);
+                                if (remove)
+                                {
+                                    if (existing != null)
+                                    {
+                                        map.designationManager.RemoveDesignation(existing);
+                                        applied++;
+                                    }
+                                }
+                                else if (existing == null)
+                                {
+                                    map.designationManager.AddDesignation(new Designation(t, desDef));
+                                    applied++;
+                                }
+                            }
+                        }
+                        else
+                        {
+                            foreach (Thing t in cell.GetThingList(map))
+                            {
+                                if (t is Pawn) continue;
+                                var existing = map.designationManager.DesignationOn(t, desDef);
+                                if (remove)
+                                {
+                                    if (existing != null)
+                                    {
+                                        map.designationManager.RemoveDesignation(existing);
+                                        applied++;
+                                    }
+                                }
+                                else if (existing == null)
+                                {
+                                    map.designationManager.AddDesignation(new Designation(t, desDef));
+                                    applied++;
+                                }
+                            }
+                        }
+                        break;
             }
         }
 
-        SendReply(cmd, applied > 0, applied > 0 ? string.Empty : "无可标记目标。");
+        SendReply(cmd, applied > 0, applied > 0 ? string.Empty : RimText.Get("无可标记目标。"));
     }
 
     private static void ExecuteToggleForbid(Map map, RemoteCommandPacket cmd)
@@ -610,7 +698,7 @@ public static partial class RemoteControlHost
         if (cmd.ClickedThingIds.Count is < 1 or > ReplicaItems.MaxRows || ReplicaClientManager.IsReplicaMap(map) ||
             !string.Equals(ReplicaHostSampler.FriendlyStreamKey(map), cmd.SettlementKey, StringComparison.OrdinalIgnoreCase))
         {
-            SendReply(cmd, false, "无法在当前地图修改这些物品。");
+            SendReply(cmd, false, RimText.Get("无法在当前地图修改这些物品。"));
             return;
         }
         var idSet = new HashSet<int>(cmd.ClickedThingIds);
@@ -624,7 +712,19 @@ public static partial class RemoteControlHost
                 if (idSet.Count == 0) break;
             }
         }
-        SendReply(cmd, count > 0, count > 0 ? string.Empty : "物品已移走，或不能更改允许状态。");
+        if (idSet.Count > 0)
+        {
+            foreach (Thing t in map.listerThings.ThingsInGroup(ThingRequestGroup.Corpse))
+            {
+                if (idSet.Remove(t.thingIDNumber) && ReplicaItemSync.CanForbid(map, t))
+                {
+                    t.SetForbidden(cmd.BoolFlag, warnOnFail: false);
+                    count++;
+                    if (idSet.Count == 0) break;
+                }
+            }
+        }
+        SendReply(cmd, count > 0, count > 0 ? string.Empty : RimText.Get("物品已移走，或不能更改允许状态。"));
         if (count > 0) ReplicaHostSampler.RequestPanelRefresh(map);
     }
 
@@ -637,7 +737,7 @@ public static partial class RemoteControlHost
         foreach (var p in pawns)
         {
             if (p.workSettings?.EverWork == true && !p.WorkTypeIsDisabled(wt))
-                p.workSettings.SetPriority(wt, Math.Clamp(cmd.IntValue, 0, 4));
+                Replica.ReplicaWorkScheduleSync.SetHostPrioritySafe(p, wt, cmd.IntValue);
         }
         SendReply(cmd, pawns.Count > 0, string.Empty);
     }
@@ -702,7 +802,7 @@ public static partial class RemoteControlHost
                     IconPath = !string.IsNullOrEmpty(ability?.def.iconPath) ? ability.def.iconPath : RemoteGizmoIcons.Identify(c.icon),
                     TargetMode = mode,
                     Disabled = worldTarget || c.Disabled,
-                    DisabledReason = worldTarget ? "共管暂不支持世界地图目标。" : LimitText(c.disabledReason, 256),
+                    DisabledReason = worldTarget ? RimText.Get("共管暂不支持世界地图目标。") : LimitText(c.disabledReason, 256),
                     ToggleState = c is Command_Toggle toggle && toggle.isActive?.Invoke() == true,
                     CooldownRemainingPct = ability?.CooldownTicksTotal > 0
                         ? Math.Clamp((float)ability.CooldownTicksRemaining / ability.CooldownTicksTotal, 0f, 1f) : 0f,
@@ -723,7 +823,7 @@ public static partial class RemoteControlHost
                      c is Command_Toggle { toggleAction: null } or Command_Action { action: null }))
                 {
                     desc.Disabled = true;
-                    desc.DisabledReason = "这个模组的按钮需要房主在自己的界面操作。";
+                    desc.DisabledReason = RimText.Get("这个模组的按钮需要房主在自己的界面操作。");
                 }
             }
             catch (Exception ex)
@@ -757,7 +857,7 @@ public static partial class RemoteControlHost
         };
         if (reply.Success)
         {
-            if (Combat.WarClientManager.TryGetInvader(pawns[0].thingIDNumber, out _))
+            if (Combat.WarClientManager.TryGetDeployedInvader(pawns[0], out _))
             {
                 reply.Gizmos = BuildInvaderGizmos(pawns[0]);
             }
@@ -773,17 +873,18 @@ public static partial class RemoteControlHost
         RimSphereRuntime.Transport.Send(reply);
     }
 
+    // Resolve the command on the original object.
     private static void ExecuteTriggerGizmo(Map map, RemoteCommandPacket cmd)
     {
         var pawns = ResolveControllablePawns(map, cmd);
         if (pawns.Count != 1 || cmd.PawnIds.Count != 1)
         {
-            SendReply(cmd, false, "小人当前不可操控或已被房主锁定。");
+            SendReply(cmd, false, RimText.Get("小人当前不可操控或已被房主锁定。"));
             return;
         }
 
         Pawn pawn = pawns[0];
-        if (Combat.WarClientManager.TryGetInvader(pawn.thingIDNumber, out _))
+        if (Combat.WarClientManager.TryGetDeployedInvader(pawn, out _))
         {
             ExecuteInvaderTriggerGizmo(map, pawn, cmd);
             return;
@@ -792,7 +893,7 @@ public static partial class RemoteControlHost
         {
             string? reason = CanAssignLoadout(map, cmd)
                 ? CombatExtendedLoadouts.Execute(pawn, cmd)
-                : "当前不能修改这名小人的配装。";
+                : RimText.Get("当前不能修改这名小人的配装。");
             if (reason == null)
             {
                 MarkCommanded(pawns, cmd.SenderName);
@@ -806,13 +907,13 @@ public static partial class RemoteControlHost
             if (desc.GizmoKey != cmd.Label) continue;
             if (desc.Disabled)
             {
-                SendReply(cmd, false, string.IsNullOrEmpty(desc.DisabledReason) ? "按钮当前不可用。" : desc.DisabledReason);
+                SendReply(cmd, false, string.IsNullOrEmpty(desc.DisabledReason) ? RimText.Get("按钮当前不可用。") : desc.DisabledReason);
                 return;
             }
             if (SmartCombatTray.Matches(desc.GizmoKey))
             {
                 string? reason = CanAssignLoadout(map, cmd) ? SmartCombatTray.Execute(pawn, desc, cmd)
-                    : "没有此小人的操控权限。";
+                    : RimText.Get("没有此小人的操控权限。");
                 if (reason != null) { SendReply(cmd, false, reason); return; }
                 ReplicaHostSampler.RequestPanelRefresh(map);
             }
@@ -839,7 +940,7 @@ public static partial class RemoteControlHost
                         Thing? thing = map.listerThings.AllThings.FirstOrDefault(t => t.thingIDNumber == cmd.ClickedThingIds[0]);
                         if (thing == null || !thing.Spawned || thing.Map != map)
                         {
-                            SendReply(cmd, false, "目标已经离开地图，请重新选择。");
+                            SendReply(cmd, false, RimText.Get("目标已经离开地图，请重新选择。"));
                             return;
                         }
                         target = new LocalTargetInfo(thing);
@@ -849,7 +950,7 @@ public static partial class RemoteControlHost
                         var cell = new IntVec3((int)cmd.ClickX, 0, (int)cmd.ClickZ);
                         if (!cell.InBounds(map) || desc.TargetMode != GizmoTargetMode.TargetCell)
                         {
-                            SendReply(cmd, false, "请重新选择有效目标。");
+                            SendReply(cmd, false, RimText.Get("请重新选择有效目标。"));
                             return;
                         }
                         target = new LocalTargetInfo(cell);
@@ -857,7 +958,7 @@ public static partial class RemoteControlHost
                 }
                 if (!ab.CanQueueCast || !ab.CanApplyOn(target) || (ab.def.targetRequired && !ab.verb.ValidateTarget(target, false)))
                 {
-                    SendReply(cmd, false, "技能或目标当前不可用。");
+                    SendReply(cmd, false, RimText.Get("技能或目标当前不可用。"));
                     return;
                 }
                 ab.QueueCastingJob(target, LocalTargetInfo.Invalid);
@@ -871,7 +972,7 @@ public static partial class RemoteControlHost
             SendReply(cmd, true, string.Empty);
             return;
         }
-        SendReply(cmd, false, "按钮已变化，请刷新后再试。");
+        SendReply(cmd, false, RimText.Get("按钮已变化，请刷新后再试。"));
     }
 
     private static int ComputeInvaderPickupCount(Pawn pawn, Thing item)
@@ -891,13 +992,14 @@ public static partial class RemoteControlHost
             !string.Equals(rec.AttackerPlayerId, attackerPlayerId, StringComparison.OrdinalIgnoreCase))
             return false;
         Pawn? candidate = map.mapPawns.AllPawnsSpawned.FirstOrDefault(p => p.thingIDNumber == thingId);
-        if (candidate == null || !candidate.Spawned || candidate.Dead || !candidate.RaceProps.Animal ||
+        if (candidate == null || !Combat.WarClientManager.CanCommandInvader(candidate) || !candidate.RaceProps.Animal ||
             candidate.inventory?.innerContainer == null || !MassUtility.CanEverCarryAnything(candidate))
             return false;
         packAnimal = candidate;
         return true;
     }
 
+    // Build options available to the invading pawn.
     private static void HandleInvaderFloatMenuQuery(Map map, List<Pawn> pawns, RemoteCommandPacket cmd)
     {
         var cell = new IntVec3((int)cmd.ClickX, 0, (int)cmd.ClickZ);
@@ -952,7 +1054,7 @@ public static partial class RemoteControlHost
             SettlementKey = cmd.SettlementKey,
             TargetPlayerId = cmd.SenderPlayerId,
             Success = true,
-            FloatMenuTitle = pawns.Count == 1 ? pawns[0].LabelShortCap : $"{pawns.Count} 名出征单位"
+            FloatMenuTitle = pawns.Count == 1 ? pawns[0].LabelShortCap : string.Format(RimText.Get("{0} 名出征单位"), pawns.Count)
         };
 
         if (ownPackAnimal != null)
@@ -1013,6 +1115,7 @@ public static partial class RemoteControlHost
         RimSphereRuntime.Transport.Send(reply);
     }
 
+    // Match the returned action against the host menu.
     private static void HandleInvaderFloatMenuInvoke(Map map, List<Pawn> pawns, RemoteCommandPacket cmd)
     {
         if (cmd.Label == "移动到此处")
@@ -1026,7 +1129,7 @@ public static partial class RemoteControlHost
             int animalId = cmd.ClickedThingIds.Count > 0 ? cmd.ClickedThingIds[0] : 0;
             if (!TryGetOwnInvaderPackAnimal(map, cmd.SenderPlayerId, animalId, out var packAnimal))
             {
-                SendReply(cmd, false, "目标驮畜当前不可用。");
+                SendReply(cmd, false, RimText.Get("目标驮畜当前不可用。"));
                 return;
             }
 
@@ -1042,8 +1145,8 @@ public static partial class RemoteControlHost
                     var go = JobMaker.MakeJob(JobDefOf.Goto, packAnimal.Position);
                     go.playerForced = true;
                     go.locomotionUrgency = LocomotionUrgency.Sprint;
-                    p.jobs?.TryTakeOrderedJob(go, JobTag.DraftedOrder);
-                    movedCloser = true;
+                    if (p.jobs?.TryTakeOrderedJob(go, JobTag.DraftedOrder) == true)
+                        movedCloser = true;
                     continue;
                 }
                 var carried = p.inventory.innerContainer.ToList();
@@ -1057,11 +1160,11 @@ public static partial class RemoteControlHost
                 }
             }
             if (transferredStacks > 0)
-                SendReply(cmd, true, $"已将 {transferredStacks} 组物品装入 {packAnimal.LabelShortCap} 背包。");
+                SendReply(cmd, true, string.Format(RimText.Get("已将 {0} 组物品装入 {1} 背包。"), transferredStacks, packAnimal.LabelShortCap));
             else if (movedCloser)
-                SendReply(cmd, true, "正在前往驮畜身旁，靠近后再次右键即可装入战利品。");
+                SendReply(cmd, true, RimText.Get("正在前往驮畜身旁，靠近后再次右键即可装入战利品。"));
             else
-                SendReply(cmd, false, "没有可转移的物品或驮畜负重已满。");
+                SendReply(cmd, false, RimText.Get("没有可转移的物品或驮畜负重已满。"));
             return;
         }
 
@@ -1073,7 +1176,7 @@ public static partial class RemoteControlHost
             if (item == null || !item.Spawned || item.Position.Fogged(map) ||
                 item.def.category != ThingCategory.Item || !item.def.EverHaulable)
             {
-                SendReply(cmd, false, "该物品已不存在或不在视野内。");
+                SendReply(cmd, false, RimText.Get("该物品已不存在或不在视野内。"));
                 return;
             }
             Pawn? bestCarrier = null;
@@ -1090,14 +1193,18 @@ public static partial class RemoteControlHost
             }
             if (bestCarrier == null || bestCount <= 0)
             {
-                SendReply(cmd, false, "背包负重已满或无法到达该物品。");
+                SendReply(cmd, false, RimText.Get("背包负重已满或无法到达该物品。"));
                 return;
             }
             var job = JobMaker.MakeJob(JobDefOf.TakeInventory, item);
             job.count = bestCount;
             job.playerForced = true;
             job.locomotionUrgency = LocomotionUrgency.Sprint;
-            bestCarrier.jobs?.TryTakeOrderedJob(job, JobTag.DraftedOrder);
+            if (bestCarrier.jobs?.TryTakeOrderedJob(job, JobTag.DraftedOrder) != true)
+            {
+                SendReply(cmd, false, RimText.Get("拾取命令未被接受。"));
+                return;
+            }
             MarkCommanded(new[] { bestCarrier }, cmd.SenderName);
             SendReply(cmd, true, string.Empty);
             return;
@@ -1117,16 +1224,18 @@ public static partial class RemoteControlHost
                 target = cell.GetThingList(map).FirstOrDefault(t =>
                     t is Pawn or Building && !Combat.WarClientManager.TryGetInvader(t.thingIDNumber, out _));
         }
-        if (target == null || !target.Spawned || target.Position.Fogged(map))
+        if (target == null || !target.Spawned || target.Position.Fogged(map) ||
+            Combat.WarClientManager.TryGetInvader(target.thingIDNumber, out _))
         {
-            SendReply(cmd, false, "目标已离开视野或不可攻击。");
+            SendReply(cmd, false, RimText.Get("目标已离开视野或不可攻击。"));
             return;
         }
         bool wantRanged = cmd.Label.StartsWith("射击 ", StringComparison.Ordinal);
         int ordered = 0;
         foreach (var p in pawns)
         {
-            if (!p.Spawned || p.Dead || p.Downed || p.WorkTagIsDisabled(WorkTags.Violent)) continue;
+            if (!Combat.WarClientManager.CanCommandInvader(p) || p.WorkTagIsDisabled(WorkTags.Violent) ||
+                (p.RaceProps.Animal && p.RaceProps.packAnimal)) continue;
             bool canRanged = p.equipment?.PrimaryEq?.PrimaryVerb is { IsMeleeAttack: false };
             var job = wantRanged && canRanged
                 ? JobMaker.MakeJob(JobDefOf.AttackStatic, target)
@@ -1134,10 +1243,10 @@ public static partial class RemoteControlHost
             job.playerForced = true;
             if (job.def == JobDefOf.AttackMelee)
                 job.locomotionUrgency = Verse.AI.LocomotionUrgency.Sprint;
-            p.jobs?.TryTakeOrderedJob(job, Verse.AI.JobTag.DraftedOrder);
-            ordered++;
+            if (p.jobs?.TryTakeOrderedJob(job, Verse.AI.JobTag.DraftedOrder) == true)
+                ordered++;
         }
-        SendReply(cmd, ordered > 0, ordered > 0 ? string.Empty : "没有可发起攻击的小人。");
+        SendReply(cmd, ordered > 0, ordered > 0 ? string.Empty : RimText.Get("没有可发起攻击的小人。"));
     }
 
     private static List<RemoteGizmoDescriptor> BuildInvaderGizmos(Pawn pawn)
@@ -1153,10 +1262,10 @@ public static partial class RemoteControlHost
             new()
             {
                 GizmoKey = RemoteGizmoDescriptor.DraftKey,
-                Label = isDrafted ? "取消征召" : "征召",
+                Label = isDrafted ? RimText.Get("取消征召") : RimText.Get("征召"),
                 Description = pawn.RaceProps.Animal
-                    ? "开启时原地待命并听候指令；关闭时由动物自行警戒或作战。"
-                    : "开启时原地待命并听候精确走位与攻击指令；关闭时自动索敌作战。",
+                    ? RimText.Get("开启时原地待命并听候指令；关闭时由动物自行警戒或作战。")
+                    : RimText.Get("开启时原地待命并听候精确走位与攻击指令；关闭时自动索敌作战。"),
                 IconPath = RemoteGizmoIcons.Identify(TexCommand.Draft),
                 TargetMode = GizmoTargetMode.Toggle,
                 ToggleState = isDrafted,
@@ -1172,8 +1281,8 @@ public static partial class RemoteControlHost
             list.Add(new RemoteGizmoDescriptor
             {
                 GizmoKey = RemoteGizmoDescriptor.FireAtWillKey,
-                Label = "自由开火",
-                Description = "征召待命时自动攻击射程内的敌对目标。",
+                Label = RimText.Get("自由开火"),
+                Description = RimText.Get("征召待命时自动攻击射程内的敌对目标。"),
                 IconPath = RemoteGizmoIcons.Identify(TexCommand.FireAtWill),
                 TargetMode = GizmoTargetMode.Toggle,
                 ToggleState = fireAtWill,
@@ -1189,13 +1298,13 @@ public static partial class RemoteControlHost
                 : RemoteGizmoIcons.Identify(hasRanged ? TexCommand.Attack : TexCommand.AttackMelee);
             string atkLabel = primary != null
                 ? primary.LabelCap.ToString()
-                : (hasRanged ? "射击目标" : "近战攻击");
+                : (hasRanged ? RimText.Get("射击目标") : RimText.Get("近战攻击"));
 
             list.Add(new RemoteGizmoDescriptor
             {
                 GizmoKey = "invader:attack",
                 Label = atkLabel,
-                Description = "命令该出征单位攻击指定的视野内目标。",
+                Description = RimText.Get("命令该出征单位攻击指定的视野内目标。"),
                 IconPath = atkIcon,
                 TargetMode = GizmoTargetMode.TargetThing,
                 HotKeyDefName = "Misc1",
@@ -1207,8 +1316,8 @@ public static partial class RemoteControlHost
                 list.Add(new RemoteGizmoDescriptor
                 {
                     GizmoKey = "invader:melee",
-                    Label = "近战攻击",
-                    Description = "命令该出征单位冲上去与目标近战肉搏。",
+                    Label = RimText.Get("近战攻击"),
+                    Description = RimText.Get("命令该出征单位冲上去与目标近战肉搏。"),
                     IconPath = RemoteGizmoIcons.Identify(TexCommand.AttackMelee),
                     TargetMode = GizmoTargetMode.TargetThing,
                     HotKeyDefName = "Misc2",
@@ -1222,8 +1331,8 @@ public static partial class RemoteControlHost
             list.Add(new RemoteGizmoDescriptor
             {
                 GizmoKey = "invader:pickup",
-                Label = "拾取战利品",
-                Description = "命令该角色/驮畜将视野内的地上物品装入背包，撤离时将一并带回本基地。",
+                Label = RimText.Get("拾取战利品"),
+                Description = RimText.Get("命令该角色/驮畜将视野内的地上物品装入背包，撤离时将一并带回本基地。"),
                 IconPath = RemoteGizmoIcons.Identify(TexCommand.ForbidOff),
                 TargetMode = GizmoTargetMode.TargetThing,
                 Order = -22f
@@ -1288,20 +1397,24 @@ public static partial class RemoteControlHost
             if (item == null || !item.Spawned || item.Position.Fogged(map) ||
                 item.def.category != ThingCategory.Item || !item.def.EverHaulable)
             {
-                SendReply(cmd, false, "请指定视野内可拾取的地上物品。");
+                SendReply(cmd, false, RimText.Get("请指定视野内可拾取的地上物品。"));
                 return;
             }
             int count = ComputeInvaderPickupCount(pawn, item);
             if (count <= 0)
             {
-                SendReply(cmd, false, "背包负重已满，无法继续拾取。");
+                SendReply(cmd, false, RimText.Get("背包负重已满，无法继续拾取。"));
                 return;
             }
             var job = JobMaker.MakeJob(JobDefOf.TakeInventory, item);
             job.count = count;
             job.playerForced = true;
             job.locomotionUrgency = Verse.AI.LocomotionUrgency.Sprint;
-            pawn.jobs?.TryTakeOrderedJob(job, Verse.AI.JobTag.DraftedOrder);
+            if (pawn.jobs?.TryTakeOrderedJob(job, Verse.AI.JobTag.DraftedOrder) != true)
+            {
+                SendReply(cmd, false, RimText.Get("拾取命令未被接受。"));
+                return;
+            }
             MarkCommanded(new[] { pawn }, cmd.SenderName);
             SendReply(cmd, true, string.Empty);
             return;
@@ -1312,9 +1425,11 @@ public static partial class RemoteControlHost
                 ? (map.mapPawns.AllPawnsSpawned.FirstOrDefault(p => p.thingIDNumber == cmd.ClickedThingIds[0])
                    ?? map.listerThings.AllThings.FirstOrDefault(t => t.thingIDNumber == cmd.ClickedThingIds[0]))
                 : null;
-            if (target == null || !target.Spawned || target.Position.Fogged(map))
+            if (target == null || !target.Spawned || target.Position.Fogged(map) ||
+                Combat.WarClientManager.TryGetInvader(target.thingIDNumber, out _) ||
+                pawn.WorkTagIsDisabled(WorkTags.Violent) || (pawn.RaceProps.Animal && pawn.RaceProps.packAnimal))
             {
-                SendReply(cmd, false, "请指定视野内的有效敌对目标。");
+                SendReply(cmd, false, RimText.Get("请指定视野内的有效敌对目标。"));
                 return;
             }
             bool forceMelee = cmd.Label == "invader:melee";
@@ -1324,7 +1439,11 @@ public static partial class RemoteControlHost
                 : JobMaker.MakeJob(JobDefOf.AttackMelee, target);
             job.playerForced = true;
             if (!canRanged) job.locomotionUrgency = Verse.AI.LocomotionUrgency.Sprint;
-            pawn.jobs?.TryTakeOrderedJob(job, Verse.AI.JobTag.DraftedOrder);
+            if (pawn.jobs?.TryTakeOrderedJob(job, Verse.AI.JobTag.DraftedOrder) != true)
+            {
+                SendReply(cmd, false, RimText.Get("攻击命令未被接受。"));
+                return;
+            }
             MarkCommanded(new[] { pawn }, cmd.SenderName);
             SendReply(cmd, true, string.Empty);
             return;
@@ -1335,7 +1454,7 @@ public static partial class RemoteControlHost
             var ab = pawn.abilities?.AllAbilitiesForReading?.FirstOrDefault(a => a?.def?.defName == defName);
             if (ab == null)
             {
-                SendReply(cmd, false, "技能不存在或不可用。");
+                SendReply(cmd, false, RimText.Get("技能不存在或不可用。"));
                 return;
             }
             LocalTargetInfo target = new(pawn);
@@ -1346,7 +1465,7 @@ public static partial class RemoteControlHost
                     Thing? thing = map.listerThings.AllThings.FirstOrDefault(t => t.thingIDNumber == cmd.ClickedThingIds[0]);
                     if (thing == null || !thing.Spawned || thing.Map != map)
                     {
-                        SendReply(cmd, false, "目标已离开地图。");
+                        SendReply(cmd, false, RimText.Get("目标已离开地图。"));
                         return;
                     }
                     target = new LocalTargetInfo(thing);
@@ -1356,7 +1475,7 @@ public static partial class RemoteControlHost
                     var cell = new IntVec3((int)cmd.ClickX, 0, (int)cmd.ClickZ);
                     if (!cell.InBounds(map))
                     {
-                        SendReply(cmd, false, "请重新选择有效目标。");
+                        SendReply(cmd, false, RimText.Get("请重新选择有效目标。"));
                         return;
                     }
                     target = new LocalTargetInfo(cell);
@@ -1364,14 +1483,14 @@ public static partial class RemoteControlHost
             }
             if (!ab.CanQueueCast || !ab.CanApplyOn(target))
             {
-                SendReply(cmd, false, "技能或目标当前不可用。");
+                SendReply(cmd, false, RimText.Get("技能或目标当前不可用。"));
                 return;
             }
             ab.QueueCastingJob(target, LocalTargetInfo.Invalid);
             SendReply(cmd, true, string.Empty);
             return;
         }
-        SendReply(cmd, false, "不支持的出征指令。");
+        SendReply(cmd, false, RimText.Get("不支持的出征指令。"));
     }
 
     private static void SendReply(RemoteCommandPacket cmd, bool success, string message)

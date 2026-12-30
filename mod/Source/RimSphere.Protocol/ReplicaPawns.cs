@@ -2,11 +2,13 @@ namespace RimSphere.Protocol;
 
 public enum ReplicaPawnAction : byte
 {
-    Drop = 1, Consume, SetCare, SetSelfTend, AddOperation, CancelOperation, SuspendOperation, MoveOperation, Rename
+    Drop = 1, Consume, SetCare, SetSelfTend, AddOperation, CancelOperation, SuspendOperation, MoveOperation, Rename,
+    PrisonerMode, PrisonerOption, SlaveMode, ConversionTarget, AssignPolicy, HostilityResponse,
+    TrainAnimal, AnimalDesignation, AnimalSetting, InventoryStock
 }
 
 // The containing RemoteCommandPacket names exactly one controlled pawn.
-// TargetId identifies a host-side held thing or a host medical bill.
+// TargetId identifies a host-side held thing, medical bill or animal master.
 public sealed class ReplicaPawnEdit
 {
     public ReplicaPawnAction Action { get; set; }
@@ -83,12 +85,13 @@ public sealed class ReplicaPawnDetails
 public sealed class ReplicaPawns
 {
     public const int MaxProfileBytes = 12000;
+    public const int ProfileBudget = 96 * 1024;
     public List<ReplicaPawnDetails> Rows { get; } = new();
     public ReplicaSuppression? Suppression { get; set; }
 
     public void AddProfileEvents(List<MapDeltaEvent> events)
     {
-        int left = 96 * 1024;
+        int left = ProfileBudget;
         foreach (var row in Rows)
         {
             if (row.Profile.Length is 0 or > MaxProfileBytes || row.Profile.Length > left) continue;

@@ -66,9 +66,21 @@ public static class ReplicaSnapshotPolicy
         return hash;
     }
 
-    public static ulong ComputePawnSignature(ReplicaPawnDetails row)
+    public static ulong ComputePawnSignature(ReplicaPawnDetails row) => ComputePawnSignature(row, false);
+
+    public static ulong ComputePawnSignature(ReplicaPawnDetails row, bool combatOnly)
     {
         ulong hash = ComputeHealthSignature(row.Downed, row.Care, row.Conditions);
+        // A prisoner's surgery queue changes independently of wounds and gear.
+        // Hash in order, including the transition back to an empty queue.
+        HashInt(ref hash, row.Operations.Count);
+        foreach (var op in row.Operations)
+        {
+            HashInt(ref hash, op.Id);
+            HashString(ref hash, op.Recipe);
+            HashInt(ref hash, op.PartIndex);
+            HashByte(ref hash, op.Suspended ? (byte)1 : (byte)0);
+        }
         foreach (var item in row.Held)
         {
             HashInt(ref hash, item.Id);
@@ -83,9 +95,21 @@ public static class ReplicaSnapshotPolicy
         foreach (var h in row.Conditions)
         {
             HashInt(ref hash, BitConverter.SingleToInt32Bits(h.TendQuality));
-            HashInt(ref hash, (int)MathF.Round(h.Severity * 1000f));
+            if (!combatOnly) HashInt(ref hash, (int)MathF.Round(h.Severity * 1000f));
         }
-        foreach (byte b in row.Profile) HashByte(ref hash, b);
+        if (row.CombatWeapon is { } weapon)
+        {
+            HashInt(ref hash, weapon.WeaponId);
+            HashInt(ref hash, weapon.Magazine);
+            HashString(ref hash, weapon.DefName);
+            HashString(ref hash, weapon.LoadedAmmo);
+            HashString(ref hash, weapon.SelectedAmmo);
+            HashString(ref hash, weapon.FireMode);
+            HashString(ref hash, weapon.AimMode);
+            HashString(ref hash, weapon.TargetMode);
+        }
+        if (!combatOnly)
+            foreach (byte b in row.Profile) HashByte(ref hash, b);
         return hash;
     }
 

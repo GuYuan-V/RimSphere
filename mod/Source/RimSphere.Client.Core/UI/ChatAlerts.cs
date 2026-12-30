@@ -85,9 +85,9 @@ internal static class ChatAlerts
             Text.Font = GameFont.Tiny;
             Text.Anchor = TextAnchor.MiddleLeft;
             GUI.color = new Color(0.61f, 0.85f, 1f);
-            Widgets.Label(new Rect(box.x + 10f, box.y + 2f, width - 102f, 21f), $"星环聊天 · {Badge} 条未读");
+            Widgets.Label(new Rect(box.x + 10f, box.y + 2f, width - 102f, 21f), string.Format(RimText.Get("星环聊天 · {0} 条未读"), Badge));
             Text.Anchor = TextAnchor.MiddleRight;
-            Widgets.Label(new Rect(box.xMax - 88f, box.y + 2f, 78f, 21f), "点击查看");
+            Widgets.Label(new Rect(box.xMax - 88f, box.y + 2f, 78f, 21f), RimText.Get("点击查看"));
             Text.Font = GameFont.Small;
             Text.Anchor = TextAnchor.MiddleLeft;
             GUI.color = Color.white;

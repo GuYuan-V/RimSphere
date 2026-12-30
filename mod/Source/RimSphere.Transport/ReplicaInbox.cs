@@ -87,7 +87,7 @@ public sealed class ReplicaInbox
         try
         {
             Retired += _stale.Count - 1;
-            apply(_stale.Count == 1 ? _stale[0] : ReplicaCatchUp.Merge(_stale));
+            apply(_stale.Count == 1 ? _stale[0] : ReplicaCatchUp.MergeForPlayback(_stale));
         }
         finally
         {
@@ -108,7 +108,7 @@ public sealed class ReplicaInbox
             if (keepFrom > 0)
             {
                 Coalesced += keepFrom - 1;
-                apply(ReplicaCatchUp.Merge(_waiting.Take(keepFrom)));
+                apply(ReplicaCatchUp.MergeForPlayback(_waiting.Take(keepFrom)));
             }
             for (int i = keepFrom; i < _waiting.Count; i++) apply(_waiting[i]);
         }

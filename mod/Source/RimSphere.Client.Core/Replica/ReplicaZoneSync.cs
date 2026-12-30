@@ -119,6 +119,7 @@ internal static partial class ReplicaZoneSync
         return i == layer.Zones.Length && ExtraMatches(map, layer);
     }
 
+    // Rebuild zone membership before applying storage settings.
     public static void Apply(Map map, ReplicaZones? state)
     {
         if (state == null || !ReplicaClientManager.IsReplicaMap(map) || !state.Fits(map.Size.x, map.Size.z)) return;
@@ -278,7 +279,7 @@ internal static partial class ReplicaZoneSync
         public override void Delete(bool playSound) => ZoneInput(this, ZoneAction.Delete);
         public override string GetInspectString()
         {
-            if (MissingPlant.Length > 0) return $"本地缺少作物定义 {MissingPlant}";
+            if (MissingPlant.Length > 0) return string.Format(RimText.Get("本地缺少作物定义 {0}"), MissingPlant);
             return $"{PlantDefToGrow.LabelCap}  {"CommandAllowSow".Translate()} {(allowSow ? "✓" : "×")}  " +
                    $"{"CommandAllowCut".Translate()} {(allowCut ? "✓" : "×")}\n{base.GetInspectString()}";
         }

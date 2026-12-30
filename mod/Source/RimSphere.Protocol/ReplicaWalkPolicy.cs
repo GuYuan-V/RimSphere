@@ -9,9 +9,11 @@ public enum WalkSwitchReason : byte { None, NoRoute, Deviation, Unstable, Traffi
 /// </summary>
 public sealed class ReplicaWalkPolicy
 {
+    // Choose a motion representation within the packet budget.
     public readonly record struct Decision(bool Send, uint Route, bool Switched, WalkSwitchReason Reason,
         float Error, int RouteBytes, int CoordinateBytes);
 
+    // Estimate the serialized cost of a candidate path.
     private readonly record struct Cost(long Stamp, int Route, int Coordinate);
     private readonly Cost[] _window = new Cost[16];
     private int _head, _count, _routeBytes, _coordinateBytes;

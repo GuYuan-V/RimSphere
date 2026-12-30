@@ -60,11 +60,11 @@ public sealed class TransportersArrivalAction_RimSphereSupport : TransportersArr
     public override FloatMenuAcceptanceReport StillValid(IEnumerable<IThingHolder> pods, PlanetTile destinationTile)
     {
         if (!RimSphereRuntime.IsConnected || ReplicaClientManager.ShouldIsolatePureCoopReplica)
-            return FloatMenuAcceptanceReport.WithFailReason("请先在独立殖民地模式下连接服务器。");
+            return FloatMenuAcceptanceReport.WithFailReason(RimText.Get("请先在独立殖民地模式下连接服务器。"));
 
         if (string.IsNullOrEmpty(TargetPlayerId) ||
             string.Equals(TargetPlayerId, RimSphereRuntime.LocalPlayerId, StringComparison.OrdinalIgnoreCase))
-            return FloatMenuAcceptanceReport.WithFailReason("不能向自己的殖民地发起跨服行动。");
+            return FloatMenuAcceptanceReport.WithFailReason(RimText.Get("不能向自己的殖民地发起跨服行动。"));
 
         InspectPayload(pods, out int colonistCount, out int itemCount);
         bool pvpAllowed = RimSphereRuntime.ServerAllowPvpWar;
@@ -72,23 +72,25 @@ public sealed class TransportersArrivalAction_RimSphereSupport : TransportersArr
         if (IsAttack)
         {
             if (!pvpAllowed)
-                return FloatMenuAcceptanceReport.WithFailReason("当前服务器处于和平模式，禁止玩家间进攻。");
+                return FloatMenuAcceptanceReport.WithFailReason(RimText.Get("当前服务器处于和平模式，禁止玩家间进攻。"));
             if (!IsTargetOnline(SettlementKey, TargetPlayerId))
-                return FloatMenuAcceptanceReport.WithFailReason("对方当前不在线，无法发起进攻。");
+                return FloatMenuAcceptanceReport.WithFailReason(RimText.Get("对方当前不在线，无法发起进攻。"));
             if (colonistCount <= 0)
-                return FloatMenuAcceptanceReport.WithFailReason("舱内没有可出征的本方殖民者。");
+                return FloatMenuAcceptanceReport.WithFailReason(RimText.Get("舱内没有可出征的本方殖民者。"));
             return true;
         }
 
         if (colonistCount <= 0 && itemCount <= 0)
-            return FloatMenuAcceptanceReport.WithFailReason("舱内没有可派遣的本方殖民者或支援物资。");
+            return FloatMenuAcceptanceReport.WithFailReason(RimText.Get("舱内没有可派遣的本方殖民者或支援物资。"));
 
         if (colonistCount > 0)
         {
+            if (SettlementKey.StartsWith("#home/", StringComparison.Ordinal))
+                return FloatMenuAcceptanceReport.WithFailReason(RimText.Get("附属据点仅支持运送物资。"));
             if (!IsTargetOnline(SettlementKey, TargetPlayerId))
-                return FloatMenuAcceptanceReport.WithFailReason("对方当前不在线，无法派遣支援小人。");
+                return FloatMenuAcceptanceReport.WithFailReason(RimText.Get("对方当前不在线，无法派遣支援小人。"));
             if (!IsSupportRequested(SettlementKey))
-                return FloatMenuAcceptanceReport.WithFailReason("对方未发起支援请求，暂时无法派兵支援。");
+                return FloatMenuAcceptanceReport.WithFailReason(RimText.Get("对方未发起支援请求，暂时无法派兵支援。"));
         }
 
         return true;
@@ -156,7 +158,7 @@ public sealed class TransportersArrivalAction_RimSphereSupport : TransportersArr
                 string.Equals(s.SettlementKey, SettlementKey, StringComparison.OrdinalIgnoreCase));
             string displayLabel = !string.IsNullOrEmpty(ColonyLabel)
                 ? ColonyLabel
-                : (stl?.SettlementName ?? $"{TargetPlayerId}的殖民地");
+                : (stl?.SettlementName ?? string.Format(RimText.Get("{0}的殖民地"), TargetPlayerId));
             TransferKind kind = stl?.UnderRaid == true
                 ? TransferKind.RaidReinforcePawns
                 : TransferKind.VisitSupportPawns;
@@ -168,16 +170,19 @@ public sealed class TransportersArrivalAction_RimSphereSupport : TransportersArr
                 if (!atkOk)
                 {
                     RefundToHome(pawns.Cast<Thing>().Concat(realCargo).Concat(refundOnlyPawns.Cast<Thing>()).ToList());
-                    Messages.Message($"进攻「{displayLabel}」未能发起，部队与物资已退回本基地。", MessageTypeDefOf.RejectInput, false);
+                    Messages.Message(string.Format(RimText.Get("进攻「{0}」未能发起，部队与物资已退回本基地。"), displayLabel), MessageTypeDefOf.RejectInput, false);
                 }
                 else if (realCargo.Count > 0 || refundOnlyPawns.Count > 0)
                 {
                     RefundToHome(realCargo.Concat(refundOnlyPawns.Cast<Thing>()).ToList());
-                    Messages.Message("进攻部队已出击，随舱非出战人员/物资已退回本基地。", MessageTypeDefOf.NeutralEvent, false);
+                    Messages.Message(RimText.Get("进攻部队已出击，随舱非出战人员/物资已退回本基地。"), MessageTypeDefOf.NeutralEvent, false);
                 }
                 return;
             }
 
+            string primary = SettlementKey.StartsWith("#home/", StringComparison.Ordinal)
+                ? SettlementKey.Split('/', 5).Last() : SettlementKey;
+            string address = DeliveryLedger.Address(primary, tile.Layer.LayerID, tile.tileId);
             bool ok = (pawns.Count > 0 || realCargo.Count > 0) &&
                 PawnTransferService.DispatchLoadedSupport(
                     TargetPlayerId,
@@ -187,17 +192,17 @@ public sealed class TransportersArrivalAction_RimSphereSupport : TransportersArr
                     realCargo,
                     kind,
                     HostCanControl,
-                    autoOpenReplica: pawns.Count > 0);
+                    autoOpenReplica: pawns.Count > 0, cargoAddress: address);
 
             if (!ok)
             {
                 RefundToHome(pawns.Cast<Thing>().Concat(realCargo).Concat(refundOnlyPawns.Cast<Thing>()).ToList());
-                Messages.Message($"支援未能送达「{displayLabel}」，人员与物资已退回本基地。", MessageTypeDefOf.RejectInput, false);
+                Messages.Message(string.Format(RimText.Get("支援未能送达「{0}」，人员与物资已退回本基地。"), displayLabel), MessageTypeDefOf.RejectInput, false);
             }
             else if (refundOnlyPawns.Count > 0)
             {
                 RefundToHome(refundOnlyPawns.Cast<Thing>().ToList());
-                Messages.Message("非本方人员/动物无法随行，已自动退回本基地。", MessageTypeDefOf.NeutralEvent, false);
+                Messages.Message(RimText.Get("非本方人员/动物无法随行，已自动退回本基地。"), MessageTypeDefOf.NeutralEvent, false);
             }
         }
         catch (Exception ex)
@@ -291,9 +296,9 @@ public sealed class TransportersArrivalAction_RimSphereSupport : TransportersArr
             emptyPod.openDelay = 60;
             emptyPod.leaveSlag = false;
             TransportersArrivalActionUtility.DropShuttle(emptyPod, home, landing, rot, Faction.OfPlayer);
-            string targetText = string.IsNullOrEmpty(colonyLabel) ? "目标殖民地" : $"「{colonyLabel}」";
-            string missionTag = isAttack ? "进攻部队" : "支援部队";
-            Messages.Message($"穿梭机已将{missionTag}送抵{targetText}，空机已自动返航降落本基地。", MessageTypeDefOf.PositiveEvent, false);
+            string targetText = string.IsNullOrEmpty(colonyLabel) ? RimText.Get("目标殖民地") : $"「{colonyLabel}」";
+            string missionTag = isAttack ? RimText.Get("进攻部队") : RimText.Get("支援部队");
+            Messages.Message(string.Format(RimText.Get("穿梭机已将{0}送抵{1}，空机已自动返航降落本基地。"), missionTag, targetText), MessageTypeDefOf.PositiveEvent, false);
         }
         catch (Exception ex)
         {
@@ -302,15 +307,15 @@ public sealed class TransportersArrivalAction_RimSphereSupport : TransportersArr
         }
     }
 
-    private static bool IsTargetOnline(string settlementKey, string ownerPlayerId)
-    {
-        if (RimSphereRuntime.Settlements.Any(s =>
-                string.Equals(s.SettlementKey, settlementKey, StringComparison.OrdinalIgnoreCase) &&
-                s.ColonistCount >= 0))
-            return true;
-        return RimSphereRuntime.Players.Any(p =>
-            string.Equals(p.PlayerId, ownerPlayerId, StringComparison.OrdinalIgnoreCase));
-    }
+    // Dedicated servers may list historic saves. An owner in the lobby or
+    // playing a different save cannot receive pawns or defend this one.
+    internal static bool IsTargetOnline(string settlementKey, string ownerPlayerId) =>
+        RimSphereRuntime.Players.Any(p => p.Online &&
+            string.Equals(p.PlayerId, ownerPlayerId, StringComparison.OrdinalIgnoreCase) &&
+            string.Equals(p.HostedHomeKey, settlementKey, StringComparison.OrdinalIgnoreCase)) &&
+        RimSphereRuntime.Settlements.Any(s => s.ColonistCount >= 0 &&
+            string.Equals(s.OwnerPlayerId, ownerPlayerId, StringComparison.OrdinalIgnoreCase) &&
+            string.Equals(s.SettlementKey, settlementKey, StringComparison.OrdinalIgnoreCase));
 
     private static bool IsEligiblePlayerPawn(Pawn p) =>
         p != null && !p.Dead && p.Faction == Faction.OfPlayer &&
@@ -343,6 +348,7 @@ public sealed class TransportersArrivalAction_RimSphereSupport : TransportersArr
         }
     }
 
+    // Build the actions available at the selected destination.
     public static IEnumerable<FloatMenuOption> BuildFloatMenuOptions(
         string settlementKey,
         string ownerPlayerId,
@@ -359,26 +365,31 @@ public sealed class TransportersArrivalAction_RimSphereSupport : TransportersArr
             string.Equals(ownerPlayerId, RimSphereRuntime.LocalPlayerId, StringComparison.OrdinalIgnoreCase))
             yield break;
 
-        string label = string.IsNullOrEmpty(colonyLabel) ? "对方殖民地" : colonyLabel;
+        string label = string.IsNullOrEmpty(colonyLabel) ? RimText.Get("对方殖民地") : colonyLabel;
         bool pvpAllowed = RimSphereRuntime.ServerAllowPvpWar;
         bool online = IsTargetOnline(settlementKey, ownerPlayerId);
         bool helpRequested = IsSupportRequested(settlementKey);
         InspectPayload(pods, out int colonistCount, out int itemCount);
-        string prefix = isShuttle ? "穿梭机" : "空投";
+        string prefix = isShuttle ? RimText.Get("穿梭机") : RimText.Get("空投");
 
         if (colonistCount > 0)
         {
+            if (settlementKey.StartsWith("#home/", StringComparison.Ordinal))
+            {
+                yield return new FloatMenuOption(RimText.Get("附属据点只接收物资，人员或动物请派往主据点"), null);
+                yield break;
+            }
             if (!online)
             {
                 yield return new FloatMenuOption(
-                    pvpAllowed ? $"无法进攻或支援「{label}」（对方离线）" : $"无法支援「{label}」（对方离线）",
+                    pvpAllowed ? string.Format(RimText.Get("无法进攻或支援「{0}」（对方离线）"), label) : string.Format(RimText.Get("无法支援「{0}」（对方离线）"), label),
                     null);
                 yield break;
             }
 
             if (helpRequested)
             {
-                string exclusiveLabel = $"{prefix}支援「{label}」（仅我方操控）";
+                string exclusiveLabel = string.Format(RimText.Get("{0}支援「{1}」（仅我方操控）"), prefix, label);
                 foreach (var opt in TransportersArrivalActionUtility.GetFloatMenuOptions(
                              () => true,
                              () => new TransportersArrivalAction_RimSphereSupport(settlementKey, ownerPlayerId, label, hostCanControl: false, isShuttle),
@@ -387,7 +398,7 @@ public sealed class TransportersArrivalAction_RimSphereSupport : TransportersArr
                              tile))
                     yield return opt;
 
-                string sharedLabel = $"{prefix}支援「{label}」（允许对方共同操控）";
+                string sharedLabel = string.Format(RimText.Get("{0}支援「{1}」（允许对方共同操控）"), prefix, label);
                 foreach (var opt in TransportersArrivalActionUtility.GetFloatMenuOptions(
                              () => true,
                              () => new TransportersArrivalAction_RimSphereSupport(settlementKey, ownerPlayerId, label, hostCanControl: true, isShuttle),
@@ -399,7 +410,7 @@ public sealed class TransportersArrivalAction_RimSphereSupport : TransportersArr
 
             if (pvpAllowed)
             {
-                string attackLabel = $"{prefix}进攻「{label}」";
+                string attackLabel = string.Format(RimText.Get("{0}进攻「{1}」"), prefix, label);
                 foreach (var opt in TransportersArrivalActionUtility.GetFloatMenuOptions(
                              () => true,
                              () => new TransportersArrivalAction_RimSphereSupport(settlementKey, ownerPlayerId, label, hostCanControl: false, isShuttle, isAttack: true),
@@ -411,12 +422,13 @@ public sealed class TransportersArrivalAction_RimSphereSupport : TransportersArr
 
             if (!helpRequested && !pvpAllowed)
             {
-                yield return new FloatMenuOption($"无法支援「{label}」（对方未发起支援请求，且当前服务器为和平模式）", null);
+                yield return new FloatMenuOption(string.Format(RimText.Get("无法支援「{0}」（对方未发起支援请求，且当前服务器为和平模式）"), label), null);
             }
         }
         else if (itemCount > 0)
         {
-            string cargoLabel = $"{prefix}运送物资支援「{label}」" + (online ? string.Empty : "（对方离线，上线后自动送达）");
+            string cargoLabel = string.Format(RimText.Get("{0}运送物资支援「{1}」"), prefix, label) +
+                (settlementKey.StartsWith("#home/", StringComparison.Ordinal) ? RimText.Get("（附属据点）") : online ? "" : RimText.Get("（离线可寄存）"));
             foreach (var opt in TransportersArrivalActionUtility.GetFloatMenuOptions(
                          () => true,
                          () => new TransportersArrivalAction_RimSphereSupport(settlementKey, ownerPlayerId, label, hostCanControl: false, isShuttle),
@@ -427,7 +439,7 @@ public sealed class TransportersArrivalAction_RimSphereSupport : TransportersArr
         }
         else
         {
-            yield return new FloatMenuOption($"{prefix}前往「{label}」（舱内无本方人员或物资）", null);
+            yield return new FloatMenuOption(string.Format(RimText.Get("{0}前往「{1}」（舱内无本方人员或物资）"), prefix, label), null);
         }
     }
 }

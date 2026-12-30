@@ -104,6 +104,7 @@ internal static class ReplicaModMapCompSync
         return h;
     }
 
+    // Sample map components registered by content mods.
     internal static List<ReplicaModMapComponent>? Capture(Map map, bool initial, float now, bool smallOnly)
     {
         if (map == null || map.Disposed || ReplicaClientManager.IsReplicaMap(map) || map.components == null)
@@ -113,6 +114,12 @@ internal static class ReplicaModMapCompSync
 
         var state = HostStates.GetValue(map, static _ => new HostState());
         List<ReplicaModMapComponent>? output = null;
+
+        if (ReplicaBandSync.Capture(map, initial, state.SentHashes) is { } bandEntry)
+        {
+            output ??= new List<ReplicaModMapComponent>();
+            output.Add(bandEntry);
+        }
 
         for (int i = 0; i < map.components.Count; i++)
         {
@@ -171,6 +178,11 @@ internal static class ReplicaModMapCompSync
         for (int i = 0; i < items.Count; i++)
         {
             var dto = items[i];
+            if (string.Equals(dto.TypeName, ReplicaBandSync.ComponentTypeName, StringComparison.Ordinal))
+            {
+                ReplicaBandSync.ApplyLive(map, dto.XmlPayload);
+                continue;
+            }
             if (!IsXmlSafeForReplica(dto.XmlPayload)) continue;
 
             MapComponent? target = null;

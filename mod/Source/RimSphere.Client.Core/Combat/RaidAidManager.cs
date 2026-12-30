@@ -27,26 +27,27 @@ public static class RaidAidManager
         LatestIncomingAlert = null;
     }
 
+    // Associate visiting helpers with their home colony.
     public static bool SetLocalHelpActive(bool active, string? enemyLabel = null, float threatPoints = 0f, bool ignoreCooldown = false)
     {
         if (!RimSphereRuntime.IsConnected || Replica.ReplicaClientManager.ShouldIsolatePureCoopReplica)
         {
             if (active)
-                Messages.Message("请先在独立殖民地模式下连接服务器。", MessageTypeDefOf.RejectInput, false);
+                Messages.Message(RimText.Get("请先在独立殖民地模式下连接服务器。"), MessageTypeDefOf.RejectInput, false);
             return false;
         }
         Map? home = Replica.ReplicaClientManager.GetLocalHomeMap();
         if (home == null)
         {
             if (active)
-                Messages.Message("当前没有可用的本地殖民地地图。", MessageTypeDefOf.RejectInput, false);
+                Messages.Message(RimText.Get("当前没有可用的本地殖民地地图。"), MessageTypeDefOf.RejectInput, false);
             return false;
         }
 
         if (active && !ignoreCooldown && UnityEngine.Time.realtimeSinceStartup < _nextManualAlertAt)
         {
             int waitSec = (int)Math.Ceiling(_nextManualAlertAt - UnityEngine.Time.realtimeSinceStartup);
-            Messages.Message($"求援冷却中，请 {waitSec} 秒后再试。", MessageTypeDefOf.RejectInput, false);
+            Messages.Message(string.Format(RimText.Get("求援冷却中，请 {0} 秒后再试。"), waitSec), MessageTypeDefOf.RejectInput, false);
             return false;
         }
 
@@ -64,11 +65,11 @@ public static class RaidAidManager
                 AlertId = Guid.NewGuid().ToString("N")[..10],
                 SettlementKey = settlementKey,
                 SettlementName = settlementName,
-                EnemyFactionLabel = string.IsNullOrWhiteSpace(enemyLabel) ? "请求盟友通过空投舱或穿梭机增援" : enemyLabel,
+                EnemyFactionLabel = string.IsNullOrWhiteSpace(enemyLabel) ? RimText.Get("请求盟友通过空投舱或穿梭机增援") : enemyLabel,
                 ThreatPoints = threatPoints,
                 AllowDropPodAid = true
             });
-            Messages.Message("已开启求援！在线玩家现可通过空投舱或穿梭机派兵支援你。", MessageTypeDefOf.PositiveEvent, false);
+            Messages.Message(RimText.Get("已开启求援！在线玩家现可通过空投舱或穿梭机派兵支援你。"), MessageTypeDefOf.PositiveEvent, false);
         }
         else
         {
@@ -83,7 +84,7 @@ public static class RaidAidManager
                 ThreatPoints = 0f,
                 AllowDropPodAid = false
             });
-            Messages.Message("已取消求援，其他玩家无法再向你派遣支援小人。", MessageTypeDefOf.NeutralEvent, false);
+            Messages.Message(RimText.Get("已取消求援，其他玩家无法再向你派遣支援小人。"), MessageTypeDefOf.NeutralEvent, false);
         }
         return true;
     }
@@ -95,16 +96,16 @@ public static class RaidAidManager
         if (!RimSphereRuntime.IsConnected || map == null || !map.IsPlayerHome || Replica.ReplicaClientManager.IsReplicaMap(map))
             return;
 
-        string factionLabel = parms.faction?.Name ?? "敌方袭击";
+        string factionLabel = parms.faction?.Name ?? RimText.Get("敌方袭击");
         float points = parms.points;
 
         Find.WindowStack.Add(new Dialog_MessageBox(
-            $"侦测到「{factionLabel}」正在袭击你的殖民地（威胁点数约 {points:0}）！\n\n是否立即向全服在线玩家开启求援？开启后，对方可通过空投舱或穿梭机向你的殖民地发射增援。",
-            "立即求援！",
+            string.Format(RimText.Get("侦测到「{0}」正在袭击你的殖民地（威胁点数约 {1:0}）！\n\n是否立即向全服在线玩家开启求援？开启后，对方可通过空投舱或穿梭机向你的殖民地发射增援。"), factionLabel, points),
+            RimText.Get("立即求援！"),
             () => SetLocalHelpActive(true, factionLabel, points, ignoreCooldown: true),
-            "自行应对",
+            RimText.Get("自行应对"),
             null,
-            title: "星环共境 — 袭击应急呼救"));
+            title: RimText.Get("星环共境 — 袭击应急呼救")));
     }
 
     public static void OnIncomingRaidAlert(RaidHelpAlertPacket alert)

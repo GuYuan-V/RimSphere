@@ -60,6 +60,7 @@ internal static class ReplicaHostility
             baseGoodwill = relation == FactionRelationKind.Hostile ? -100 : relation == FactionRelationKind.Ally ? 100 : 0
         };
         RelationsField(faction) = new List<FactionRelation> { rel };
+        ReplicaWorldIsolation.Mark(faction);
         ShadowCache[key] = faction;
         ShadowPlayerRelations[faction] = rel;
         return faction;
@@ -149,6 +150,7 @@ internal static class ReplicaHostility
     internal static void ApplyPawnFaction(Map? map, Pawn pawn, Faction? targetFaction, bool isPrisoner = false, bool isSlave = false)
     {
         Faction? oldFaction = pawn.Faction;
+        bool roleChanged = pawn.IsPrisonerOfColony != isPrisoner || pawn.IsSlaveOfColony != isSlave;
         if (oldFaction != targetFaction)
         {
             if (oldFaction != null && IsShadowFaction(oldFaction) && map != null)
@@ -159,7 +161,7 @@ internal static class ReplicaHostility
             pawn.SetFactionDirect(targetFaction);
         }
 
-        if (targetFaction == Faction.OfPlayer)
+        if (targetFaction == Faction.OfPlayer || isPrisoner)
         {
             pawn.playerSettings ??= new Pawn_PlayerSettings(pawn);
             if (pawn.RaceProps.Animal) pawn.training ??= new Pawn_TrainingTracker(pawn);
@@ -184,10 +186,17 @@ internal static class ReplicaHostility
             }
         }
 
-        if (oldFaction != targetFaction && map != null && pawn.Spawned && pawn.Map == map && !pawn.Dead)
+        if ((oldFaction != targetFaction || roleChanged) && map != null && pawn.Spawned && pawn.Map == map && !pawn.Dead)
         {
             try { map.mapPawns.UpdateRegistryForPawn(pawn); }
             catch { }
+            if (pawn.RaceProps.Humanlike)
+            {
+                if (targetFaction == Faction.OfPlayer || isPrisoner)
+                    PawnComponentsUtility.AddAndRemoveDynamicComponents(pawn);
+                else pawn.needs?.AddOrRemoveNeedsAsAppropriate();
+                pawn.Notify_DisabledWorkTypesChanged();
+            }
             if (pawn.RaceProps.Humanlike && Find.UIRoot is UIRoot_Play play)
                 play.mapUI?.colonistBar?.MarkColonistsDirty();
         }
@@ -205,6 +214,7 @@ internal static class ReplicaHostility
 
     internal static void SyncHostilityFlip(Map? map, Pawn pawn, bool hostile)
     {
+        if (pawn.IsPrisonerOfColony) return;
         if (IsAttackerView && pawn.Faction != Faction.OfPlayer)
         {
             if (hostile && (pawn.Faction == null || !pawn.Faction.HostileTo(Faction.OfPlayer)))

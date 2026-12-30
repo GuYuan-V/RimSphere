@@ -85,6 +85,7 @@ public static class ServerConfigExport
         return JsonSerializer.Serialize(copy, WriteOpts);
     }
 
+    // Validate the portable format before importing settings.
     public static bool TryDeserialize(string json, out PortableServerConfig? cfg, out string error)
     {
         cfg = null;
@@ -126,6 +127,7 @@ public static class ServerConfigExport
         return trimmed.ToLowerInvariant();
     }
 
+    // Keep instance-specific data out of shared presets.
     private static PortableServerConfig CloneForExport(PortableServerConfig src, bool includePassword)
     {
         var copy = new PortableServerConfig
@@ -196,6 +198,7 @@ public static class ServerConfigExport
         };
     }
 
+    // Normalize optional collections at the import boundary.
     private static void Normalize(PortableServerConfig cfg)
     {
         cfg.ServerName = string.IsNullOrWhiteSpace(cfg.ServerName) ? "星环共境" : cfg.ServerName.Trim();

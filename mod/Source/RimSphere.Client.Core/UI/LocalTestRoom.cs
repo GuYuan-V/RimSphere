@@ -8,7 +8,7 @@ namespace RimSphere.Client.UI;
 internal sealed record LocalTestRoom(bool Guest)
 {
     public string Address => Guest ? "127.0.0.1:35771" : "127.0.0.1:35770";
-    public string Label => Guest ? "队友 · 模拟网络" : "房主 · 直连";
+    public string Label => Guest ? RimText.Get("队友 · 模拟网络") : RimText.Get("房主 · 直连");
 
     internal static LocalTestRoom? ForProfile(string folder, string root)
     {

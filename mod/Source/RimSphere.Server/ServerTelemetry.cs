@@ -13,6 +13,7 @@ public sealed class ServerChatRecord
     public string Text { get; set; } = string.Empty;
 }
 
+// Connection statistics for a single player.
 public sealed class ServerPlayerTelemetryDto
 {
     public string PlayerId { get; set; } = string.Empty;
@@ -29,6 +30,7 @@ public sealed class ServerPlayerTelemetryDto
     public string RemoteEndpoint { get; set; } = string.Empty;
 }
 
+// The dashboard reads the whole sample as one unit.
 public sealed class ServerMetricsSnapshot
 {
     public string ServerName { get; set; } = string.Empty;

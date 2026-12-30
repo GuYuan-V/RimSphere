@@ -1,0 +1,18 @@
+<?xml version="1.0" encoding="utf-8"?>
+<ModMetaData>
+  <name>星环共境示例 · 加热器检查标记</name>
+  <author>RimSphere Team</author>
+  <packageId>rimsphere.example.buildingsetting</packageId>
+  <supportedVersions><li>1.7</li></supportedVersions>
+  <description>在玩家的加热器上切换检查标记。用于演示共管请求、房主校验和镜像状态更新。请在测试存档上使用。</description>
+  <modDependencies>
+    <li>
+      <packageId>rimsphere.multiplayer</packageId>
+      <displayName>星环共境 / RimSphere</displayName>
+    </li>
+  </modDependencies>
+  <loadAfter>
+    <li>ludeon.rimworld</li>
+    <li>rimsphere.multiplayer</li>
+  </loadAfter>
+</ModMetaData>

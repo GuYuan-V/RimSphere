@@ -196,9 +196,9 @@ internal static class CombatExtendedSuppression
                 Find.CameraDriver.CurrentZoom > CameraZoomRange.Middle || ___pawn.Position.Fogged(_map) ||
                 ___pawn.IsHiddenFromPlayer()) return;
 
-            string label = (row.Flags & State.Hunkering) != 0 ? "趴伏" :
-                (row.Flags & State.SeekingCover) != 0 ? "找掩体" :
-                (row.Flags & State.Crouching) != 0 ? "蹲行" : row.Suppressed ? "被压制" : "承压";
+            string label = (row.Flags & State.Hunkering) != 0 ? RimText.Get("趴伏") :
+                (row.Flags & State.SeekingCover) != 0 ? RimText.Get("找掩体") :
+                (row.Flags & State.Crouching) != 0 ? RimText.Get("蹲行") : row.Suppressed ? RimText.Get("被压制") : RimText.Get("承压");
             var pos = GenMapUI.LabelDrawPosFor(___pawn, 0.68f);
             pos.y -= 15f;
             var color = GUI.color;
@@ -210,7 +210,7 @@ internal static class CombatExtendedSuppression
                     new Color(1, 0.58f, 0.34f) : new Color(1, 0.86f, 0.48f));
                 var rect = new Rect(pos.x - 22f, pos.y, 44f, 17f);
                 if (Mouse.IsOver(rect))
-                    TooltipHandler.TipRegion(rect, $"火力压制  {row.Amount10 / 10f:0.#}\n压制阈值  {row.Threshold10 / 10f:0.#}");
+                    TooltipHandler.TipRegion(rect, string.Format(RimText.Get("火力压制  {0}\n压制阈值  {1}"), (row.Amount10 / 10f).ToString("0.#"), (row.Threshold10 / 10f).ToString("0.#")));
             }
             finally { GUI.color = color; Text.Font = font; Text.Anchor = anchor; }
         }

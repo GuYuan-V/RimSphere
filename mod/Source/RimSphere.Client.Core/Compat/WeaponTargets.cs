@@ -85,7 +85,7 @@ internal static partial class WeaponCommands
     private static bool BlockAttack(RemoteGizmoDescriptor desc)
     {
         desc.Disabled = true;
-        desc.DisabledReason = "这个指令需要额外操作，请由房主使用。";
+        desc.DisabledReason = RimText.Get("这个指令需要额外操作，请由房主使用。");
         return true;
     }
 
@@ -98,7 +98,7 @@ internal static partial class WeaponCommands
             !pawn.Drafted || pawn.jobs == null || pawn.WorkTagIsDisabled(WorkTags.Violent) ||
             ReplicaClientManager.IsReplicaMap(pawn.Map) || !c.Visible || c.Disabled || desc.Disabled ||
             cmd.Label != desc.GizmoKey || cmd.IntValue != 0 || cmd.ClickedThingIds.Count > 1)
-            return "小人当前无法攻击，请检查征召和武器状态。";
+            return RimText.Get("小人当前无法攻击，请检查征召和武器状态。");
 
         Map map = pawn.Map;
         var weapon = c as Command_VerbTarget;
@@ -106,7 +106,7 @@ internal static partial class WeaponCommands
         var parameters = verb?.targetParams ?? (c as Command_Target)?.targetingParams;
         if (parameters == null || !float.IsFinite(cmd.ClickX) || !float.IsFinite(cmd.ClickZ) ||
             cmd.ClickX < 0 || cmd.ClickZ < 0 || cmd.ClickX >= map.Size.x || cmd.ClickZ >= map.Size.z)
-            return "请在当前地图选择目标。";
+            return RimText.Get("请在当前地图选择目标。");
         LocalTargetInfo target;
         if (cmd.ClickedThingIds.Count == 1)
         {
@@ -114,18 +114,18 @@ internal static partial class WeaponCommands
             if (id <= 0 || id == pawn.thingIDNumber ||
                 map.listerThings.AllThings.FirstOrDefault(t => t.thingIDNumber == id) is not { Spawned: true } thing ||
                 thing.Map != map || thing is Pawn { Dead: true })
-                return "目标已离开或不可攻击。";
+                return RimText.Get("目标已离开或不可攻击。");
             target = new LocalTargetInfo(thing);
         }
         else
         {
-            if (!parameters.canTargetLocations || verb?.IsMeleeAttack == true) return "请选择要攻击的对象。";
+            if (!parameters.canTargetLocations || verb?.IsMeleeAttack == true) return RimText.Get("请选择要攻击的对象。");
             target = new LocalTargetInfo(new IntVec3((int)cmd.ClickX, 0, (int)cmd.ClickZ));
         }
         if (!target.IsValid || !target.Cell.InBounds(map) || target.Cell.Fogged(map) ||
             !parameters.CanTarget(target.ToTargetInfo(map), verb) ||
             (pawn.IsColonyMechPlayerControlled && !MechanitorUtility.InMechanitorCommandRange(pawn, target)))
-            return "无法攻击该目标，请重新选择。";
+            return RimText.Get("无法攻击该目标，请重新选择。");
 
         var before = pawn.CurJob;
         int queued = pawn.jobs.jobQueue.Count;
@@ -133,9 +133,9 @@ internal static partial class WeaponCommands
         {
             if (verb.Caster != pawn || (weapon!.requiresAvailableVerb && !verb.Available()) ||
                 !verb.ValidateTarget(target, false) || (!verb.IsMeleeAttack && !verb.CanHitTarget(target)))
-                return "武器无法瞄准，请检查射程、视线和弹药。";
+                return RimText.Get("武器无法瞄准，请检查射程、视线和弹药。");
             if (verb.IsMeleeAttack && FloatMenuUtility.GetMeleeAttackAction(pawn, target, out var failure) == null)
-                return string.IsNullOrEmpty(failure) ? "无法靠近该目标。" : failure;
+                return string.IsNullOrEmpty(failure) ? RimText.Get("无法靠近该目标。") : failure;
             // Use the equipped verb's own order hook. CE and other weapon mods
             // keep their jobs, ammunition, warm-up and projectile handling.
             verb.OrderForceTarget(target);
@@ -146,11 +146,11 @@ internal static partial class WeaponCommands
             var order = c.icon == TexCommand.AttackMelee
                 ? FloatMenuUtility.GetMeleeAttackAction(pawn, target, out reason)
                 : FloatMenuUtility.GetAttackAction(pawn, target, out reason);
-            if (order == null) return string.IsNullOrEmpty(reason) ? "当前无法攻击目标。" : reason;
+            if (order == null) return string.IsNullOrEmpty(reason) ? RimText.Get("当前无法攻击目标。") : reason;
             order();
         }
-        else return "攻击方式已改变，请重新选择。";
+        else return RimText.Get("攻击方式已改变，请重新选择。");
         return (pawn.CurJob != null && (pawn.CurJob != before || pawn.CurJob.targetA == target)) ||
-            pawn.jobs.jobQueue.Count > queued ? null : "小人未接受攻击指令。";
+            pawn.jobs.jobQueue.Count > queued ? null : RimText.Get("小人未接受攻击指令。");
     }
 }

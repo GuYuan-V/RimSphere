@@ -34,6 +34,7 @@ internal static class ReplicaWeaponVisuals
         _current.Clear();
     }
 
+    // Advance weapon animation on the local display clock.
     public static void Advance(ReplicaCombatTimeline timeline)
     {
         var marks = timeline.Marks;

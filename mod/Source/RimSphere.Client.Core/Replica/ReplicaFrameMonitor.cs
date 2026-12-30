@@ -10,6 +10,7 @@ internal static class ReplicaFrameMonitor
 {
     private static LiveReplicaMapParent? _session;
     private static long _begin, _drain, _playback, _end, _lastReport;
+    private static double _sumMs, _resMs, _itmMs, _pwnMs, _fldMs, _envMs, _extMs;
     private static TimeSpan _paused;
     private static int _gen2;
     private static bool _focused, _loading;
@@ -42,17 +43,33 @@ internal static class ReplicaFrameMonitor
             string phases = _drain >= _begin && _playback >= _drain && _end >= _playback
                 ? $"同步内 {Milliseconds(_begin, _end):0.0} ms（收件与应用 {Milliseconds(_begin, _drain):0.0}，地图与移动 {Milliseconds(_drain, _playback):0.0}，其余 {Milliseconds(_playback, _end):0.0}），回调外 {Milliseconds(_end, now):0.0} ms"
                 : "上一轮同步未完整结束";
-            RimSphereLog.Diagnostic("REPLICA", $"客机长帧 {gap:0} ms，{phases}，焦点 {_focused}→{focused}，后台运行 {Application.runInBackground}，{FocusHistory()}加载 {_loading}→{loading}，GC 暂停 {(paused - _paused).TotalMilliseconds:0.0} ms，二代回收 {gen2 - _gen2} 次。");
+            string breakdown = Milliseconds(_begin, _drain) >= 80.0
+                ? $"，细分[汇总 {_sumMs:0.0}，研究 {_resMs:0.0}，物品 {_itmMs:0.0}，人物 {_pwnMs:0.0}，建筑 {_fldMs:0.0}，环境货箱 {_envMs:0.0}，扩展 {_extMs:0.0}]"
+                : string.Empty;
+            RimSphereLog.Diagnostic("REPLICA", $"客机长帧 {gap:0} ms，{phases}{breakdown}，焦点 {_focused}→{focused}，后台运行 {Application.runInBackground}，{FocusHistory()}加载 {_loading}→{loading}，GC 暂停 {(paused - _paused).TotalMilliseconds:0.0} ms，二代回收 {gen2 - _gen2} 次。");
             // Do not count optional engine diagnostics or the log's stack trace as packet work.
             now = Stopwatch.GetTimestamp();
         }
 
         _begin = now;
         _drain = _playback = _end = 0;
+        _sumMs = _resMs = _itmMs = _pwnMs = _fldMs = _envMs = _extMs = 0;
         _paused = paused;
         _gen2 = gen2;
         _focused = focused;
         _loading = loading;
+    }
+
+    internal static void RecordApplyPhases(long t0, long tSum, long tRes, long tItm, long tPwn, long tFld, long tEnv, long tExt)
+    {
+        if (_session == null) return;
+        _sumMs += Milliseconds(t0, tSum);
+        _resMs += Milliseconds(tSum, tRes);
+        _itmMs += Milliseconds(tRes, tItm);
+        _pwnMs += Milliseconds(tItm, tPwn);
+        _fldMs += Milliseconds(tPwn, tFld);
+        _envMs += Milliseconds(tFld, tEnv);
+        _extMs += Milliseconds(tEnv, tExt);
     }
 
     internal static void AfterDrain() { if (_session != null) _drain = Stopwatch.GetTimestamp(); }

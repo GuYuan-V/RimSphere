@@ -112,7 +112,7 @@ internal static class CombatExtendedLoadouts
             var desc = new RemoteGizmoDescriptor
             {
                 GizmoKey = menu.Key, TargetMode = GizmoTargetMode.Immediate, Groupable = false,
-                Label = "CE 配装", Description = $"当前配装  {name}\n选择房主已有的配装方案。装备由人物按正常作息补充。",
+                Label = RimText.Get("CE 配装"), Description = string.Format(RimText.Get("当前配装  {0}\n选择房主已有的配装方案。装备由人物按正常作息补充。"), name),
                 IconPath = "tex:SelectCarriedThing"
             };
             foreach (var choice in menu.Choices)
@@ -128,7 +128,7 @@ internal static class CombatExtendedLoadouts
 
     internal static string? Execute(Pawn pawn, RemoteCommandPacket cmd)
     {
-        const string stale = "人物或配装方案已变化，请重新选择。";
+        string stale = RimText.Get("人物或配装方案已变化，请重新选择。");
         try
         {
             if (cmd.Kind != RemoteCommandKind.TriggerGizmo || cmd.PawnIds.Count != 1 ||
@@ -146,12 +146,12 @@ internal static class CombatExtendedLoadouts
             Offered.Remove(pawn);
             api.Set.Invoke(null, [pawn, target.Plan]);
             return api.Assigned.GetValue(null) is IDictionary assigned && ReferenceEquals(assigned[pawn], target.Plan)
-                ? null : "房主未能切换配装方案。";
+                ? null : RimText.Get("房主未能切换配装方案。");
         }
         catch (Exception e)
         {
             Log.WarningOnce($"[RimSphere] CE 配装操作失败：{e.GetBaseException().Message}", 509898);
-            return "无法确认配装变更，请由房主检查。";
+            return RimText.Get("无法确认配装变更，请由房主检查。");
         }
     }
 }

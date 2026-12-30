@@ -405,6 +405,8 @@ public sealed class ColonyStatsHeartbeatPacket : IPacket
     public long SaveTicksGame { get; set; }
     public bool CoopOpen { get; set; }
     public bool UnderRaid { get; set; }
+    public string VisitingKey { get; set; } = string.Empty;
+    public bool AtHome { get; set; }
 
     public void Write(BinaryPackWriter w)
     {
@@ -415,6 +417,8 @@ public sealed class ColonyStatsHeartbeatPacket : IPacket
         w.WriteVarInt64(SaveTicksGame);
         w.WriteBool(CoopOpen);
         w.WriteBool(UnderRaid);
+        w.WriteString(VisitingKey);
+        w.WriteBool(AtHome);
     }
 
     public static ColonyStatsHeartbeatPacket Read(ref BinaryPackReader r) => new()
@@ -425,7 +429,9 @@ public sealed class ColonyStatsHeartbeatPacket : IPacket
         DaysPassed = r.ReadVarInt32(),
         SaveTicksGame = r.ReadVarInt64(),
         CoopOpen = r.ReadBool(),
-        UnderRaid = r.ReadBool()
+        UnderRaid = r.ReadBool(),
+        VisitingKey = r.ReadString(),
+        AtHome = r.ReadBool()
     };
 }
 
@@ -739,6 +745,7 @@ public sealed class TransferDeliverPacket : IPacket
     public TransferKind Kind { get; set; }
     public string FromPlayerId { get; set; } = string.Empty;
     public string FromPlayerName { get; set; } = string.Empty;
+    public string TargetSettlementKey { get; set; } = string.Empty;
     public string Summary { get; set; } = string.Empty;
     public List<string> PawnUids { get; set; } = new();
     public byte[] PayloadBlob { get; set; } = Array.Empty<byte>();
@@ -754,6 +761,7 @@ public sealed class TransferDeliverPacket : IPacket
         w.WriteList(PawnUids, static (bw, s) => bw.WriteString(s));
         w.WriteBytes(PayloadBlob);
         w.WriteBool(HostCanControl);
+        w.WriteString(TargetSettlementKey);
     }
 
     public static TransferDeliverPacket Read(ref BinaryPackReader r)
@@ -771,6 +779,7 @@ public sealed class TransferDeliverPacket : IPacket
         for (int i = 0; i < count; i++) p.PawnUids.Add(r.ReadString());
         p.PayloadBlob = r.ReadBytes();
         p.HostCanControl = r.Remaining > 0 && r.ReadBool();
+        p.TargetSettlementKey = r.Remaining > 0 ? r.ReadString() : "";
         return p;
     }
 }
@@ -890,6 +899,7 @@ public static class PacketRegistry
         return w.ToArray();
     }
 
+    // Resolve the packet type before interpreting the payload.
     public static IPacket DeserializePayload(PacketType type, ReadOnlySpan<byte> payload)
     {
         var r = new BinaryPackReader(payload);
@@ -914,6 +924,7 @@ public static class PacketRegistry
             PacketType.WorldPointer => WorldPointerPacket.Read(ref r),
             PacketType.TravelState => TravelStatePacket.Read(ref r),
             PacketType.ExchangePost => ExchangePostPacket.Read(ref r),
+            PacketType.LogisticsHistory => LogisticsHistoryPacket.Read(ref r),
             PacketType.ExchangeList => ExchangeListPacket.Read(ref r),
             PacketType.ExchangeBuy => ExchangeBuyPacket.Read(ref r),
             PacketType.ExchangeCancel => ExchangeCancelPacket.Read(ref r),

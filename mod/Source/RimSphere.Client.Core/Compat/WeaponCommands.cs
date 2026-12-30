@@ -49,11 +49,11 @@ internal static partial class WeaponCommands
             desc.GizmoKey = key;
             if (type == Reload && Read(c, "compAmmo") is ThingComp ammo)
             {
-                if (string.IsNullOrWhiteSpace(desc.Label)) desc.Label = "选择弹药";
+                if (string.IsNullOrWhiteSpace(desc.Label)) desc.Label = RimText.Get("选择弹药");
                 if (Read(ammo, "MagSize") is int size && size > 0 && Read(ammo, "CurMagCount") is int count)
                     desc.TopRightLabel = $"{count}/{size}";
-                if (Read(ammo, "CurrentAmmo") is ThingDef loaded) desc.Description += "\n当前弹药  " + loaded.LabelCap;
-                if (Read(ammo, "SelectedAmmo") is ThingDef selected) desc.Description += "\n选择弹药  " + selected.LabelCap;
+                if (Read(ammo, "CurrentAmmo") is ThingDef loaded) desc.Description += RimText.Get("\n当前弹药  ") + loaded.LabelCap;
+                if (Read(ammo, "SelectedAmmo") is ThingDef selected) desc.Description += RimText.Get("\n选择弹药  ") + selected.LabelCap;
             }
             foreach (var item in options)
             {
@@ -72,7 +72,7 @@ internal static partial class WeaponCommands
     private static bool Block(RemoteGizmoDescriptor desc)
     {
         desc.Disabled = true;
-        desc.DisabledReason = "无法确认武器或弹药选项，请由房主操作。";
+        desc.DisabledReason = RimText.Get("无法确认武器或弹药选项，请由房主操作。");
         desc.Choices.Clear();
         return true;
     }
@@ -112,7 +112,7 @@ internal static partial class WeaponCommands
     internal static string? Execute(Pawn pawn, Command c, RemoteGizmoDescriptor desc, RemoteCommandPacket cmd)
     {
         if (IsAttackKey(desc.GizmoKey)) return ExecuteAttack(pawn, c, desc, cmd);
-        const string stale = "武器或可用弹药已变化，请重新选择。";
+        string stale = RimText.Get("武器或可用弹药已变化，请重新选择。");
         if (desc.Disabled || desc.GizmoKey != cmd.Label || c.Disabled || cmd.ClickedThingIds.Count > 0) return stale;
         if (FireModes(c) is { } mode)
         {

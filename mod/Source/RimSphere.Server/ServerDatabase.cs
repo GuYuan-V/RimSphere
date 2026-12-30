@@ -31,7 +31,8 @@ public sealed record PendingDeliveryRecord(
     string Summary,
     List<string> PawnUids,
     byte[] PayloadBlob,
-    bool HostCanControl = false);
+    bool HostCanControl = false,
+    string TargetSettlementKey = "");
 
 public sealed record AuditEntry(
     long Id,
@@ -92,6 +93,7 @@ public sealed partial class ServerDatabase : IDisposable
         InitializeLand();
     }
 
+    // Create persistent tables before serving player requests.
     private void InitializeSchema()
     {
         lock (_dbLock)
@@ -258,9 +260,11 @@ public sealed partial class ServerDatabase : IDisposable
                 alter.CommandText = "ALTER TABLE escrow_transfers ADD COLUMN host_can_control INTEGER NOT NULL DEFAULT 0;";
                 alter.ExecuteNonQuery();
             }
+            InitializeCommerce();
         }
     }
 
+    // Resolve the player's stored identity and role.
     public AuthResult AuthenticateOrCreatePlayer(
         string requestedPlayerId,
         string presentedToken,
@@ -671,18 +675,39 @@ public sealed partial class ServerDatabase : IDisposable
         TransferPreparePacket req,
         int maxMarketValue)
     {
-        if (string.IsNullOrWhiteSpace(req.ClientNonce))
+        if (string.IsNullOrWhiteSpace(req.ClientNonce) || req.ClientNonce.Length > 128)
             return new EscrowPreparationResult(false, "", TransferState.Rejected, "Missing ClientNonce.");
+
+        if (req.Kind is TransferKind.ExchangePawn or TransferKind.ExchangeLot || !Enum.IsDefined(req.Kind) ||
+            req.PayloadBlob.AsSpan().StartsWith("SILVER:"u8) || req.PayloadBlob.Length == 0 ||
+            string.IsNullOrWhiteSpace(req.TargetPlayerId) || string.Equals(req.TargetPlayerId, fromPlayerId, StringComparison.OrdinalIgnoreCase) ||
+            (req.Kind == TransferKind.GiftItems) != (req.PawnUids.Count == 0) ||
+            req.PawnUids.Any(uid => string.IsNullOrWhiteSpace(uid) || uid.Length > 128) ||
+            req.PawnUids.Distinct(StringComparer.Ordinal).Count() != req.PawnUids.Count)
+            return new(false, "", TransferState.Rejected, "无效的投递类型、收件人或内容。");
 
         if (req.DeclaredMarketValue < 0 || req.DeclaredMarketValue > maxMarketValue)
             return new EscrowPreparationResult(false, "", TransferState.Rejected,
                 $"Declared market value {req.DeclaredMarketValue} exceeds server cap {maxMarketValue}.");
+
+        // A delivery carries the sender's name and a server ID in place of the
+        // request nonce. Also leave room for a return label if signing fails.
+        string targetKey = req.TargetSettlementKey ?? "";
+        long addressBytes = Encoding.UTF8.GetByteCount(targetKey) +
+            Encoding.UTF8.GetByteCount(fromPlayerId) + Encoding.UTF8.GetByteCount(fromPlayerName);
+        int summaryBytes = Encoding.UTF8.GetByteCount(req.Summary ?? "");
+        long uidBytes = req.PawnUids.Sum(uid => 5L + Encoding.UTF8.GetByteCount(uid));
+        if (summaryBytes > ProtocolConstants.MaxStringLength - 64 ||
+            req.PayloadBlob.LongLength + addressBytes + summaryBytes + uidBytes + 192 > ProtocolConstants.MaxBulkPayloadBytes)
+            return new(false, "", TransferState.Rejected, "投递内容过大，请分批发送。");
 
         long now = DateTimeOffset.UtcNow.ToUnixTimeSeconds();
         string transferId = "tx_" + Guid.NewGuid().ToString("N")[..14];
 
         lock (_dbLock)
         {
+            if (TransferDenial(fromPlayerId, req) is { } denial)
+                return new(false, "", TransferState.Rejected, denial);
             using var tx = _conn.BeginTransaction();
             try
             {
@@ -690,10 +715,16 @@ public sealed partial class ServerDatabase : IDisposable
                 using (var nonceCmd = _conn.CreateCommand())
                 {
                     nonceCmd.Transaction = tx;
-                    nonceCmd.CommandText = "SELECT transfer_id FROM escrow_transfers WHERE client_nonce = $nonce";
+                    nonceCmd.CommandText = "SELECT transfer_id, from_player_id, kind, state FROM escrow_transfers WHERE client_nonce = $nonce";
                     nonceCmd.Parameters.AddWithValue("$nonce", req.ClientNonce);
-                    if (nonceCmd.ExecuteScalar() is string existingId)
+                    using var duplicate = nonceCmd.ExecuteReader();
+                    if (duplicate.Read())
                     {
+                        string existingId = duplicate.GetString(0);
+                        if (req.Kind == TransferKind.GiftItems && duplicate.GetString(1) == fromPlayerId &&
+                            duplicate.GetInt32(2) == (int)TransferKind.GiftItems)
+                            return new(false, existingId, (TransferState)duplicate.GetInt32(3), "服务器已有此运单，无需再次发货。");
+                        duplicate.Close();
                         WriteAuditLocked("WARN", "DUPE_NONCE", fromPlayerId,
                             $"Blocked duplicate transfer nonce '{req.ClientNonce}' (existing={existingId}).", tx);
                         tx.Commit();
@@ -705,16 +736,15 @@ public sealed partial class ServerDatabase : IDisposable
                 bool isReturn = req.Kind == TransferKind.PawnReturn;
                 foreach (string pawnUid in req.PawnUids)
                 {
-                    if (string.IsNullOrWhiteSpace(pawnUid)) continue;
-
                     PawnLocationState currentState = PawnLocationState.Home;
                     bool exists = false;
                     string ownerId = fromPlayerId;
+                    string hostId = "";
 
                     using (var pCheck = _conn.CreateCommand())
                     {
                         pCheck.Transaction = tx;
-                        pCheck.CommandText = "SELECT owner_player_id, location_state FROM pawn_registry WHERE pawn_uid = $uid";
+                        pCheck.CommandText = "SELECT owner_player_id, location_state, host_player_id FROM pawn_registry WHERE pawn_uid = $uid";
                         pCheck.Parameters.AddWithValue("$uid", pawnUid);
                         using var pr = pCheck.ExecuteReader();
                         if (pr.Read())
@@ -722,32 +752,40 @@ public sealed partial class ServerDatabase : IDisposable
                             exists = true;
                             ownerId = pr.GetString(0);
                             currentState = (PawnLocationState)pr.GetInt32(1);
+                            hostId = pr.GetString(2);
                         }
                     }
 
                     if (!isReturn)
                     {
-                        if (exists && currentState != PawnLocationState.Home)
+                        if (exists && (currentState != PawnLocationState.Home || ownerId != fromPlayerId))
                         {
+                            // Roll back any earlier pawn reservations in this group too.
+                            tx.Rollback();
                             WriteAuditLocked("WARN", "PAWN_DUPE", fromPlayerId,
-                                $"Blocked outbound transfer for pawn '{pawnUid}' currently in state {currentState}.", tx);
-                            tx.Commit();
+                                $"Blocked outbound transfer for pawn '{pawnUid}' currently in state {currentState}.");
                             return new EscrowPreparationResult(false, "", TransferState.Rejected,
                                 $"Pawn '{pawnUid}' is not at Home (current state: {currentState}).");
                         }
 
-                        UpsertPawnStateLocked(tx, pawnUid, ownerId, PawnLocationState.InTransit, req.TargetSettlementKey, transferId, now);
+                        UpsertPawnStateLocked(tx, pawnUid, ownerId, PawnLocationState.InTransit, targetKey, transferId, now);
+                        // A new legal dispatch supersedes the old copy at that host.
+                        // Never remove revocations for other hosts of the same pawn.
+                        using var retired = Sql(tx, "DELETE FROM revoked_pawns WHERE host_player_id=$host AND pawn_uid=$uid",
+                            ("$host", req.TargetPlayerId), ("$uid", pawnUid));
+                        retired.ExecuteNonQuery();
                     }
                     else
                     {
-                        if (!exists || currentState != PawnLocationState.AtRemoteHost)
+                        if (!exists || currentState != PawnLocationState.AtRemoteHost || ownerId != req.TargetPlayerId ||
+                            hostId != "" && hostId != fromPlayerId)
                         {
                             tx.Rollback();
                             return new EscrowPreparationResult(false, "", TransferState.Rejected,
                                 $"Cannot return pawn '{pawnUid}' from state {currentState}.");
                         }
 
-                        UpsertPawnStateLocked(tx, pawnUid, ownerId, PawnLocationState.Returning, req.TargetSettlementKey, transferId, now);
+                        UpsertPawnStateLocked(tx, pawnUid, ownerId, PawnLocationState.Returning, targetKey, transferId, now);
                     }
                 }
 
@@ -758,8 +796,8 @@ public sealed partial class ServerDatabase : IDisposable
                     ins.CommandText = """
                         INSERT INTO escrow_transfers
                             (transfer_id, client_nonce, kind, from_player_id, from_player_name, to_player_id,
-                             target_settlement_key, pawn_uids_json, declared_value, summary, state, payload_blob, host_can_control, created_at, updated_at)
-                        VALUES ($tid, $nonce, $kind, $fromId, $fromName, $toId, $stl, $pawns, $val, $sum, $state, $blob, $hostCtrl, $now, $now)
+                             target_settlement_key, pawn_uids_json, declared_value, summary, state, payload_blob, host_can_control, created_at, updated_at, returnable)
+                        VALUES ($tid, $nonce, $kind, $fromId, $fromName, $toId, $stl, $pawns, $val, $sum, $state, $blob, $hostCtrl, $now, $now, $returnable)
                         """;
                     ins.Parameters.AddWithValue("$tid", transferId);
                     ins.Parameters.AddWithValue("$nonce", req.ClientNonce);
@@ -767,13 +805,15 @@ public sealed partial class ServerDatabase : IDisposable
                     ins.Parameters.AddWithValue("$fromId", fromPlayerId);
                     ins.Parameters.AddWithValue("$fromName", fromPlayerName);
                     ins.Parameters.AddWithValue("$toId", req.TargetPlayerId);
-                    ins.Parameters.AddWithValue("$stl", req.TargetSettlementKey ?? string.Empty);
+                    ins.Parameters.AddWithValue("$stl", targetKey);
                     ins.Parameters.AddWithValue("$pawns", JsonSerializer.Serialize(req.PawnUids));
                     ins.Parameters.AddWithValue("$val", req.DeclaredMarketValue);
                     ins.Parameters.AddWithValue("$sum", req.Summary ?? string.Empty);
                     ins.Parameters.AddWithValue("$state", (int)TransferState.Locked);
                     ins.Parameters.AddWithValue("$blob", req.PayloadBlob);
                     ins.Parameters.AddWithValue("$hostCtrl", req.HostCanControl ? 1 : 0);
+                    ins.Parameters.AddWithValue("$returnable", req.Kind is TransferKind.GiftItems or
+                        TransferKind.VisitSupportPawns or TransferKind.RaidReinforcePawns ? 1 : 0);
                     ins.Parameters.AddWithValue("$now", now);
                     ins.ExecuteNonQuery();
                 }
@@ -789,71 +829,6 @@ public sealed partial class ServerDatabase : IDisposable
         }
     }
 
-    public bool AckTransfer(string transferId, string receiverPlayerId, bool accepted)
-    {
-        long now = DateTimeOffset.UtcNow.ToUnixTimeSeconds();
-        lock (_dbLock)
-        {
-            using var tx = _conn.BeginTransaction();
-            TransferKind kind;
-            string toPlayer;
-            string targetStl;
-            List<string> pawnUids;
-
-            using (var sel = _conn.CreateCommand())
-            {
-                sel.Transaction = tx;
-                sel.CommandText = "SELECT kind, to_player_id, target_settlement_key, pawn_uids_json, state FROM escrow_transfers WHERE transfer_id = $tid";
-                sel.Parameters.AddWithValue("$tid", transferId);
-                using var r = sel.ExecuteReader();
-                if (!r.Read()) return false;
-                kind = (TransferKind)r.GetInt32(0);
-                toPlayer = r.GetString(1);
-                targetStl = r.GetString(2);
-                pawnUids = JsonSerializer.Deserialize<List<string>>(r.GetString(3)) ?? new List<string>();
-                var state = (TransferState)r.GetInt32(4);
-                if (!string.Equals(toPlayer, receiverPlayerId, StringComparison.OrdinalIgnoreCase) || state == TransferState.Committed)
-                    return false;
-            }
-
-            TransferState nextTransferState = accepted ? TransferState.Committed : TransferState.Aborted;
-            using (var upd = _conn.CreateCommand())
-            {
-                upd.Transaction = tx;
-                upd.CommandText = "UPDATE escrow_transfers SET state = $st, updated_at = $now WHERE transfer_id = $tid";
-                upd.Parameters.AddWithValue("$st", (int)nextTransferState);
-                upd.Parameters.AddWithValue("$now", now);
-                upd.Parameters.AddWithValue("$tid", transferId);
-                upd.ExecuteNonQuery();
-            }
-
-            PawnLocationState nextPawnState = (accepted, kind == TransferKind.PawnReturn) switch
-            {
-                (true, true) => PawnLocationState.Home,
-                (true, false) => PawnLocationState.AtRemoteHost,
-                (false, _) => PawnLocationState.Home
-            };
-
-            foreach (string uid in pawnUids)
-            {
-                using var pu = _conn.CreateCommand();
-                pu.Transaction = tx;
-                pu.CommandText = """
-                    UPDATE pawn_registry
-                    SET location_state = $st, host_settlement_key = $stl, active_transfer_id = '', updated_at = $now
-                    WHERE pawn_uid = $uid
-                    """;
-                pu.Parameters.AddWithValue("$st", (int)nextPawnState);
-                pu.Parameters.AddWithValue("$stl", nextPawnState == PawnLocationState.AtRemoteHost ? targetStl : string.Empty);
-                pu.Parameters.AddWithValue("$now", now);
-                pu.Parameters.AddWithValue("$uid", uid);
-                pu.ExecuteNonQuery();
-            }
-
-            tx.Commit();
-            return true;
-        }
-    }
 
     public List<PendingDeliveryRecord> GetPendingDeliveriesFor(string toPlayerId)
     {
@@ -862,7 +837,7 @@ public sealed partial class ServerDatabase : IDisposable
             var list = new List<PendingDeliveryRecord>();
             using var cmd = _conn.CreateCommand();
             cmd.CommandText = """
-                SELECT transfer_id, kind, from_player_id, from_player_name, summary, pawn_uids_json, payload_blob, host_can_control
+                SELECT transfer_id, kind, from_player_id, from_player_name, summary, pawn_uids_json, payload_blob, host_can_control, target_settlement_key
                 FROM escrow_transfers
                 WHERE to_player_id = $to AND state IN ($locked, $delivered)
                 ORDER BY created_at ASC
@@ -881,45 +856,13 @@ public sealed partial class ServerDatabase : IDisposable
                     r.GetString(4),
                     JsonSerializer.Deserialize<List<string>>(r.GetString(5)) ?? new List<string>(),
                     (byte[])r[6],
-                    r.GetInt32(7) != 0));
+                    r.GetInt32(7) != 0,
+                    r.GetString(8)));
             }
             return list;
         }
     }
 
-    public bool AbortTransferByAdmin(string transferId, string reason)
-    {
-        long now = DateTimeOffset.UtcNow.ToUnixTimeSeconds();
-        lock (_dbLock)
-        {
-            using var tx = _conn.BeginTransaction();
-            using (var upd = _conn.CreateCommand())
-            {
-                upd.Transaction = tx;
-                upd.CommandText = "UPDATE escrow_transfers SET state = $st, updated_at = $now WHERE transfer_id = $tid AND state != $committed";
-                upd.Parameters.AddWithValue("$st", (int)TransferState.Aborted);
-                upd.Parameters.AddWithValue("$now", now);
-                upd.Parameters.AddWithValue("$tid", transferId);
-                upd.Parameters.AddWithValue("$committed", (int)TransferState.Committed);
-                if (upd.ExecuteNonQuery() == 0)
-                    return false;
-            }
-
-            using (var pu = _conn.CreateCommand())
-            {
-                pu.Transaction = tx;
-                pu.CommandText = "UPDATE pawn_registry SET location_state = $home, active_transfer_id = '', updated_at = $now WHERE active_transfer_id = $tid";
-                pu.Parameters.AddWithValue("$home", (int)PawnLocationState.Home);
-                pu.Parameters.AddWithValue("$now", now);
-                pu.Parameters.AddWithValue("$tid", transferId);
-                pu.ExecuteNonQuery();
-            }
-
-            WriteAuditLocked("WARN", "TRANSFER_ABORT", "ADMIN", $"Aborted transfer {transferId}: {reason}", tx);
-            tx.Commit();
-            return true;
-        }
-    }
 
     public List<AuditEntry> GetRecentAuditLogs(int limit = 20)
     {
@@ -1029,9 +972,10 @@ public sealed partial class ServerDatabase : IDisposable
                 upd.CommandText = """
                     UPDATE pawn_registry
                     SET location_state = $home, host_settlement_key = '', active_transfer_id = '', updated_at = $now
-                    WHERE pawn_uid = $uid AND owner_player_id = $owner
+                    WHERE pawn_uid = $uid AND owner_player_id = $owner AND location_state = $remote
                     """;
                 upd.Parameters.AddWithValue("$home", (int)PawnLocationState.Home);
+                upd.Parameters.AddWithValue("$remote", (int)PawnLocationState.AtRemoteHost);
                 upd.Parameters.AddWithValue("$now", now);
                 upd.Parameters.AddWithValue("$uid", uid);
                 upd.Parameters.AddWithValue("$owner", ownerPlayerId);
@@ -1042,6 +986,7 @@ public sealed partial class ServerDatabase : IDisposable
         return released;
     }
 
+    // Queue revocations alongside emergency recall.
     public List<string> EmergencyRecallAndQueueRevocations(
         string ownerPlayerId,
         string hostPlayerId,
@@ -1059,7 +1004,9 @@ public sealed partial class ServerDatabase : IDisposable
             {
                 using var check = _conn.CreateCommand();
                 check.Transaction = tx;
-                check.CommandText = "SELECT owner_player_id, location_state FROM pawn_registry WHERE pawn_uid = $uid";
+                check.CommandText = "SELECT owner_player_id, location_state FROM pawn_registry WHERE pawn_uid = $uid AND host_settlement_key=$key AND (host_player_id='' OR host_player_id=$host)";
+                check.Parameters.AddWithValue("$host", hostPlayerId);
+                check.Parameters.AddWithValue("$key", settlementKey);
                 check.Parameters.AddWithValue("$uid", uid);
                 using var r = check.ExecuteReader();
                 if (!r.Read()) continue;
@@ -1067,13 +1014,18 @@ public sealed partial class ServerDatabase : IDisposable
                 var loc = (PawnLocationState)r.GetInt32(1);
                 r.Close();
 
-                if (!string.Equals(owner, ownerPlayerId, StringComparison.OrdinalIgnoreCase) || loc == PawnLocationState.Home)
+                if (!string.Equals(owner, ownerPlayerId, StringComparison.OrdinalIgnoreCase) || loc != PawnLocationState.AtRemoteHost)
                     continue;
 
                 using (var upd = _conn.CreateCommand())
                 {
                     upd.Transaction = tx;
-                    upd.CommandText = "UPDATE pawn_registry SET location_state = $home, host_settlement_key = '', active_transfer_id = '', updated_at = $now WHERE pawn_uid = $uid";
+                    upd.CommandText = """
+                        UPDATE pawn_registry SET location_state=$home,host_settlement_key='',active_transfer_id='',
+                            recalled_from_key=$key,host_player_id=$host,updated_at=$now WHERE pawn_uid=$uid
+                        """;
+                    upd.Parameters.AddWithValue("$key", settlementKey);
+                    upd.Parameters.AddWithValue("$host", hostPlayerId);
                     upd.Parameters.AddWithValue("$home", (int)PawnLocationState.Home);
                     upd.Parameters.AddWithValue("$now", now);
                     upd.Parameters.AddWithValue("$uid", uid);
@@ -1104,15 +1056,15 @@ public sealed partial class ServerDatabase : IDisposable
         return recalled;
     }
 
-    public List<(string SettlementKey, string PawnUid, string Reason)> ConsumePendingRevocations(string hostPlayerId)
+    // There is no client acknowledgement for this packet. Retain it across
+    // interrupted logins and older saves until a new dispatch supersedes it.
+    internal List<(string SettlementKey, string PawnUid, string Reason)> PendingRevocations(string hostPlayerId)
     {
         lock (_dbLock)
         {
             var list = new List<(string, string, string)>();
-            using var tx = _conn.BeginTransaction();
             using (var sel = _conn.CreateCommand())
             {
-                sel.Transaction = tx;
                 sel.CommandText = "SELECT settlement_key, pawn_uid, reason FROM revoked_pawns WHERE host_player_id = $host";
                 sel.Parameters.AddWithValue("$host", hostPlayerId);
                 using var r = sel.ExecuteReader();
@@ -1120,22 +1072,13 @@ public sealed partial class ServerDatabase : IDisposable
                     list.Add((r.GetString(0), r.GetString(1), r.GetString(2)));
             }
 
-            if (list.Count > 0)
-            {
-                using var del = _conn.CreateCommand();
-                del.Transaction = tx;
-                del.CommandText = "DELETE FROM revoked_pawns WHERE host_player_id = $host";
-                del.Parameters.AddWithValue("$host", hostPlayerId);
-                del.ExecuteNonQuery();
-            }
-
-            tx.Commit();
             return list;
         }
     }
 
-    // ==================== DIPLOMACY ====================
+    // Diplomacy
 
+    // Update the relationship between the two participants.
     public DiplomacyOutcome ApplyDiplomacyAction(
         string actorId,
         string targetId,
@@ -1389,7 +1332,7 @@ public sealed partial class ServerDatabase : IDisposable
         }
     }
 
-    // ==================== PRISONER RANSOMS ====================
+    // Prisoner ransoms
 
     public (bool Ok, string RansomId, string Message) CreatePrisonerRansom(
         string captorId,
@@ -1404,7 +1347,9 @@ public sealed partial class ServerDatabase : IDisposable
     {
         if (ransomSilver < 0 || ransomSilver > maxRansomSilver)
             return (false, "", $"Ransom must be between 0 and {maxRansomSilver} silver.");
-        if (pawnPayload.Length == 0)
+        if (pawnPayload.Length == 0 || pawnPayload.AsSpan().StartsWith("SILVER:"u8) ||
+            string.IsNullOrWhiteSpace(pawnUid) || pawnUid.Length > 128 || pawnName.Length > 256 ||
+            pawnPayload.Length > ProtocolConstants.MaxBulkPayloadBytes - 4096)
             return (false, "", "Missing captured pawn payload.");
 
         long now = DateTimeOffset.UtcNow.ToUnixTimeSeconds();
@@ -1413,6 +1358,13 @@ public sealed partial class ServerDatabase : IDisposable
 
         lock (_dbLock)
         {
+            using var busy = Sql(null, """
+                SELECT 1 FROM pawn_registry WHERE pawn_uid=$uid AND
+                    (location_state<>$remote OR owner_player_id<>$owner OR (host_player_id<>'' AND host_player_id<>$captor))
+                UNION ALL SELECT 1 FROM prisoner_ransoms WHERE pawn_uid=$uid AND status=0 AND expires_at>$now
+                """, ("$uid", pawnUid), ("$remote", (int)PawnLocationState.AtRemoteHost), ("$owner", ownerId),
+                ("$captor", captorId), ("$now", now));
+            if (busy.ExecuteScalar() != null) return (false, "", "该人物已被托管或已有赎金请求。");
             using var cmd = _conn.CreateCommand();
             cmd.CommandText = """
                 INSERT INTO prisoner_ransoms
@@ -1467,6 +1419,7 @@ public sealed partial class ServerDatabase : IDisposable
         }
     }
 
+    // Resolve the ransom against the current captive record.
     public RansomPayOutcome TryResolveRansom(string actorId, string actorName, string ransomId, bool freeRelease)
     {
         long now = DateTimeOffset.UtcNow.ToUnixTimeSeconds();
@@ -1514,21 +1467,18 @@ public sealed partial class ServerDatabase : IDisposable
                     return new RansomPayOutcome(false, "Ransom already resolved.", freeRelease ? 0 : silver, null, null, captorId, ownerId);
             }
 
-            // Release prisoner pawn back to owner via Escrow PawnReturn + set pawn_registry back to Home!
+            // The return must still own the reservation when the receiver signs.
+            using var busy = Sql(tx, """
+                SELECT 1 FROM pawn_registry WHERE pawn_uid=$uid AND
+                    (location_state<>$remote OR owner_player_id<>$owner OR (host_player_id<>'' AND host_player_id<>$captor))
+                """, ("$uid", pawnUid), ("$remote", (int)PawnLocationState.AtRemoteHost), ("$owner", ownerId), ("$captor", captorId));
+            if (busy.ExecuteScalar() != null)
+                return new(false, "人物已被其他操作托管。", freeRelease ? 0 : silver, null, null, captorId, ownerId);
             string retTxId = "tx_rsm_" + Guid.NewGuid().ToString("N")[..10];
             string retSummary = freeRelease ? $"释放俘虏归还：{pawnName}" : $"赎回俘虏归还：{pawnName}";
             InsertEscrowDeliveryLocked(tx, retTxId, $"rsm_ret_{ransomId}", TransferKind.PawnReturn,
-                captorId, captorName, ownerId, retSummary, blob, now);
-
-            using (var pu = _conn.CreateCommand())
-            {
-                pu.Transaction = tx;
-                pu.CommandText = "UPDATE pawn_registry SET location_state = $home, host_settlement_key = '', active_transfer_id = '', updated_at = $now WHERE pawn_uid = $uid";
-                pu.Parameters.AddWithValue("$home", (int)PawnLocationState.Home);
-                pu.Parameters.AddWithValue("$now", now);
-                pu.Parameters.AddWithValue("$uid", pawnUid);
-                pu.ExecuteNonQuery();
-            }
+                captorId, captorName, ownerId, retSummary, blob, now, [pawnUid]);
+            UpsertPawnStateLocked(tx, pawnUid, ownerId, PawnLocationState.Returning, "", retTxId, now);
 
             PendingDeliveryRecord? silverDelivery = null;
             if (!freeRelease && silver > 0)
@@ -1575,223 +1525,6 @@ public sealed partial class ServerDatabase : IDisposable
         return val is long until && until > now;
     }
 
-    // ==================== ATOMIC ASYNC EXCHANGE MARKET ====================
-
-    public (bool Ok, string OfferId, string Message) TryPostExchangeOffer(
-        string sellerPlayerId,
-        string sellerName,
-        ExchangePostPacket post,
-        int maxOffersPerPlayer,
-        int maxMarketValue)
-    {
-        if (string.IsNullOrWhiteSpace(post.ClientNonce) || post.PayloadBlob.Length == 0)
-            return (false, "", "Empty offer payload or missing nonce.");
-        if (post.PriceSilver < 0 || post.PriceSilver > 10_000_000)
-            return (false, "", "Price must be between 0 and 10,000,000 silver.");
-        if (post.MarketValue < 0 || post.MarketValue > maxMarketValue)
-            return (false, "", $"Offer market value exceeds server limit ({maxMarketValue}).");
-
-        long now = DateTimeOffset.UtcNow.ToUnixTimeSeconds();
-        string offerId = "ex_" + Guid.NewGuid().ToString("N")[..12];
-
-        lock (_dbLock)
-        {
-            using var tx = _conn.BeginTransaction();
-            using (var dup = _conn.CreateCommand())
-            {
-                dup.Transaction = tx;
-                dup.CommandText = "SELECT offer_id FROM exchange_offers WHERE client_nonce = $n";
-                dup.Parameters.AddWithValue("$n", post.ClientNonce);
-                if (dup.ExecuteScalar() is string existing)
-                {
-                    WriteAuditLocked("WARN", "EXCHANGE_DUPE", sellerPlayerId, $"Blocked duplicate offer nonce '{post.ClientNonce}'.", tx);
-                    tx.Commit();
-                    return (false, existing, "Duplicate offer nonce.");
-                }
-            }
-
-            using (var cnt = _conn.CreateCommand())
-            {
-                cnt.Transaction = tx;
-                cnt.CommandText = "SELECT COUNT(*) FROM exchange_offers WHERE seller_player_id = $s AND status = 0";
-                cnt.Parameters.AddWithValue("$s", sellerPlayerId);
-                if ((long)(cnt.ExecuteScalar() ?? 0L) >= maxOffersPerPlayer)
-                {
-                    tx.Rollback();
-                    return (false, "", $"Too many open offers (max {maxOffersPerPlayer}).");
-                }
-            }
-
-            using (var ins = _conn.CreateCommand())
-            {
-                ins.Transaction = tx;
-                ins.CommandText = """
-                    INSERT INTO exchange_offers (offer_id, client_nonce, seller_player_id, seller_name, summary, price_silver, market_value, payload_blob, status, created_at, updated_at)
-                    VALUES ($id, $n, $sid, $sname, $sum, $price, $mv, $blob, 0, $now, $now)
-                    """;
-                ins.Parameters.AddWithValue("$id", offerId);
-                ins.Parameters.AddWithValue("$n", post.ClientNonce);
-                ins.Parameters.AddWithValue("$sid", sellerPlayerId);
-                ins.Parameters.AddWithValue("$sname", sellerName);
-                ins.Parameters.AddWithValue("$sum", post.Summary);
-                ins.Parameters.AddWithValue("$price", post.PriceSilver);
-                ins.Parameters.AddWithValue("$mv", post.MarketValue);
-                ins.Parameters.AddWithValue("$blob", post.PayloadBlob);
-                ins.Parameters.AddWithValue("$now", now);
-                ins.ExecuteNonQuery();
-            }
-
-            tx.Commit();
-            return (true, offerId, "Offer posted to exchange.");
-        }
-    }
-
-    public List<ExchangeOfferDto> GetOpenExchangeOffers()
-    {
-        lock (_dbLock)
-        {
-            var list = new List<ExchangeOfferDto>();
-            using var cmd = _conn.CreateCommand();
-            cmd.CommandText = """
-                SELECT offer_id, seller_player_id, seller_name, summary, price_silver, market_value, created_at
-                FROM exchange_offers WHERE status = 0 ORDER BY created_at DESC LIMIT 200
-                """;
-            using var r = cmd.ExecuteReader();
-            while (r.Read())
-            {
-                list.Add(new ExchangeOfferDto
-                {
-                    OfferId = r.GetString(0),
-                    SellerPlayerId = r.GetString(1),
-                    SellerName = r.GetString(2),
-                    Summary = r.GetString(3),
-                    PriceSilver = r.GetInt32(4),
-                    MarketValue = r.GetInt32(5),
-                    CreatedAtUnix = r.GetInt64(6)
-                });
-            }
-            return list;
-        }
-    }
-
-    /// <summary>
-    /// Atomic buy operation inside a single SQLite transaction: prevents concurrent double-buy race conditions
-    /// and guarantees both buyer item delivery and seller silver payout (even if seller is offline).
-    /// </summary>
-    public ExchangeBuyOutcome TryBuyExchangeOffer(string buyerPlayerId, string buyerName, string offerId, string clientNonce)
-    {
-        long now = DateTimeOffset.UtcNow.ToUnixTimeSeconds();
-        lock (_dbLock)
-        {
-            using var tx = _conn.BeginTransaction();
-            string sellerId, sellerName, summary;
-            int priceSilver, status;
-            byte[] payload;
-
-            using (var sel = _conn.CreateCommand())
-            {
-                sel.Transaction = tx;
-                sel.CommandText = "SELECT seller_player_id, seller_name, summary, price_silver, status, payload_blob FROM exchange_offers WHERE offer_id = $id";
-                sel.Parameters.AddWithValue("$id", offerId);
-                using var r = sel.ExecuteReader();
-                if (!r.Read())
-                    return new ExchangeBuyOutcome(false, "Offer not found.", 0, null, null, string.Empty);
-
-                sellerId = r.GetString(0);
-                sellerName = r.GetString(1);
-                summary = r.GetString(2);
-                priceSilver = r.GetInt32(3);
-                status = r.GetInt32(4);
-                payload = (byte[])r[5];
-            }
-
-            if (status != 0)
-                return new ExchangeBuyOutcome(false, "Offer was already sold or cancelled.", priceSilver, null, null, sellerId);
-
-            if (string.Equals(sellerId, buyerPlayerId, StringComparison.OrdinalIgnoreCase))
-                return new ExchangeBuyOutcome(false, "Cannot buy your own offer.", priceSilver, null, null, sellerId);
-
-            using (var upd = _conn.CreateCommand())
-            {
-                upd.Transaction = tx;
-                upd.CommandText = "UPDATE exchange_offers SET status = 1, buyer_player_id = $b, updated_at = $now WHERE offer_id = $id AND status = 0";
-                upd.Parameters.AddWithValue("$b", buyerPlayerId);
-                upd.Parameters.AddWithValue("$now", now);
-                upd.Parameters.AddWithValue("$id", offerId);
-                if (upd.ExecuteNonQuery() == 0)
-                    return new ExchangeBuyOutcome(false, "Offer was already purchased by another player.", priceSilver, null, null, sellerId);
-            }
-
-            // Queue buyer's item delivery in escrow_transfers.
-            string buyerTxId = "tx_buy_" + Guid.NewGuid().ToString("N")[..10];
-            InsertEscrowDeliveryLocked(tx, buyerTxId, $"buy_{clientNonce}_{offerId}", TransferKind.ExchangeLot,
-                sellerId, sellerName, buyerPlayerId, summary, payload, now);
-
-            // Queue seller's silver payout in escrow_transfers (delivered via offline mailbox if seller is offline!).
-            PendingDeliveryRecord? silverDelivery = null;
-            if (priceSilver > 0)
-            {
-                string sellerTxId = "tx_pay_" + Guid.NewGuid().ToString("N")[..10];
-                byte[] silverMarker = Encoding.UTF8.GetBytes($"SILVER:{priceSilver}");
-                string silverSummary = $"交易所货款：{priceSilver} 白银（{buyerName} 购买了 {summary}）";
-                InsertEscrowDeliveryLocked(tx, sellerTxId, $"pay_{clientNonce}_{offerId}", TransferKind.GiftItems,
-                    buyerPlayerId, buyerName, sellerId, silverSummary, silverMarker, now);
-                silverDelivery = new PendingDeliveryRecord(sellerTxId, TransferKind.GiftItems, buyerPlayerId, buyerName, silverSummary, new List<string>(), silverMarker);
-            }
-
-            tx.Commit();
-            var buyerDelivery = new PendingDeliveryRecord(buyerTxId, TransferKind.ExchangeLot, sellerId, sellerName, summary, new List<string>(), payload);
-            return new ExchangeBuyOutcome(true, $"Purchased '{summary}' for {priceSilver} silver.", 0, buyerDelivery, silverDelivery, sellerId);
-        }
-    }
-
-    public (bool Ok, string Message, PendingDeliveryRecord? ReturnDelivery) TryCancelExchangeOffer(string sellerPlayerId, string offerId)
-    {
-        long now = DateTimeOffset.UtcNow.ToUnixTimeSeconds();
-        lock (_dbLock)
-        {
-            using var tx = _conn.BeginTransaction();
-            string ownerId, summary;
-            int status;
-            byte[] payload;
-
-            using (var sel = _conn.CreateCommand())
-            {
-                sel.Transaction = tx;
-                sel.CommandText = "SELECT seller_player_id, summary, status, payload_blob FROM exchange_offers WHERE offer_id = $id";
-                sel.Parameters.AddWithValue("$id", offerId);
-                using var r = sel.ExecuteReader();
-                if (!r.Read()) return (false, "Offer not found.", null);
-                ownerId = r.GetString(0);
-                summary = r.GetString(1);
-                status = r.GetInt32(2);
-                payload = (byte[])r[3];
-            }
-
-            if (!string.Equals(ownerId, sellerPlayerId, StringComparison.OrdinalIgnoreCase))
-                return (false, "Not your offer.", null);
-            if (status != 0)
-                return (false, "Offer already sold or cancelled.", null);
-
-            using (var upd = _conn.CreateCommand())
-            {
-                upd.Transaction = tx;
-                upd.CommandText = "UPDATE exchange_offers SET status = 2, updated_at = $now WHERE offer_id = $id AND status = 0";
-                upd.Parameters.AddWithValue("$now", now);
-                upd.Parameters.AddWithValue("$id", offerId);
-                if (upd.ExecuteNonQuery() == 0) return (false, "Offer already sold.", null);
-            }
-
-            string retTxId = "tx_cxl_" + Guid.NewGuid().ToString("N")[..10];
-            string retSummary = $"撤回挂单退回：{summary}";
-            InsertEscrowDeliveryLocked(tx, retTxId, $"cxl_{offerId}", TransferKind.ExchangeLot,
-                "EXCHANGE", "全服交易所", sellerPlayerId, retSummary, payload, now);
-            tx.Commit();
-
-            return (true, "Offer cancelled; items returning via drop pod.",
-                new PendingDeliveryRecord(retTxId, TransferKind.ExchangeLot, "EXCHANGE", "全服交易所", retSummary, new List<string>(), payload));
-        }
-    }
 
     private void InsertEscrowDeliveryLocked(
         SqliteTransaction tx,
@@ -1803,7 +1536,8 @@ public sealed partial class ServerDatabase : IDisposable
         string toId,
         string summary,
         byte[] payload,
-        long now)
+        long now,
+        List<string>? pawnUids = null)
     {
         using var ins = _conn.CreateCommand();
         ins.Transaction = tx;
@@ -1811,10 +1545,11 @@ public sealed partial class ServerDatabase : IDisposable
             INSERT INTO escrow_transfers
                 (transfer_id, client_nonce, kind, from_player_id, from_player_name, to_player_id,
                  target_settlement_key, pawn_uids_json, declared_value, summary, state, payload_blob, created_at, updated_at)
-            VALUES ($tid, $nonce, $kind, $fromId, $fromName, $toId, '', '[]', 0, $sum, $state, $blob, $now, $now)
+            VALUES ($tid, $nonce, $kind, $fromId, $fromName, $toId, '', $pawns, 0, $sum, $state, $blob, $now, $now)
             """;
         ins.Parameters.AddWithValue("$tid", transferId);
         ins.Parameters.AddWithValue("$nonce", nonce);
+        ins.Parameters.AddWithValue("$pawns", JsonSerializer.Serialize(pawnUids ?? []));
         ins.Parameters.AddWithValue("$kind", (int)kind);
         ins.Parameters.AddWithValue("$fromId", fromId);
         ins.Parameters.AddWithValue("$fromName", fromName);
@@ -1864,6 +1599,8 @@ public sealed partial class ServerDatabase : IDisposable
             ON CONFLICT(pawn_uid) DO UPDATE SET
                 location_state = excluded.location_state,
                 host_settlement_key = excluded.host_settlement_key,
+                host_player_id = '',
+                recalled_from_key = '',
                 active_transfer_id = excluded.active_transfer_id,
                 updated_at = excluded.updated_at
             """;
@@ -1935,8 +1672,8 @@ public sealed partial class ServerDatabase : IDisposable
 
             foreach (string table in new[]
                      {
-                         "managed_saves", "settlements", "diplomacy", "exchange_offers",
-                         "revoked_pawns", "prisoner_ransoms", "escrow_transfers", "pawn_registry"
+                         "managed_saves", "settlements", "diplomacy", "exchange_offers", "exchange_receipts",
+                         "revoked_pawns", "prisoner_ransoms", "escrow_transfers", "transfer_rejections", "pawn_registry"
                      })
             {
                 using var del = _conn.CreateCommand();

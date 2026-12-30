@@ -25,6 +25,7 @@ internal sealed class ChatInbox
         return true;
     }
 
+    // Resolve names and reply targets without consuming unrelated commands.
     internal static bool TryParseWhisperCommand(
         string input,
         IReadOnlyList<PlayerInfoDto> players,
@@ -54,12 +55,12 @@ internal sealed class ChatInbox
         {
             if (rest.Length == 0)
             {
-                error = "用法：/r 消息内容";
+                error = RimText.Get("用法：/r 消息内容");
                 return true;
             }
             if (string.IsNullOrWhiteSpace(lastWhisperPartnerId))
             {
-                error = "暂无可回复的私聊对象，请使用 /w 玩家名 消息。";
+                error = RimText.Get("暂无可回复的私聊对象，请使用 /w 玩家名 消息。");
                 return true;
             }
             var partner = players.FirstOrDefault(p =>
@@ -67,7 +68,7 @@ internal sealed class ChatInbox
                 string.Equals(p.PlayerId, lastWhisperPartnerId, StringComparison.OrdinalIgnoreCase));
             if (partner == null)
             {
-                error = "对方已离线，无法回复私聊。";
+                error = RimText.Get("对方已离线，无法回复私聊。");
                 return true;
             }
             targetPlayerId = partner.PlayerId;
@@ -78,7 +79,7 @@ internal sealed class ChatInbox
 
         if (rest.Length == 0)
         {
-            error = $"用法：{cmd} 玩家名 消息内容";
+            error = string.Format(RimText.Get("用法：{0} 玩家名 消息内容"), cmd);
             return true;
         }
 
@@ -89,7 +90,7 @@ internal sealed class ChatInbox
             int endQuote = rest.IndexOf('"', 1);
             if (endQuote <= 1)
             {
-                error = $"用法：{cmd} \"玩家名\" 消息内容";
+                error = string.Format(RimText.Get("用法：{0} \"玩家名\" 消息内容"), cmd);
                 return true;
             }
             nameToken = rest[1..endQuote].Trim();
@@ -100,7 +101,7 @@ internal sealed class ChatInbox
             int sp = rest.IndexOf(' ');
             if (sp <= 0)
             {
-                error = $"用法：{cmd} 玩家名 消息内容";
+                error = string.Format(RimText.Get("用法：{0} 玩家名 消息内容"), cmd);
                 return true;
             }
             nameToken = rest[..sp].Trim();
@@ -109,7 +110,7 @@ internal sealed class ChatInbox
 
         if (nameToken.Length == 0 || msg.Length == 0)
         {
-            error = $"用法：{cmd} 玩家名 消息内容";
+            error = string.Format(RimText.Get("用法：{0} 玩家名 消息内容"), cmd);
             return true;
         }
 
@@ -140,8 +141,8 @@ internal sealed class ChatInbox
         }
 
         error = prefixMatches.Count > 1
-            ? $"匹配到多个在线玩家（{string.Join("、", prefixMatches.Take(4).Select(p => p.DisplayName))}），请输入完整昵称。"
-            : $"未找到在线玩家「{nameToken}」。";
+            ? string.Format(RimText.Get("匹配到多个在线玩家（{0}），请输入完整昵称。"), string.Join("、", prefixMatches.Take(4).Select(p => p.DisplayName)))
+            : string.Format(RimText.Get("未找到在线玩家「{0}」。"), nameToken);
         return true;
     }
 
@@ -156,7 +157,7 @@ internal sealed class ChatInbox
         string text = PlainText(packet.Text, 500);
         if (text.Length == 0) return null;
         string sender = PlainText(packet.SenderName, 40);
-        if (sender.Length == 0) sender = "玩家";
+        if (sender.Length == 0) sender = RimText.Get("玩家");
         if (chatVisible) MarkRead();
         else if (!self)
         {
@@ -166,8 +167,8 @@ internal sealed class ChatInbox
             // Only public chat is previewed outside the chat window.
             _preview = packet.ChatChannel switch
             {
-                ChatChannel.Private => $"{name} 发来一条私信",
-                ChatChannel.Alliance => $"{name} 发来一条联盟消息",
+                ChatChannel.Private => string.Format(RimText.Get("{0} 发来一条私信"), name),
+                ChatChannel.Alliance => string.Format(RimText.Get("{0} 发来一条联盟消息"), name),
                 _ => $"{name}  {PlainText(text, 48)}"
             };
         }

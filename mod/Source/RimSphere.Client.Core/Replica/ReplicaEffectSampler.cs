@@ -14,6 +14,7 @@ internal sealed class ReplicaEffectSampler
         AccessTools.FieldRefAccess<Pawn, Pawn_DrawTracker>("drawer");
     private readonly List<MapDeltaEvent> pending = [];
     private readonly ReplicaCueBudget limit = new();
+    internal readonly ReplicaCrowdCues Crowd = new();
     private long nextLoops, nextAnimations;
 
     internal static bool Allowed(SoundDef? def, bool loop)
@@ -125,14 +126,23 @@ internal sealed class ReplicaEffectSampler
         }
     }
 
-    [HarmonyPatch(typeof(Pawn), nameof(Pawn.PostApplyDamage))]
+    [HarmonyPatch(typeof(Thing), nameof(Thing.TakeDamage))]
     private static class DamageNumberHook
     {
-        public static void Postfix(Pawn __instance, float __1)
+        // The damage worker may already have replaced the victim with a corpse
+        // when it returns. Capture its map and actual cell before applying the hit.
+        public static void Prefix(Thing __instance, out (Map? Map, int Id, IntVec3 Cell) __state)
         {
-            if (ReplicaHostSampler.IsSamplingAny && __1 >= 0.5f && __instance != null &&
-                __instance.Spawned && __instance.Map != null && !ReplicaClientManager.IsReplicaMap(__instance.Map))
-                ReplicaHostSampler.NotifyPawnDamage(__instance, __1);
+            __state = default;
+            if (ReplicaHostSampler.IsSamplingAny && __instance is Pawn { Spawned: true, Map: { } map } pawn &&
+                ReplicaHostSampler.IsSamplingMap(map) && !ReplicaClientManager.IsReplicaMap(map))
+                __state = (map, pawn.thingIDNumber, pawn.Position);
+        }
+
+        public static void Postfix((Map? Map, int Id, IntVec3 Cell) __state, DamageWorker.DamageResult? __result)
+        {
+            if (__state.Map is { } map && __result is { totalDamageDealt: >= 0.5f })
+                ReplicaHostSampler.NotifyPawnDamage(map, __state.Id, __state.Cell, __result.totalDamageDealt);
         }
     }
 
@@ -149,6 +159,7 @@ internal sealed class ReplicaEffectSampler
     internal void Reset()
     {
         pending.Clear();
+        Crowd.Reset();
         nextLoops = nextAnimations = 0;
     }
 
@@ -176,7 +187,8 @@ internal sealed class ReplicaEffectSampler
             }
         }
         catch (Exception ex) { Log.WarningOnce($"[RimSphere] 部分持续音效或动作暂不可用 {ex.Message}", 515721); }
-        output.AddRange(pending);
+        foreach (var ev in pending)
+            if (Crowd.Accept(ev, frame.HostFrameMs)) output.Add(ev);
         pending.Clear();
     }
 }

@@ -46,6 +46,7 @@ internal static partial class Trial
         Log("CARGO_FIXTURE " + def.defName);
     }
 
+    // Verify cargo changes on the receiving map.
     private static void CheckCargo(Map map, long elapsed)
     {
         if (elapsed > (owner ? 120000 : 55000)) { Finish("cargo timeout stage=" + stage); return; }

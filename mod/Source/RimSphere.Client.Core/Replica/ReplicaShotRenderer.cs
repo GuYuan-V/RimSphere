@@ -61,16 +61,19 @@ internal static class ReplicaShotRenderer
         Graphics.DrawMesh(MeshPool.plane10, matrix, data.Graphic.MatSingle, 0, camera: null);
     }
 
+    // Render shots using the shared combat timeline.
     public static void Draw(Map map, ReplicaCombatTimeline timeline)
     {
         var marks = timeline.Marks;
         if (marks.Count == 0 || !WorldRendererUtility.DrawingMap) return;
+        var visible = Find.CameraDriver.CurrentViewRect.ExpandedBy(3);
         float y = AltitudeLayer.Projectile.AltitudeFor();
         for (int i = 0; i < marks.Count; i++)
         {
             var (fx, endTick) = marks[i];
             float age = (float)(timeline.RenderTick - endTick);
-            if (age < -fx.DurationTicks) continue;
+            if (age < -fx.DurationTicks ||
+                !ReplicaCrowdVisuals.InView(fx, visible.minX, visible.maxX, visible.minZ, visible.maxZ)) continue;
             var cell = new IntVec3((int)fx.TargetX, 0, (int)fx.TargetZ);
             if (!cell.InBounds(map) || cell.Fogged(map)) continue;
             var end = new Vector3(fx.TargetX, y, fx.TargetZ + fx.TargetLift);

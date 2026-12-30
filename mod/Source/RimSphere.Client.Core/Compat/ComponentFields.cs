@@ -4,6 +4,7 @@ using RimSphere.Client.Replica;
 using RimSphere.Protocol;
 using RimWorld;
 using Verse;
+using static RimSphere.Compat.Api.BuildingSetting;
 
 namespace RimSphere.Client.Compat;
 
@@ -29,14 +30,6 @@ internal static class ComponentFields
     private sealed class Cursor { public int People, Buildings, NonColonistBuildings, Items; }
     private static readonly ConditionalWeakTable<Map, Cursor> Cursors = new();
     private static readonly Dictionary<Type, Rule[]> Rules = new();
-
-    // This is a stable schema tag, not a runtime hash code. Field order and
-    // concrete type are both significant when an inherited component changes.
-    private static long Tag(long seed, string text)
-    {
-        foreach (char ch in text) seed = unchecked((seed ^ ch) * 1099511628211L);
-        return unchecked(seed * 1099511628211L);
-    }
 
     private static Rule[] For(Type actual)
     {
@@ -101,6 +94,8 @@ internal static class ComponentFields
         {
             var comp = comps[i];
             if (comp == null || comp.parent != owner) continue;
+            if (RimSphereMod.Compat.HasBuildingSettings && owner is Building building)
+                BuildingSettingsBridge.Capture(building, comp, (byte)i, data, limit);
             foreach (var rule in For(comp.GetType()))
             {
                 if (data.Components.Count >= limit) return;
@@ -148,8 +143,9 @@ internal static class ComponentFields
 
     internal static void Apply(Map map, ReplicaFields data)
     {
-        if (data.Components.Count == 0 || !ReplicaClientManager.ShouldIsolatePureCoopReplica ||
-            map != ReplicaClientManager.ActiveMap || !ReplicaClientManager.IsReplicaMap(map)) return;
+        if (data.Components.Count == 0 || !ReplicaClientManager.CurrentReplica(map) ||
+            (!ReplicaClientManager.ShouldIsolatePureCoopReplica &&
+             !UI.CoopAccess.IsManagingColony(ReplicaClientManager.ActiveSettlementKey))) return;
         foreach (var row in data.Components)
         {
             if (!ReplicaClientManager.TryResolveRemoteThing(row.Holder == 0 ? row.Id : row.Holder, out var local) ||
@@ -169,6 +165,8 @@ internal static class ComponentFields
         if (owner.Destroyed || owner.def == null || row.Slot >= owner.AllComps.Count) return;
         var comp = owner.AllComps[row.Slot];
         if (comp == null || comp.parent != owner) return;
+        if (RimSphereMod.Compat.HasBuildingSettings && owner is Building b)
+            BuildingSettingsBridge.Restore(b, comp, row);
         foreach (var rule in For(comp.GetType()))
         {
             if (Tag(rule.Schema, owner.def.defName) != row.Schema || row.Values.Length != rule.Fields.Length) continue;

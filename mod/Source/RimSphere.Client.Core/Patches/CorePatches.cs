@@ -215,7 +215,7 @@ public static class Patch_LockWorldParamsBanner
             Rect banner = new Rect(rect.x, rect.y + 42f, rect.width, 24f);
             GUI.color = new Color(0.55f, 0.9f, 1f);
             Widgets.Label(banner, RimSphereRuntime.ServerWorldNeedsSetup
-                ? "首个玩家创世模式：你设置的星球、叙事者与地图大小将作为本服统一世界。"
+                ? RimText.Get("首个玩家创世模式：你设置的星球、叙事者与地图大小将作为本服统一世界。")
                 : "RimSphere_WorldParamsLocked".Translate().ToString());
             GUI.color = Color.white;
         }
@@ -243,7 +243,7 @@ public static class Patch_EnforceServerMapSizeAfterAdvancedConfig
             if (Find.GameInitData.mapSize != wp.DefaultMapSize)
             {
                 Find.GameInitData.mapSize = wp.DefaultMapSize;
-                Messages.Message($"地图大小已由服务器锁定为 {wp.DefaultMapSize}x{wp.DefaultMapSize}。", MessageTypeDefOf.NeutralEvent, false);
+                Messages.Message(string.Format(RimText.Get("地图大小已由服务器锁定为 {0}x{1}。"), wp.DefaultMapSize, wp.DefaultMapSize), MessageTypeDefOf.NeutralEvent, false);
             }
         }
         catch

@@ -150,7 +150,10 @@ internal static class ReplicaTradeHost
     private static void Publish()
     {
         var window = Find.WindowStack?.WindowOfType<Dialog_Trade>();
-        if (window == null || !TradeSession.Active || TradeSession.deal == null ||
+        // An independent player can host their own colony while viewing a
+        // different one. Never relay a mirrored trade to their own visitors.
+        if (window == null || window is ReplicaTradeClient.ReplicaDialog || ReplicaTradeClient.IsReplicaSession ||
+            !TradeSession.Active || TradeSession.deal == null ||
             ReplicaHostSampler.ResolveHostedMap(_key) is not { } map ||
             ReplicaHostSampler.FriendlyStreamKey(map) != _key ||
             (TradeSession.playerNegotiator.Map is { } other && other != map))
@@ -186,11 +189,12 @@ internal static class ReplicaTradeHost
         }
     }
 
+    // Process trade requests against the host's stock.
     internal static string? Handle(Map map, RemoteCommandPacket cmd)
     {
         if (ReplicaHostSampler.FriendlyStreamKey(map) != cmd.SettlementKey ||
             !CoopAccess.TryGetMemberPermissions(cmd.SenderPlayerId, cmd.SettlementKey, out var grant) ||
-            !grant.HasFlag(ColonyPermissionFlags.View)) return "当前没有共管交易权限。";
+            !grant.HasFlag(ColonyPermissionFlags.View)) return RimText.Get("当前没有共管交易权限。");
         if (cmd.Label == "view")
         {
             if (cmd.SettlementKey != _key) Clear();
@@ -201,7 +205,7 @@ internal static class ReplicaTradeHost
             return null;
         }
         if (!cmd.MayControlHostPawns || !TradePanel.CanEdit(grant) || cmd.SettlementKey != _key ||
-            !Readers.Contains(cmd.SenderPlayerId)) return "需要房主开放小人控制和生产清单与禁用权限。";
+            !Readers.Contains(cmd.SenderPlayerId)) return RimText.Get("需要房主开放小人控制和生产清单与禁用权限。");
 
         // Publish a pending local change before testing the peer's revision, even while paused.
         Publish();
@@ -209,18 +213,18 @@ internal static class ReplicaTradeHost
         {
             if (_panel == null) Send(cmd.SenderPlayerId, null);
             else NeedCatalog.Add(cmd.SenderPlayerId);
-            return "交易内容已变化，请核对最新数量。";
+            return RimText.Get("交易内容已变化，请核对最新数量。");
         }
         if (!TradeSession.trader.CanTradeNow || TradeSession.playerNegotiator.Dead ||
             Find.WindowStack.Windows.Any(w => w != _dialog && w.layer == WindowLayer.Dialog &&
-                w.absorbInputAroundWindow)) return "交易暂不可操作，请先让房主处理其他对话框。";
+                w.absorbInputAroundWindow)) return RimText.Get("交易暂不可操作，请先让房主处理其他对话框。");
 
         if (cmd.Label == "count")
         {
             int i = cmd.PackedCells[0], count = cmd.PackedCells[1];
             var row = _lines[i];
             if (Describe(row) != _panel.Rows[i] || !row.CanAdjustTo(count).Accepted)
-                return "该商品已经变化，请重新核对。";
+                return RimText.Get("该商品已经变化，请重新核对。");
             row.AdjustTo(count);
             _deal.UpdateCurrencyCount();
             Changed(_dialog);
@@ -236,7 +240,7 @@ internal static class ReplicaTradeHost
         {
             var faction = TradeSession.trader.Faction;
             if (faction == null || faction.def.permanentEnemy || TradeSession.trader.TradeCurrency == TradeCurrency.Favor)
-                return "当前商人不支持切换赠礼模式。";
+                return RimText.Get("当前商人不支持切换赠礼模式。");
             TradeSession.giftMode = !TradeSession.giftMode;
             _deal.Reset();
             Recache(_dialog);
@@ -246,11 +250,11 @@ internal static class ReplicaTradeHost
         else
         {
             if (_panel.Gifts || !_deal.DoesTraderHaveEnoughSilver())
-                return "赠礼或商人白银不足时，请房主确认。";
+                return RimText.Get("赠礼或商人白银不足时，请房主确认。");
             for (int i = 0; i < _lines.Length; i++)
                 if (_lines[i].CountToTransfer != 0 && Describe(_lines[i]) != _panel.Rows[i])
-                    return "库存或价格已变化，请房主核对。";
-            if (!_deal.TryExecute(out bool traded)) return "交易未完成，请检查白银和交易条件。";
+                    return RimText.Get("库存或价格已变化，请房主核对。");
+            if (!_deal.TryExecute(out bool traded)) return RimText.Get("交易未完成，请检查白银和交易条件。");
             if (traded)
             {
                 SoundDefOf.ExecuteTrade.PlayOneShotOnCamera();

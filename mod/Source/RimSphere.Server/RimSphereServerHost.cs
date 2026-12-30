@@ -21,6 +21,8 @@ public sealed class ClientSession
     // successful registration on this connection establishes a hosted colony.
     internal sealed record HostedColony(string Key, bool Open, bool UnderRaid);
     internal volatile HostedColony? Hosting;
+    // Keep the registered home while visiting, without advertising it as a live target.
+    internal volatile bool VisitingAway;
     internal string PendingCoopKey = string.Empty;
     public string ApprovedCoopKey { get; set; } = string.Empty;
     internal readonly HashSet<string> SilentInspectKeys = new(StringComparer.OrdinalIgnoreCase);
@@ -30,7 +32,8 @@ public sealed class ClientSession
     internal void LeaveCoop()
     {
         CoopPermissions = ColonyPermissionFlags.None;
-        if (IsManaging(ApprovedCoopKey)) ActiveSettlementKey = string.Empty;
+        if (IsManaging(ApprovedCoopKey)) ActiveSettlementKey = Hosting?.Key ?? string.Empty;
+        VisitingAway = false;
         ApprovedCoopKey = string.Empty;
     }
     public bool IsManaging(string key) => !string.IsNullOrEmpty(key) &&
@@ -52,6 +55,7 @@ public sealed class ClientSession
     internal bool WorldPointerVisible;
     internal readonly TokenBucketRateLimiter WorldPointerRate = new(12, 3);
     internal readonly TokenBucketRateLimiter DeveloperRate = new(12, 15);
+    internal readonly TokenBucketRateLimiter ModActionRate = new(32, 64);
     internal bool SupportsCompactRoutes;
     internal readonly TokenBucketRateLimiter ViewportRate = new(16, 5);
     internal sealed record ViewSnapshot(string Key, string OwnerConnection, uint Id, ushort Total, int Next);
@@ -358,6 +362,7 @@ public sealed partial class RimSphereServerHost : IAsyncDisposable
         return true;
     }
 
+    // Collect a point-in-time view of connections and traffic.
     public ServerMetricsSnapshot GetMetricsSnapshot()
     {
         var settlements = Database.GetAllSettlements();
@@ -457,6 +462,7 @@ public sealed partial class RimSphereServerHost : IAsyncDisposable
                string.Equals(uri.Host, "localhost", StringComparison.OrdinalIgnoreCase);
     }
 
+    // Report the current room to the server directory.
     private async Task SendDirectoryPulseAsync(bool shuttingDown)
     {
         if (!shuttingDown && Config.AdvertiseToPublicDirectory)
@@ -553,6 +559,7 @@ public sealed partial class RimSphereServerHost : IAsyncDisposable
             Mode = s.Mode,
             Online = s.Connection.IsConnected,
             ActiveColonyKey = s.ActiveSettlementKey,
+            HostedHomeKey = s.VisitingAway ? "" : s.Hosting?.Key ?? "",
             PingMs = s.PingMs,
             Reputation = s.Reputation
         }).OrderBy(p => p.DisplayName, StringComparer.OrdinalIgnoreCase).ToList();
@@ -626,6 +633,7 @@ public sealed partial class RimSphereServerHost : IAsyncDisposable
                     PackageId = m.PackageId,
                     Name = m.Name,
                     Version = m.Version,
+                    ContentId = m.ContentId,
                     WorkshopId = m.WorkshopId,
                     Category = m.Category,
                     LoadOrderIndex = m.LoadOrderIndex
@@ -882,12 +890,15 @@ public sealed partial class RimSphereServerHost : IAsyncDisposable
             .ToList();
     }
 
+    // Propagate live policy changes to connected players.
     public (bool Ok, string Message) ApplyLiveConfigUpdate(ServerLiveConfigDto dto, string actorId)
     {
         if (dto == null) return (false, "配置数据为空。");
         string name = (dto.ServerName ?? string.Empty).Trim();
         if (name.Length is < 1 or > 64) return (false, "服务器名称长度须为 1~64 字符。");
         if (dto.MaxPlayers is < 1 or > 256) return (false, "最大人数须为 1~256。");
+        if (dto.HomeClock is not (null or "pause" or "normal" or "keep"))
+            return (false, "共管期间的自家速度只能选暂停、一倍或保持原速。");
 
         if (dto.EnablePublicDirectoryHost && dto.PublicDirectoryPort is < 1 or > 65535)
             return (false, "目录服务端口须为 1~65535。");
@@ -896,6 +907,7 @@ public sealed partial class RimSphereServerHost : IAsyncDisposable
 
         bool prevBlockDev = Config.BlockDevMode;
         bool prevAllowPvp = Config.AllowPvpWar;
+        string prevHomeClock = Config.HomeClock;
         Config.ServerName = name;
         Config.ServerDescription = PublicRoomListing.Text(dto.ServerDescription ?? string.Empty, PublicRoomListing.DescriptionLimit);
         Config.MaxPlayers = dto.MaxPlayers;
@@ -923,6 +935,7 @@ public sealed partial class RimSphereServerHost : IAsyncDisposable
         Config.NewColonyProtectionHours = Math.Clamp(dto.NewColonyProtectionHours, 0, 720);
         Config.WarPrepMinutes = Math.Clamp(dto.WarPrepMinutes, 0, 1440);
         Config.AllowPvpWar = dto.AllowPvpWar;
+        if (dto.HomeClock != null) Config.HomeClock = dto.HomeClock;
 
         string reqModMsg = "";
         if (dto.UpdateRequiredMods)
@@ -942,6 +955,8 @@ public sealed partial class RimSphereServerHost : IAsyncDisposable
             BroadcastDeveloperPolicy();
         if (prevAllowPvp != Config.AllowPvpWar)
             BroadcastPvpPolicy();
+        if (prevHomeClock != Config.HomeClock)
+            BroadcastSystemNotice("HOME_CLOCK", Config.HomeClock, isWarning: false);
 
         EnsureDirectoryServerState();
         TriggerDirectoryRefresh();
@@ -1018,7 +1033,7 @@ public sealed partial class RimSphereServerHost : IAsyncDisposable
         host = null;
         return _settlementOwners.TryGetValue(key, out var id) &&
                _sessionsByPlayerId.TryGetValue(id, out host) && host.Connection.IsConnected &&
-               host.Hosting is { } colony && StringComparer.OrdinalIgnoreCase.Equals(colony.Key, key);
+               !host.VisitingAway && host.Hosting is { } colony && StringComparer.OrdinalIgnoreCase.Equals(colony.Key, key);
     }
 
     // Database records are history. Do not expose yesterday's raid or open
@@ -1073,6 +1088,7 @@ public sealed partial class RimSphereServerHost : IAsyncDisposable
         }
     }
 
+    // Separate the initial handshake from authenticated traffic.
     private async Task HandleClientAsync(ClientSession session, CancellationToken ct)
     {
         long nextReport = Environment.TickCount64 + 15000, dropped = 0, combined = 0;
@@ -1183,6 +1199,7 @@ public sealed partial class RimSphereServerHost : IAsyncDisposable
         }
     }
 
+    // Validate identity, protocol and mod policy before admitting a player.
     private bool HandleHello(ClientSession session, HelloPacket hello)
     {
         bool strict = Config.StrictSaves;
@@ -1369,9 +1386,13 @@ public sealed partial class RimSphereServerHost : IAsyncDisposable
             ServerUnixTime = DateTimeOffset.UtcNow.ToUnixTimeSeconds()
         });
 
+        // Older servers send no policy. Independent clients start paused on each Welcome.
+        if (hello.RequestedMode == PlayMode.Independent && Config.HomeClock != "pause")
+            session.Connection.TryEnqueue(new ServerNoticePacket { Code = "HOME_CLOCK", Message = Config.HomeClock });
         lock (_streamChanges) session.Connection.TryEnqueue(CurrentSettlementList());
         session.Connection.TryEnqueue(new DiplomacyStatePacket { Pairs = Database.GetAllDiplomacyPairs() });
-        session.Connection.TryEnqueue(new ExchangeListPacket { Offers = Database.GetOpenExchangeOffers() });
+        session.Connection.TryEnqueue(new ExchangeListPacket { Offers = Database.GetOpenExchangeOffers(session.PlayerId) });
+        session.Connection.TryEnqueue(Database.GetLogisticsHistory(session.PlayerId));
         session.Connection.TryEnqueue(new RansomListPacket { Ransoms = Database.GetOpenRansomsForPlayer(session.PlayerId) });
         BroadcastPlayerList();
         if (session.Saves.Required) SendSaveStatus(session);
@@ -1381,37 +1402,30 @@ public sealed partial class RimSphereServerHost : IAsyncDisposable
 
     private void ResumeDeliveries(ClientSession session)
     {
+        if (session.Mode == PlayMode.PureCoop || !IsCurrentSession(session) ||
+            session.Saves.DeferDeliveries || (Config.StrictSaves && !session.Saves.Ready)) return;
         HandleReconnectDuringWarBattle(session);
 
         // Flush any pending revoked duplicate-pawn notices for this host.
-        var revocations = Database.ConsumePendingRevocations(session.PlayerId);
+        var revocations = Database.PendingRevocations(session.PlayerId);
         foreach (var group in revocations.GroupBy(r => r.SettlementKey, StringComparer.OrdinalIgnoreCase))
+        foreach (var batch in group.Chunk(128))
         {
             session.Connection.TryEnqueue(new PawnRevokedPacket
             {
                 SettlementKey = group.Key,
-                PawnUids = group.Select(x => x.PawnUid).ToList(),
-                Reason = group.First().Reason
+                PawnUids = batch.Select(x => x.PawnUid).ToList(),
+                Reason = batch[0].Reason
             });
         }
 
         // Deliver any queued offline mailbox transfers.
         foreach (var pending in Database.GetPendingDeliveriesFor(session.PlayerId))
-        {
-            session.Connection.TryEnqueue(new TransferDeliverPacket
-            {
-                TransferId = pending.TransferId,
-                Kind = pending.Kind,
-                FromPlayerId = pending.FromPlayerId,
-                FromPlayerName = pending.FromPlayerName,
-                Summary = pending.Summary,
-                PawnUids = pending.PawnUids,
-                PayloadBlob = pending.PayloadBlob
-            });
-        }
-
+            DeliverRecord(session.PlayerId, pending, resume: true);
+        RefreshHistory(session.PlayerId);
     }
 
+    // Dispatch using the identity bound to this connection.
     private void DispatchAuthenticatedPacket(ClientSession session, IPacket packet)
     {
         if (packet is LandPacket land)
@@ -1424,6 +1438,13 @@ public sealed partial class RimSphereServerHost : IAsyncDisposable
             if (session.Saves.Required) HandleManagedSave(session,save);
             return;
         }
+        // A policy change after the original debit cannot turn an accepted
+        // shipment into a new rejection (and a second local refund).
+        if (packet is TransferPreparePacket retry && Database.ExistingTransfer(session.PlayerId, retry) is { } receipt)
+        {
+            session.Connection.TryEnqueue(receipt);
+            return;
+        }
         if (Config.StrictSaves && BlockedBySavePolicy(session, packet)) return;
         switch (packet)
         {
@@ -1434,8 +1455,21 @@ public sealed partial class RimSphereServerHost : IAsyncDisposable
             case ColonyStatsHeartbeatPacket hb:
                 lock (_streamChanges)
                 {
-                    if (!TryGetLiveHost(hb.SettlementKey, out var reporting) || reporting != session ||
+                    if (session.Hosting?.Key != hb.SettlementKey || !IsCurrentSession(session) ||
                         !Database.UpdateSettlementHeartbeat(session.PlayerId, hb, out bool rollback)) break;
+                    // Ignore stale heartbeats from before an approval or a previous visit.
+                    if (session.IsManaging(hb.VisitingKey) && session.VisitingAway == hb.AtHome)
+                    {
+                        if (!hb.AtHome && _activeBattles.Values.Any(b => b.SettlementKey == hb.SettlementKey))
+                        {
+                            session.Connection.TryEnqueue(new ServerNoticePacket { Code = "DEFEND_HOME",
+                                Message = "基地正在遭受玩家进攻，请先完成防守。", IsWarning = true });
+                            break;
+                        }
+                        if (!hb.AtHome) CloseHomeViewers(session, session.Hosting);
+                        session.VisitingAway = !hb.AtHome;
+                        BroadcastPlayerList();
+                    }
                     session.Hosting = new(hb.SettlementKey, hb.CoopOpen, hb.UnderRaid);
                     if (rollback)
                     {
@@ -1478,7 +1512,7 @@ public sealed partial class RimSphereServerHost : IAsyncDisposable
                 break;
 
             case PawnReturnRequestPacket retReq:
-                HandlePawnReturnRequest(session, retReq);
+                lock (_streamChanges) HandlePawnReturnRequest(session, retReq);
                 break;
 
             case SupportControlPacket supCtrl:
@@ -1543,7 +1577,7 @@ public sealed partial class RimSphereServerHost : IAsyncDisposable
                 break;
 
             case WarAttackRequestPacket warAtk:
-                HandleWarAttackRequest(session, warAtk);
+                lock (_streamChanges) HandleWarAttackRequest(session, warAtk);
                 break;
 
             case WarRetreatRequestPacket warRetreat:
@@ -1589,7 +1623,7 @@ public sealed partial class RimSphereServerHost : IAsyncDisposable
                 break;
 
             case TransferAckPacket ack:
-                Database.AckTransfer(ack.TransferId, session.PlayerId, ack.Accepted);
+                HandleTransferAck(session, ack);
                 break;
 
             case RaidHelpAlertPacket raid:
@@ -1635,7 +1669,8 @@ public sealed partial class RimSphereServerHost : IAsyncDisposable
         {
             if (!peer.IsManaging(key) || !peer.Motion.Matches(key) ||
                 !ReplicaRouter.HasViewer(key, id) || IsAttacker(key, id)) return false;
-            if (!_motion.IsActive(connection)) return peer.Motion.CanSkipDuplicate(delta, false);
+            if (!_motion.IsActive(connection) || !peer.Motion.AllowPreview(delta))
+                return peer.Motion.CanSkipDuplicate(delta, false);
             bool sent;
             if (peer.SupportsWalkRoutes)
             {
@@ -1679,6 +1714,7 @@ public sealed partial class RimSphereServerHost : IAsyncDisposable
                 _sessionsByPlayerId.TryGetValue(viewer, out var session) ? session.Connection : null;
     }
 
+    // Bind the settlement to its owner and world tile.
     private void RegisterColony(ClientSession session, SettlementRegisterPacket reg, IReadOnlyList<LandClaim>? homes = null)
     {
         lock (_streamChanges)
@@ -1747,7 +1783,7 @@ public sealed partial class RimSphereServerHost : IAsyncDisposable
             }
             _settlementOwners[row.SettlementKey] = session.PlayerId;
             session.Hosting = new(row.SettlementKey, row.CoopOpen, session.Hosting?.UnderRaid == true);
-            session.ActiveSettlementKey = row.SettlementKey;
+            if (!session.IsManaging(session.ApprovedCoopKey)) session.ActiveSettlementKey = row.SettlementKey;
             if (session.Saves.DeferDeliveries)
             {
                 session.Saves.DeferDeliveries = false;
@@ -1783,6 +1819,14 @@ public sealed partial class RimSphereServerHost : IAsyncDisposable
     private void RetireColony(ClientSession host)
     {
         if (host.Hosting is not { } colony) return;
+        CloseHomeViewers(host, colony);
+        host.Hosting = null;
+        host.VisitingAway = false;
+        host.ActiveSettlementKey = string.Empty;
+    }
+
+    private void CloseHomeViewers(ClientSession host, ClientSession.HostedColony colony)
+    {
         foreach (var peer in _sessionsByPlayerId.Values)
         {
             if (!StringComparer.OrdinalIgnoreCase.Equals(peer.PendingCoopKey, colony.Key)) continue;
@@ -1808,8 +1852,6 @@ public sealed partial class RimSphereServerHost : IAsyncDisposable
             }
             StopViewing(colony.Key, id);
         }
-        host.Hosting = null;
-        host.ActiveSettlementKey = string.Empty;
     }
 
     private void DropSessionViews(ClientSession session)
@@ -1925,6 +1967,7 @@ public sealed partial class RimSphereServerHost : IAsyncDisposable
                 RelaySelection(viewer, new CoopSelectionPacket { SettlementKey = unsub.TargetSettlementKey });
                 viewer.LeaveCoop();
                 BroadcastPlayerList();
+                BroadcastSettlementList();
             }
             StopViewing(unsub.TargetSettlementKey, viewer.PlayerId);
         }
@@ -1952,6 +1995,7 @@ public sealed partial class RimSphereServerHost : IAsyncDisposable
         }
     }
 
+    // Route snapshot fragments to the requested viewer.
     private void HandleReplicaSnapshotChunk(ClientSession sender, ReplicaSnapshotChunkPacket chunk)
     {
         // Only the settlement owner is allowed to push snapshots for their settlement.
@@ -2116,10 +2160,11 @@ public sealed partial class RimSphereServerHost : IAsyncDisposable
                 ended++;
             }
         }
-        if (ended > 0) BroadcastPlayerList();
+        if (ended > 0) { BroadcastPlayerList(); BroadcastSettlementList(); }
         return ended;
     }
 
+    // Look up the owner before forwarding the access request.
     private void HandleCoopJoinRequest(ClientSession requester, CoopJoinRequestPacket req)
     {
         lock (_streamChanges)
@@ -2211,6 +2256,7 @@ public sealed partial class RimSphereServerHost : IAsyncDisposable
         }
     }
 
+    // Apply the owner's decision to the pending session.
     private void HandleCoopJoinDecision(ClientSession host, CoopJoinDecisionPacket dec)
     {
         lock (_streamChanges)
@@ -2221,6 +2267,12 @@ public sealed partial class RimSphereServerHost : IAsyncDisposable
                 !StringComparer.OrdinalIgnoreCase.Equals(requester.PendingCoopKey, dec.TargetSettlementKey)) return;
             requester.PendingCoopKey = string.Empty;
             bool hostRejected = !dec.Approved;
+            if (dec.Approved && requester.Hosting is { } home &&
+                _activeBattles.Values.Any(b => b.SettlementKey == home.Key))
+            {
+                dec.Approved = false;
+                dec.Reason = "你的基地正在遭受玩家进攻，请先完成防守。";
+            }
             if (dec.Approved && CoopModMismatch(host, requester) is { } mismatch)
             {
                 dec.Approved = false;
@@ -2251,13 +2303,14 @@ public sealed partial class RimSphereServerHost : IAsyncDisposable
             requester.Connection.TryEnqueue(dec);
             if (dec.Approved)
             {
-                if (requester.Hosting != null)
-                {
-                    RetireColony(requester);
-                    BroadcastSettlementList();
-                }
                 if (!string.IsNullOrEmpty(requester.ApprovedCoopKey) && !requester.IsManaging(dec.TargetSettlementKey))
                     StopViewing(requester.ApprovedCoopKey, requester.PlayerId);
+                if (requester.Hosting is { } registeredHome)
+                {
+                    CloseHomeViewers(requester, registeredHome);
+                    requester.VisitingAway = true;
+                    BroadcastSettlementList();
+                }
                 requester.ActiveSettlementKey = dec.TargetSettlementKey;
                 requester.ApprovedCoopKey = dec.TargetSettlementKey;
                 requester.CoopPermissions = dec.GrantedPermissions;
@@ -2299,7 +2352,7 @@ public sealed partial class RimSphereServerHost : IAsyncDisposable
                 host.Connection.TryEnqueue(effective);
             }
         }
-        if (revoked) BroadcastPlayerList();
+        if (revoked) { BroadcastPlayerList(); BroadcastSettlementList(); }
     }
 
     private bool CanUseDeveloperTools(ClientSession peer) => !Config.BlockDevMode || peer.Role >= PlayerRole.Admin;
@@ -2379,6 +2432,7 @@ public sealed partial class RimSphereServerHost : IAsyncDisposable
         }
     }
 
+    // Check the viewer's permissions before forwarding input.
     private void RelayCommand(ClientSession sender, RemoteCommandPacket cmd)
     {
         if (!TryGetLiveHost(cmd.SettlementKey, out var host))
@@ -2417,6 +2471,7 @@ public sealed partial class RimSphereServerHost : IAsyncDisposable
                (!member || Database.HasActivePawnsAtSettlement(sender.PlayerId, cmd.SettlementKey))))
             : member && HasPermissionForCommand(perms, cmd));
         if (host == sender || !authorized || (cmd.IsDeveloperAction && !sender.DeveloperRate.TryConsume()) ||
+            (cmd.Kind == RemoteCommandKind.ModAction && !sender.ModActionRate.TryConsume()) ||
             (cmd.Kind == RemoteCommandKind.EditTravel &&
                 (!sender.TravelReady || !host.TravelReady || !TravelStatePacket.ValidOrder(cmd))) ||
             (cmd.Kind is RemoteCommandKind.QueryComponents or RemoteCommandKind.EditComponent &&
@@ -2467,6 +2522,7 @@ public sealed partial class RimSphereServerHost : IAsyncDisposable
         }
     }
 
+    // Validate both parties before changing diplomatic relations.
     private void HandleDiplomacyAction(ClientSession session, DiplomacyActionPacket dip)
     {
         if (session.Mode == PlayMode.PureCoop && dip.Action != DiplomacyActionKind.DeclareWar)
@@ -2537,7 +2593,7 @@ public sealed partial class RimSphereServerHost : IAsyncDisposable
                             membershipChanged = true;
                         StopViewing(key, visitor);
                     }
-                    if (membershipChanged) BroadcastPlayerList();
+                    if (membershipChanged) { BroadcastPlayerList(); BroadcastSettlementList(); }
                 }
             }
             EncodedFrame frame = FrameCodec.Encode(new DiplomacyStatePacket { Pairs = Database.GetAllDiplomacyPairs() });
@@ -2548,11 +2604,17 @@ public sealed partial class RimSphereServerHost : IAsyncDisposable
 
     private void HandleExchangePost(ClientSession session, ExchangePostPacket post)
     {
+        if (session.Mode == PlayMode.PureCoop)
+        {
+            session.Connection.TryEnqueue(Database.DenyExchange(session.PlayerId, post, "请从自己的殖民地挂单。"));
+            return;
+        }
         var (ok, offerId, msg) = Database.TryPostExchangeOffer(
             session.PlayerId, session.DisplayName, post, Config.MaxOpenOffersPerPlayer, Config.MaxTransferMarketValue);
 
         session.Connection.TryEnqueue(new ExchangeActionResultPacket
         {
+            ClientNonce = post.ClientNonce,
             Success = ok,
             OfferId = offerId,
             Message = msg
@@ -2563,10 +2625,17 @@ public sealed partial class RimSphereServerHost : IAsyncDisposable
 
     private void HandleExchangeBuy(ClientSession session, ExchangeBuyPacket buy)
     {
-        ExchangeBuyOutcome outcome = Database.TryBuyExchangeOffer(session.PlayerId, session.DisplayName, buy.OfferId, buy.ClientNonce);
+        if (session.Mode == PlayMode.PureCoop)
+        {
+            session.Connection.TryEnqueue(Database.DenyExchange(session.PlayerId, buy, "请从自己的殖民地购买。"));
+            return;
+        }
+        ExchangeBuyOutcome outcome = Database.TryBuyExchangeOffer(session.PlayerId, session.DisplayName,
+            buy.OfferId, buy.ClientNonce, buy.PriceSilver);
 
         session.Connection.TryEnqueue(new ExchangeActionResultPacket
         {
+            ClientNonce = buy.ClientNonce,
             Success = outcome.Success,
             OfferId = buy.OfferId,
             Message = outcome.Message,
@@ -2577,8 +2646,7 @@ public sealed partial class RimSphereServerHost : IAsyncDisposable
         {
             if (outcome.BuyerDelivery != null)
                 DeliverRecord(session.PlayerId, outcome.BuyerDelivery);
-            if (outcome.SellerSilverDelivery != null)
-                DeliverRecord(outcome.SellerPlayerId, outcome.SellerSilverDelivery);
+            RefreshHistory(session.PlayerId, outcome.SellerPlayerId);
             BroadcastExchangeList();
         }
     }
@@ -2596,48 +2664,60 @@ public sealed partial class RimSphereServerHost : IAsyncDisposable
         if (ok)
         {
             if (retDelivery != null) DeliverRecord(session.PlayerId, retDelivery);
+            RefreshHistory(session.PlayerId);
             BroadcastExchangeList();
         }
     }
 
     private void HandlePawnReturnRequest(ClientSession caller, PawnReturnRequestPacket req)
     {
-        if (!_settlementOwners.TryGetValue(req.SettlementKey, out string? hostPlayerId))
+        if (!IsCurrentSession(caller)) return;
+        void Deny(string message, string code = "RECALL_ERR") => caller.Connection.TryEnqueue(
+            new ServerNoticePacket { Code = code, Message = message, IsWarning = true });
+
+        // A disconnected settlement still has an owner in the persistent land registry.
+        var hostPlayerId = Database.RecallHost(req.SettlementKey);
+        if (hostPlayerId == null || caller.Mode != PlayMode.Independent || caller.PlayerId == hostPlayerId)
         {
-            caller.Connection.TryEnqueue(new ServerNoticePacket { Code = "RECALL_ERR", Message = "Target settlement not found.", IsWarning = true });
+            Deny("无法确认召回目标的殖民地归属。");
             return;
         }
 
-        if (_sessionsByPlayerId.TryGetValue(hostPlayerId, out var hostSession))
+        bool online = _sessionsByPlayerId.TryGetValue(hostPlayerId, out var host) && IsCurrentSession(host);
+        var (hosted, released) = Database.AuthorizeReturn(caller.PlayerId, hostPlayerId, req, !online);
+        if (released.Count > 0)
         {
-            // Host is online: stamp caller identity authoritatively and forward live return request.
-            req.OwnerPlayerId = caller.PlayerId;
-            hostSession.Connection.TryEnqueue(req);
-            return;
-        }
-
-        if (req.IsEmergencyOfflineRecall)
-        {
-            // Host is offline: unlock pawns back to Home and record revocation so host deletes old copies upon next login!
-            var recalled = Database.EmergencyRecallAndQueueRevocations(
-                caller.PlayerId, hostPlayerId, req.SettlementKey, req.PawnUids, "Owner triggered emergency offline recall.");
-
+            caller.Connection.TryEnqueue(new PawnReturnRequestPacket
+            {
+                OwnerPlayerId = caller.PlayerId, SettlementKey = req.SettlementKey,
+                IsEmergencyOfflineRecall = true, PawnUids = released
+            });
             caller.Connection.TryEnqueue(new ServerNoticePacket
             {
                 Code = "EMERGENCY_RECALL_OK",
-                Message = recalled.Count > 0
-                    ? $"Emergency recall succeeded for {recalled.Count} pawn(s); remote host copies marked for automatic revocation."
-                    : "小人状态已解锁，可安全在本地恢复归队。",
-                IsWarning = false
+                Message = $"已批准紧急召回 {released.Count} 人，对方上线后将清理原有副本。"
             });
+        }
+        if (hosted.Count == 0)
+        {
+            if (released.Count == 0) Deny("该据点没有可召回的人物。仍在托管或返程中的人物请等待签收。");
             return;
         }
-
-        caller.Connection.TryEnqueue(new ServerNoticePacket
+        if (!online)
         {
-            Code = "HOST_OFFLINE_RECALL",
-            Message = "Host is currently offline. Wait for them to come online, or use Emergency Offline Recall.",
-            IsWarning = true
+            Deny("对方已离线，请等待其上线或使用紧急召回。", "HOST_OFFLINE_RECALL");
+            return;
+        }
+        if (host?.Mode != PlayMode.Independent || host.Hosting?.Key != req.SettlementKey ||
+            host.Saves.DeferDeliveries || (Config.StrictSaves && !host.Saves.Ready))
+        {
+            Deny("对方在线，但尚未载入受派遣的殖民地，请稍后再试。");
+            return;
+        }
+        host.Connection.TryEnqueue(new PawnReturnRequestPacket
+        {
+            OwnerPlayerId = caller.PlayerId, SettlementKey = req.SettlementKey,
+            IsEmergencyOfflineRecall = false, PawnUids = hosted
         });
     }
 
@@ -2656,11 +2736,13 @@ public sealed partial class RimSphereServerHost : IAsyncDisposable
         host.Connection.TryEnqueue(pkt);
     }
 
-    private void DeliverRecord(string targetPlayerId, PendingDeliveryRecord rec)
+    private void DeliverRecord(string targetPlayerId, PendingDeliveryRecord rec, bool resume = false)
     {
         if (!_sessionsByPlayerId.TryGetValue(targetPlayerId, out var recipient) ||
+            recipient.Mode == PlayMode.PureCoop ||
             (Config.StrictSaves && !recipient.Saves.Ready) || recipient.Saves.DeferDeliveries) return;
 
+        if (!Database.BeginDelivery(rec.TransferId, targetPlayerId, resume)) return;
         recipient.Connection.TryEnqueue(new TransferDeliverPacket
         {
             TransferId = rec.TransferId,
@@ -2670,19 +2752,51 @@ public sealed partial class RimSphereServerHost : IAsyncDisposable
             Summary = rec.Summary,
             PawnUids = rec.PawnUids,
             PayloadBlob = rec.PayloadBlob,
+            TargetSettlementKey = rec.TargetSettlementKey,
             HostCanControl = rec.HostCanControl
         });
     }
 
     private void BroadcastExchangeList()
     {
-        EncodedFrame frame = FrameCodec.Encode(new ExchangeListPacket { Offers = Database.GetOpenExchangeOffers() });
         foreach (var peer in _sessionsByPlayerId.Values)
-            peer.Connection.TryEnqueueEncoded(frame);
+            peer.Connection.TryEnqueue(new ExchangeListPacket { Offers = Database.GetOpenExchangeOffers(peer.PlayerId) });
+    }
+
+    private void RefreshHistory(params string[] players)
+    {
+        foreach (string player in players.Distinct(StringComparer.OrdinalIgnoreCase))
+            if (_sessionsByPlayerId.TryGetValue(player, out var peer))
+                peer.Connection.TryEnqueue(Database.GetLogisticsHistory(peer.PlayerId));
+    }
+
+    private void HandleTransferAck(ClientSession receiver, TransferAckPacket ack)
+    {
+        if (!IsCurrentSession(receiver) || receiver.Mode == PlayMode.PureCoop) return;
+        var decision = Database.ResolveDelivery(ack.TransferId, receiver.PlayerId, ack.Accepted, requireDispatched: true);
+        if (decision != null) PublishDeliveryDecision(decision);
+    }
+
+    internal bool TryAbortUndispatched(string transferId)
+    {
+        var decision = Database.AbortUndispatched(transferId, "Aborted via admin command");
+        if (decision == null) return false;
+        PublishDeliveryDecision(decision);
+        return true;
+    }
+
+    private void PublishDeliveryDecision(ServerDatabase.DeliveryAck decision)
+    {
+        if (decision.Result != null && _sessionsByPlayerId.TryGetValue(decision.Sender, out var sender))
+            sender.Connection.TryEnqueue(decision.Result);
+        foreach (var (target, next) in decision.FollowUps)
+            DeliverRecord(target, next);
+        RefreshHistory(decision.Receiver, decision.Sender);
     }
 
     private static bool HasPermissionForCommand(ColonyPermissionFlags perms, RemoteCommandPacket cmd) => cmd.Kind switch
     {
+        RemoteCommandKind.ModAction => ModSync.Valid(cmd) && ModSync.Allowed(perms, (ModTarget)cmd.Rotation),
         RemoteCommandKind.DeveloperSpawn or RemoteCommandKind.DeveloperNeed or RemoteCommandKind.DeveloperBuild or
             RemoteCommandKind.GodHandMove => perms.HasFlag(ColonyPermissionFlags.DeveloperTools) && cmd.ValidDeveloperAction(),
         RemoteCommandKind.RefreshColonyPanels when TradePanel.IsRequest(cmd) && cmd.Label != "view" =>
@@ -2761,8 +2875,9 @@ public sealed partial class RimSphereServerHost : IAsyncDisposable
         return coordinates ? ReplicaPositionMode.FullRateWithRoutes : ReplicaPositionMode.AdaptiveRoutes;
     }
 
-    // ==================== M3 ONLINE PVP WAR ARBITRATION & ANTI-COMBAT-LOG ====================
+    // Battle arbitration and disconnect handling
 
+    // Check the defending colony and active battle state.
     private void HandleWarAttackRequest(ClientSession attacker, WarAttackRequestPacket req)
     {
         if (!Config.AllowPvpWar)
@@ -2779,11 +2894,14 @@ public sealed partial class RimSphereServerHost : IAsyncDisposable
             return;
         }
 
-        if (!TryGetLiveHost(req.TargetSettlementKey, out var defender))
+        if (!TryGetLiveHost(req.TargetSettlementKey, out var defender) || defender.Hosting is not { } home)
         {
             SendWarRejected(attacker, req.ClientNonce, "Target defender is offline (offline anti-grief protection active).");
             return;
         }
+        // Routing accepts case variants. Protection, escrow, and the defense lock
+        // must all use the same key that the defender registered.
+        req.TargetSettlementKey = home.Key;
 
         // 2. Global PvP mode is the sole hostility gate; block co-managing or friendly support abuse.
         if (attacker.IsManaging(req.TargetSettlementKey))
@@ -2832,7 +2950,7 @@ public sealed partial class RimSphereServerHost : IAsyncDisposable
             Reason = escrow.Reason
         });
 
-        if (!escrow.Ok) return;
+        if (!escrow.Ok || !Database.BeginDelivery(escrow.TransferId, defenderId)) return;
 
         // 5. Launch authoritative WarBattleSession + Fog-of-War Clipped stream!
         string battleId = "war_" + Guid.NewGuid().ToString("N")[..10];
@@ -2850,6 +2968,7 @@ public sealed partial class RimSphereServerHost : IAsyncDisposable
         {
             TransferId = escrow.TransferId,
             Kind = TransferKind.WarAttackPawns,
+            TargetSettlementKey = req.TargetSettlementKey,
             FromPlayerId = attacker.PlayerId,
             FromPlayerName = attacker.DisplayName,
             Summary = req.Summary,
@@ -2906,6 +3025,8 @@ public sealed partial class RimSphereServerHost : IAsyncDisposable
             battle.Phase = report.FinalPhase;
         }
 
+        report.DeadPawnUids = report.DeadPawnUids.Intersect(battle.AttackingPawnUids).ToList();
+        report.CapturedPawnUids = report.CapturedPawnUids.Intersect(battle.AttackingPawnUids).ToList();
         if (report.DeadPawnUids.Count > 0)
             Database.ReleaseSettledWarPawns(battle.AttackerPlayerId, report.DeadPawnUids);
 
@@ -3035,7 +3156,7 @@ public sealed partial class RimSphereServerHost : IAsyncDisposable
         if (_sessionsByPlayerId.TryGetValue(battle.DefenderPlayerId, out var d)) d.Connection.TryEnqueue(pkt);
     }
 
-    // ==================== PRISONER RANSOMS ====================
+    // Prisoner ransoms
 
     private void HandleRansomAction(ClientSession caller, RansomActionPacket pkt)
     {
@@ -3063,6 +3184,7 @@ public sealed partial class RimSphereServerHost : IAsyncDisposable
                 {
                     if (outcome.OwnerPawnDelivery != null) DeliverRecord(outcome.OwnerPlayerId, outcome.OwnerPawnDelivery);
                     if (outcome.CaptorSilverDelivery != null) DeliverRecord(outcome.CaptorPlayerId, outcome.CaptorSilverDelivery);
+                    RefreshHistory(outcome.CaptorPlayerId, outcome.OwnerPlayerId);
                     PushRansomLists(outcome.CaptorPlayerId, outcome.OwnerPlayerId);
                 }
                 break;
@@ -3078,7 +3200,7 @@ public sealed partial class RimSphereServerHost : IAsyncDisposable
         }
     }
 
-    // ==================== ADVANCED REMOTE CO-OP LOGISTICS ====================
+    // Remote logistics
 
     private bool CanManageLogistics(ClientSession caller, string key) =>
         IsCurrentMember(caller, key) && caller.CoopPermissions.HasAnyLogisticsPermission();
@@ -3225,15 +3347,15 @@ public sealed partial class RimSphereServerHost : IAsyncDisposable
 
     private void HandleTransferPrepare(ClientSession session, TransferPreparePacket prep)
     {
-        if (session.Mode == PlayMode.PureCoop)
+        string? reject = session.Mode == PlayMode.PureCoop ? "纯共管模式无独立殖民地，无法派遣或转移小人。"
+            : prep.Kind == TransferKind.WarAttackPawns ? "进攻必须通过战争请求。"
+            : prep.Kind == TransferKind.GiftItems && !Database.RegisteredRecipient(prep.TargetPlayerId) ? "收件玩家不存在。"
+            : prep.Kind is TransferKind.VisitSupportPawns or TransferKind.RaidReinforcePawns &&
+              (!TryGetLiveHost(prep.TargetSettlementKey, out var host) || host.PlayerId != prep.TargetPlayerId || host == session)
+                ? "接收支援的殖民地未在线或归属不符。" : null;
+        if (reject != null)
         {
-            session.Connection.TryEnqueue(new TransferResultPacket
-            {
-                ClientNonce = prep.ClientNonce,
-                TransferId = string.Empty,
-                State = TransferState.Rejected,
-                Reason = "纯共管模式无独立殖民地，无法派遣或转移小人。"
-            });
+            session.Connection.TryEnqueue(Database.DenyTransfer(session.PlayerId, prep, reject));
             return;
         }
 
@@ -3243,6 +3365,11 @@ public sealed partial class RimSphereServerHost : IAsyncDisposable
             prep,
             Config.MaxTransferMarketValue);
 
+        if (res.State == TransferState.Rejected)
+        {
+            session.Connection.TryEnqueue(Database.DenyTransfer(session.PlayerId, prep, res.Reason));
+            return;
+        }
         session.Connection.TryEnqueue(new TransferResultPacket
         {
             ClientNonce = prep.ClientNonce,
@@ -3251,20 +3378,12 @@ public sealed partial class RimSphereServerHost : IAsyncDisposable
             Reason = res.Reason
         });
 
-        if (res.Ok && _sessionsByPlayerId.TryGetValue(prep.TargetPlayerId, out var recipient) &&
-            !recipient.Saves.DeferDeliveries && (!Config.StrictSaves || recipient.Saves.Ready))
+        if (res.Ok)
         {
-            recipient.Connection.TryEnqueue(new TransferDeliverPacket
-            {
-                TransferId = res.TransferId,
-                Kind = prep.Kind,
-                FromPlayerId = session.PlayerId,
-                FromPlayerName = session.DisplayName,
-                Summary = prep.Summary,
-                PawnUids = prep.PawnUids,
-                PayloadBlob = prep.PayloadBlob,
-                HostCanControl = prep.HostCanControl
-            });
+            DeliverRecord(prep.TargetPlayerId, new(res.TransferId, prep.Kind, session.PlayerId,
+                session.DisplayName, prep.Summary, prep.PawnUids, prep.PayloadBlob,
+                prep.HostCanControl, prep.TargetSettlementKey));
+            RefreshHistory(session.PlayerId, prep.TargetPlayerId);
         }
     }
 

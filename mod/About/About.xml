@@ -3,23 +3,19 @@
   <name>星环共境 / RimSphere</name>
   <author>RimSphere Team</author>
   <packageId>rimsphere.multiplayer</packageId>
-  <modVersion>0.1.4</modVersion>
+  <modVersion>0.1.9</modVersion>
   <supportedVersions>
     <li>1.7</li>
   </supportedVersions>
-  <description>喊上朋友，一起经营同一座殖民地。一个人安排春耕和伙食，另一个人规划新房、分配工作。袭击来了，就一起征召小人守家。
+  <description>Run a colony with friends or settle different tiles on the same planet. Share the work, trade supplies and call for help during raids.
 
-一起改生产清单、划农田和仓库、给小人换装备、安排治疗。守家时，一个人带队找掩体，另一个人给炮塔指定目标。装了 Combat Extended 的朋友还可以一起选弹药、看谁被压制。
+Load a save, open RimSphere and start a server. Friends can request access from the main menu. The host controls time, saves and permissions.
 
-想各玩各的，也可以在同一颗星球上分别建家，随时聊天、互相支援。
+和朋友一起管理同一座殖民地，或在同一颗星球上各自建家。分配工作、交换物资，遇到袭击时派兵支援。
 
-一起玩现有存档
-房主读档后打开「星环共境」，点击「开启服务端」，再把「共管」设为「已开放」。
-好友从主菜单进入「星环共境联机」，找到房间或填写房主地址，选择「加入他人殖民地」。房主同意后就能进来。
+房主读档后点开底部「星环共境」，选择「开启服务端」并开放共管。好友从主菜单加入。房主负责时间、存档和权限。
 
-地图上不同颜色的选框和名字能告诉你队友正在看什么。游戏速度由房主控制，存档也由房主保存。
-
-开玩前请备份存档，确保大家的游戏、星环共境和影响玩法的模组版本一致。遇到版本或内容不同的提示，请先核对列出的模组。部分模组的专属按钮和效果可能只有房主能用。</description>
+RimWorld 1.7 · Harmony · Back up saves before playing. 联机前请备份存档并核对游戏与模组版本。</description>
   <modDependencies>
     <li>
       <packageId>brrainz.harmony</packageId>

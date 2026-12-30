@@ -10,6 +10,7 @@ internal sealed class SaveSession
     internal bool Required;
     internal bool DeferDeliveries;
     internal volatile bool Ready;
+    internal volatile bool NoSaveYet;
     internal long Version, LastTick, UploadFloor;
     internal long ChallengeVersion;
     internal string ChallengeDigest = "";
@@ -61,6 +62,7 @@ public sealed partial class RimSphereServerHost
         lock (_streamChanges)
         {
             var head = Database.SaveVersions(session.PlayerId).FirstOrDefault();
+            session.Saves.NoSaveYet = head == null;
             if (head == null)
             {
                 session.Saves.ClearChallenge();
@@ -181,6 +183,11 @@ public sealed partial class RimSphereServerHost
         if (packet is ChatSendPacket or AdminCommandPacket) return false;
         var state = session.Saves;
         if (!_sessionsByPlayerId.TryGetValue(session.PlayerId, out var current) || current != session) return true;
+        // A first-time player has to pick a site before a save can exist. Allow
+        // just the ephemeral pointer after joining the land directory. The relay
+        // still authenticates the sender, validates coordinates and rate-limits.
+        if (packet is WorldPointerPacket && state.Required && state.NoSaveYet && state.Upload == null &&
+            session.Mode == PlayMode.Independent && session.WantsLand && session.Hosting == null) return false;
         if (state.Required && state.Ready && packet is ColonyStatsHeartbeatPacket stats && session.Hosting?.Key == stats.SettlementKey)
         {
             if (stats.SaveTicksGame < state.LastTick - 600)
@@ -194,27 +201,32 @@ public sealed partial class RimSphereServerHost
             packet is SettlementRegisterPacket or ColonyStatsHeartbeatPacket or TransferPreparePacket or TransferAckPacket
                 or ExchangePostPacket or ExchangeBuyPacket or ExchangeCancelPacket or PawnReturnRequestPacket
                 or WarAttackRequestPacket or WarSettlementReportPacket or RansomActionPacket or RaidHelpAlertPacket;
+        // Offline mail is safe for approved saves only. A held or pending save is
+        // never a valid fallback, and visitors or fighters still need a live host.
+        bool ReadyOrApproved(string id) =>
+            _sessionsByPlayerId.TryGetValue(id, out var peer) && peer.Saves.Ready ||
+            Database.SaveVersions(id).FirstOrDefault() is { Approved: true, Held: false };
         if (!blocked && packet is TransferPreparePacket send)
-            blocked = !_sessionsByPlayerId.TryGetValue(send.TargetPlayerId, out var other) || !other.Saves.Ready;
-        int refund = 0;
-        if (packet is ExchangeBuyPacket buy)
+            blocked = send.Kind is TransferKind.GiftItems or TransferKind.PawnReturn
+                ? !ReadyOrApproved(send.TargetPlayerId)
+                : !_sessionsByPlayerId.TryGetValue(send.TargetPlayerId, out var other) || !other.Saves.Ready;
+        if (!blocked && packet is ExchangeBuyPacket buy)
         {
-            var offer = Database.GetOpenExchangeOffers().FirstOrDefault(o => o.OfferId == buy.OfferId);
-            refund = offer?.PriceSilver ?? 0;
-            if (offer != null && (!_sessionsByPlayerId.TryGetValue(offer.SellerPlayerId, out var seller) || !seller.Saves.Ready))
-                blocked = true;
+            string? seller = Database.GetSellerForPurchase(session.PlayerId, buy.OfferId);
+            if (seller != null && !ReadyOrApproved(seller)) blocked = true;
         }
         if (!blocked) return false;
-        const string reason = "严格模式要求双方均已载入审核通过的联机存档。";
+        const string reason = "请先载入审核通过的联机档。离线物资收件方或卖家须有未被暂停的已审核存档。";
         if (packet is TransferPreparePacket tx)
-            session.Connection.TryEnqueue(new TransferResultPacket { ClientNonce = tx.ClientNonce, State = TransferState.Rejected, Reason = reason });
+            session.Connection.TryEnqueue(Database.DenyTransfer(session.PlayerId, tx, reason));
         else if (packet is ExchangeBuyPacket or ExchangePostPacket or ExchangeCancelPacket)
-            session.Connection.TryEnqueue(new ExchangeActionResultPacket { Success = false, Message = reason, RefundSilver = refund });
+            session.Connection.TryEnqueue(Database.DenyExchange(session.PlayerId, packet, reason));
         else if (packet is not ColonyStatsHeartbeatPacket and not WorldPointerPacket and not TravelStatePacket)
             session.Connection.TryEnqueue(new ServerNoticePacket { Code = "SAVE_REQUIRED", Message = reason, IsWarning = true });
         return true;
     }
 
+    // Route managed saves through the authenticated player's record.
     private void HandleManagedSave(ClientSession session, ManagedSavePacket p)
     {
         var s = session.Saves;
@@ -375,6 +387,7 @@ public sealed partial class RimSphereServerHost
                 if (s.Ready && (meta.Guid != h?.Guid || meta.Tick < s.UploadFloor - 600 || meta.Tick < h!.Tick))
                 { HoldSave(session, "联机档标识或时间异常，原版本已保留，需服主审核。"); return; }
                 Database.WriteSave(id, s.Version, meta.Guid, meta.Tick, s.Digest, packed);
+                s.NoSaveYet = false;
                 s.Reset();
                 s.Version = Database.SaveVersions(id)[0].Version;
                 _saveQueue.Release(session);

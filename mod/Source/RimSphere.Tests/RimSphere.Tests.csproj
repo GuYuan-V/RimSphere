@@ -5,6 +5,8 @@
     <IsTestProject>true</IsTestProject>
   </PropertyGroup>
   <ItemGroup>
+    <Compile Include="..\RimSphere.Client.Core\Localization\RimText.cs" Link="Localization\RimText.cs" />
+    <EmbeddedResource Include="..\RimSphere.Client.Core\Localization\English.json" LogicalName="RimSphere.English.json" />
     <Compile Include="..\RimSphere.Client.Core\UI\LocalColonySaves.cs" Link="UI\LocalColonySaves.cs" />
     <Compile Include="..\RimSphere.Client.Core\UI\ChatInbox.cs" Link="UI\ChatInbox.cs" />
     <Compile Include="..\RimSphere.Client.Core\UI\LocalTestRoom.cs" Link="UI\LocalTestRoom.cs" />

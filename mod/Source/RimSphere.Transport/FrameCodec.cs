@@ -70,7 +70,10 @@ public static class FrameCodec
 
         if (rawPayload.Length >= ProtocolConstants.BrotliThresholdBytes)
         {
-            CompressionLevel level = type == PacketType.ReplicaSnapshotChunk
+            // Large battle updates repeat Def names, body parts and inventory
+            // records. Keep tiny movement frames on the low-latency path.
+            CompressionLevel level = type == PacketType.ReplicaSnapshotChunk ||
+                (type == PacketType.ReplicaDeltaBatch && rawPayload.Length >= 8192)
                 ? CompressionLevel.Optimal
                 : CompressionLevel.Fastest;
             byte[] compressed = CompressBrotli(rawPayload, level);

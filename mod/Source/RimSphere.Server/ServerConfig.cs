@@ -63,6 +63,12 @@ public sealed class ServerConfig
     public int MaxPacketsPerSecond { get; set; } = 200;
     public int MaxBurstPackets { get; set; } = 400;
     public int CoopJoinRejectCooldownSeconds { get; set; } = 30;
+    private string _homeClock = "pause";
+    public string HomeClock
+    {
+        get => _homeClock;
+        set => _homeClock = value is "keep" or "normal" ? value : "pause";
+    }
 
     public WorldParamsDto WorldParams { get; set; } = new()
     {
@@ -151,6 +157,7 @@ public sealed class ServerConfig
         KnownPlayers = knownPlayers?.ToList() ?? new(),
         ClientOptionalAllowlist = ModPolicy.ClientOptionalAllowlist.OrderBy(x => x, StringComparer.OrdinalIgnoreCase).ToList(),
         CoopJoinRejectCooldownSeconds = CoopJoinRejectCooldownSeconds,
+        HomeClock = HomeClock,
         NewColonyProtectionHours = NewColonyProtectionHours,
         WarPrepMinutes = WarPrepMinutes,
         AllowPvpWar = AllowPvpWar,

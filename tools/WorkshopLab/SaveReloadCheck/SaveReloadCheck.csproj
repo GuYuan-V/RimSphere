@@ -1,0 +1,20 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <TargetFramework>net10.0</TargetFramework>
+    <AssemblyName>Local.SaveReloadCheck</AssemblyName>
+    <AssemblyName Condition="'$(ObserverVersion)'=='2'">Local.SaveReloadCheck2</AssemblyName>
+    <DefineConstants Condition="'$(ObserverVersion)'=='2'">$(DefineConstants);OBSERVER2</DefineConstants>
+    <AssemblyName Condition="'$(ObserverVersion)'=='3'">Local.SaveReloadCheck3</AssemblyName>
+    <DefineConstants Condition="'$(ObserverVersion)'=='3'">$(DefineConstants);OBSERVER3</DefineConstants>
+    <Nullable>enable</Nullable>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <DebugType>none</DebugType>
+    <GenerateDependencyFile>false</GenerateDependencyFile>
+    <EnableDefaultCompileItems>false</EnableDefaultCompileItems>
+  </PropertyGroup>
+  <ItemGroup>
+    <Compile Include="SaveReloadCheck.cs" />
+    <Reference Include="Assembly-CSharp" HintPath="$(RimWorldDir)/Assembly-CSharp.dll" Private="false" />
+    <Reference Include="UnityStubs" HintPath="$(RimWorldDir)/UnityStubs.dll" Private="false" />
+  </ItemGroup>
+</Project>

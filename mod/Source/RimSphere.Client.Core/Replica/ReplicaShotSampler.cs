@@ -43,12 +43,21 @@ internal sealed class ReplicaShotSampler
     {
         public int Tick = tick;
         public Vector3 Last = start;
+        public long LastMs;
+        public int HeldTick;
+        public Vector3 Held;
+        public int SecondTick;
+        public Vector3 Second;
         public bool First = true;
         public bool Contact;
         public Thing? Hit;
     }
 
     private const int MaxTracked = 512;
+    internal ReplicaCrowdCues? Crowd { get; set; }
+    private bool CanGroup(Thing shot) =>
+        shot is Projectile { Launcher: Pawn launcher } p && Crowd?.IsCrowdPawn(launcher.thingIDNumber) == true &&
+        (p.intendedTarget.Thing is not Pawn target || Crowd.IsCrowdPawn(target.thingIDNumber));
     private const int ShotLimit = CombatVisualEvent.MaxPerBatch - 8;
     private readonly Dictionary<Thing, Flight> _active = new(ReferenceEqualityComparer.Instance);
     private readonly List<(int Tick, CombatVisualEvent Fx)> _pending = [];
@@ -93,16 +102,14 @@ internal sealed class ReplicaShotSampler
         }));
     }
 
-    public void Damage(Pawn victim, float amount, int tick)
+    public void Damage(int victimId, IntVec3 cell, float amount, int tick)
     {
-        if (_pending.Count >= CombatVisualEvent.MaxPerBatch || !float.IsFinite(amount) || amount < 0.5f ||
-            victim == null || !victim.Spawned) return;
-        Vector3 p = victim.DrawPos;
-        if (!Finite(p)) return;
+        if (_pending.Count >= CombatVisualEvent.MaxPerBatch || !float.IsFinite(amount) || amount < 0.5f) return;
+        Vector3 p = cell.ToVector3Shifted();
         _pending.Add((tick, new CombatVisualEvent
         {
             Kind = DamagePulse,
-            SourceThingId = victim.thingIDNumber,
+            SourceThingId = victimId,
             StartX = p.x,
             StartZ = p.z,
             TargetX = p.x,
@@ -167,7 +174,9 @@ internal sealed class ReplicaShotSampler
         DurationTicks = (byte)Math.Clamp(ticks, 0, 255)
     };
 
-    private void Emit(Thing shot, Flight f, Vector3 point, bool landed, int tick, bool removed)
+    // Record the projectile's start and destination.
+    private void Emit(Thing shot, Flight f, Vector3 point, bool landed, int tick, bool removed,
+        long frameMs = 0, bool crowded = false)
     {
         // Launch and sampling can occur before the first visible displacement.
         // Do not consume the one-shot recoil cue or reset the segment start yet.
@@ -178,9 +187,51 @@ internal sealed class ReplicaShotSampler
             ReplicaEffectSampler.Attack(pawn, ReplicaCue.Fire, delta);
         var kind = f.Hit != null ? ProjectileImpact : landed || f.Contact ? ProjectileLanding :
             removed ? ProjectileEnd : ProjectileFlight;
-        if (_pending.Count < ShotLimit && (kind != ProjectileFlight || (point - f.Last).sqrMagnitude > 0.00001f))
+        bool outside = kind == ProjectileFlight && crowded && f.HeldTick <= f.Tick &&
+            !Crowd!.VisibleFlight(f.Last.x, f.Last.z + f.Last.y, point.x, point.z + point.y);
+        if (f.HeldTick > f.Tick)
+        {
+            // Flush a real bend before the endpoint. Never reserve the last
+            // available slot for a midpoint at the expense of an impact.
+            static System.Numerics.Vector3 Pose(Vector3 v) => new(v.x, v.y, v.z);
+            bool bend = !CanGroup(shot) || ReplicaCrowdVisuals.KeepMidpoint(Pose(f.Last),
+                Pose(f.Held), Pose(point), f.HeldTick - f.Tick, tick - f.Tick);
+            if (f.SecondTick == 0 && _active.Count >= 18 && tick > f.HeldTick &&
+                ReplicaCrowdVisuals.HoldSecond(crowded, kind, !bend, tick - f.Tick, frameMs - f.LastMs))
+            {
+                f.SecondTick = tick;
+                f.Second = point;
+                return;
+            }
+            if (f.SecondTick > 0)
+                bend |= ReplicaCrowdVisuals.KeepMidpoint(Pose(f.Last), Pose(f.Second),
+                    Pose(point), f.SecondTick - f.Tick, tick - f.Tick);
+            if (bend && _pending.Count + 1 < ShotLimit)
+            {
+                _pending.Add((f.HeldTick, Segment(ProjectileFlight, f.Last, f.Held, f.HeldTick - f.Tick)));
+                f.Tick = f.HeldTick;
+                f.Last = f.Held;
+                if (f.SecondTick > f.Tick && _pending.Count + 1 < ShotLimit)
+                {
+                    _pending.Add((f.SecondTick, Segment(ProjectileFlight, f.Last, f.Second, f.SecondTick - f.Tick)));
+                    f.Tick = f.SecondTick;
+                    f.Last = f.Second;
+                }
+            }
+            f.HeldTick = f.SecondTick = 0;
+        }
+        else if (!outside && ReplicaCrowdVisuals.HoldFlight(crowded, f.First, kind, tick - f.Tick, frameMs - f.LastMs))
+        {
+            // Keep the first midpoint for comparison. Launch, beam and contact cues
+            // still travel immediately, including shots ending within a tick.
+            f.HeldTick = tick;
+            f.Held = point;
+            return;
+        }
+        if (!outside && _pending.Count < ShotLimit && (kind != ProjectileFlight || (point - f.Last).sqrMagnitude > 0.00001f))
             _pending.Add((tick, Segment(kind, f.Last, point, tick - f.Tick)));
         f.Tick = tick;
+        f.LastMs = frameMs;
         f.Last = point;
         f.First = false;
     }
@@ -188,15 +239,18 @@ internal sealed class ReplicaShotSampler
     public void Flush(Map map, ReplicaDeltaBatchPacket batch)
     {
         int now = batch.HostTicksGame;
+        bool crowded = batch.HostTimeSpeed is > 0 && _active.Count >= 6;
         foreach (var (shot, f) in _active)
         {
             if (f.Tick == now && !f.Contact) continue;
+            bool groupShot = crowded && CanGroup(shot);
+            if ((f.HeldTick == now || f.SecondTick == now) && groupShot && !f.Contact) continue;
             if (!shot.Spawned || shot.Map != map || !Observe(shot, f, out var point, out bool landed))
             {
                 _active.Remove(shot);
                 continue;
             }
-            Emit(shot, f, point, landed, now, removed: false);
+            Emit(shot, f, point, landed, now, removed: false, batch.HostFrameMs, groupShot);
             if (landed || f.Contact) _active.Remove(shot);
         }
         foreach (var (tick, fx) in _pending)

@@ -11,6 +11,7 @@
   </PropertyGroup>
 
   <ItemGroup>
+    <EmbeddedResource Include="Localization\English.json" LogicalName="RimSphere.English.json" />
     <ProjectReference Include="..\RimSphere.Protocol\RimSphere.Protocol.csproj" />
     <ProjectReference Include="..\RimSphere.Transport\RimSphere.Transport.csproj" />
     <ProjectReference Include="..\RimSphere.Compat.Api\RimSphere.Compat.Api.csproj" />

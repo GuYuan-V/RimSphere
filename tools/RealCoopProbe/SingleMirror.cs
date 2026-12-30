@@ -8,8 +8,25 @@ using Viewer = RimSphere.Client.Replica.ReplicaClientManager;
 
 namespace RimSphereLab;
 
+// Real Scribe component of the disposable test mod. Never included in RimSphere.
+public sealed class ProbeJournal : GameComponent
+{
+    public int Progress;
+    public ProbeJournal(Game game) { }
+    public override void ExposeData() => Scribe_Values.Look(ref Progress, "probeProgress");
+}
+
 internal static partial class Trial
 {
+    private static Map? trackedFleckMap;
+    private static int replayedLightning;
+    private static void CountLightning(Map ___parent, FleckCreationData fleckData)
+    {
+        if (trackedFleckMap == ___parent && fleckData.def?.defName == "LightningGlow" &&
+            Math.Abs(fleckData.spawnPosition.x - 30.5f) < .01f && Math.Abs(fleckData.spawnPosition.z - 30.5f) < .01f)
+            replayedLightning++;
+    }
+
     private static void SingleMirror(Map home)
     {
         var shell = AccessTools.Field(typeof(Viewer), "_shellGame");
@@ -43,6 +60,7 @@ internal static partial class Trial
             Find.PlaySettings.showColonistBar = true;
             Find.TickManager.CurTimeSpeed = TimeSpeed.Paused;
             Find.Selector.ClearSelection();
+            SingleStep("ADDICTION", SingleAddiction);
             // The shell cleanup in OpenReplicaFromSnapshot must not see the real
             // quicktest map. Only enable isolated-viewer mode after generation.
             AccessTools.Method(typeof(Viewer), "OpenReplicaFromSnapshot").Invoke(null, [MapSnapshotData.Decode(snap.Encode())]);
@@ -78,6 +96,7 @@ internal static partial class Trial
                 SharedWorldSync.SyncRemoteSettlements([colony], "viewer");
                 SingleAssert("WORLD_REMOVE", !Find.WorldObjects.AllWorldObjects.OfType<RemoteSettlement>().Any() &&
                     Viewer.ActiveParent!.Spawned);
+                RunWorldMarkerChecks(colony, other);
             });
             SingleAssert("MIRROR_GROUND", Find.ColonistBar.Entries.Count == 1 &&
                 Find.ColonistBar.Entries.Single().pawn == original && Viewer.TryGetRemoteId(original, out var id) && id == look.ThingId);
@@ -227,7 +246,7 @@ internal static partial class Trial
         {
             RimSphere.Client.RimSphereMod.Settings.SyncDecorativeWildPlants = false;
             SingleAssert("MIRROR_GROUNDCOVER_FILTER",
-                filterFn.Invoke(null, [grass, home]) is true &&
+                filterFn.Invoke(null, [grass, home]) is bool filtered && filtered == !GameplayGrass(grass) &&
                 filterFn.Invoke(null, [berry, home]) is false &&
                 filterFn.Invoke(null, [tree, home]) is false &&
                 filterFn.Invoke(null, [rice, home]) is false);
@@ -345,6 +364,46 @@ internal static partial class Trial
             var delta1 = Transfer(false);
             apply.Invoke(null, [replica, delta1]);
             SingleAssert("MIRROR_DAMAGE_NUMBERS", dmgList.Count > 0);
+            SingleStep("MIRROR_DAMAGE_FRAME", () =>
+            {
+                // Exercise the real batch handler. Change only the wire copy, never
+                // the host pawn, and restore the unmodified row before later tests.
+                var conditions = delta1.Rows.Single(r => r.PawnId == hostEnemy.thingIDNumber).Conditions;
+                int i = conditions.FindIndex(h => h.DefName == gunshotDef.defName && !h.Permanent);
+                var original = conditions[i];
+                var handler = AccessTools.Method(typeof(Viewer), "ApplyDeltaBatch");
+                CombatVisualEvent Hit(float damage) => new()
+                {
+                    Kind = CombatVisualKind.DamagePulse, SourceThingId = hostEnemy.thingIDNumber,
+                    StartX = 25.5f, StartZ = 25.5f, TargetX = 25.5f, TargetZ = 25.5f, Value = damage
+                };
+                var frame = new ReplicaDeltaBatchPacket
+                {
+                    SettlementKey = Viewer.ActiveSettlementKey, Sequence = 100,
+                    ColonyStatus = new() { Pawns = delta1 }, CombatVisuals = [Hit(2), Hit(3)]
+                };
+                try
+                {
+                    dmgList.Clear();
+                    conditions[i] = original with { Severity = original.Severity + 5f };
+                    handler.Invoke(null, [frame]);
+                    SingleAssert("MIRROR_DAMAGE_BATCH_ONCE", dmgList.Count == 2 &&
+                        repEnemy.health?.hediffSet?.hediffs.Any(h => h.def == gunshotDef && h.Severity == conditions[i].Severity) == true);
+                    handler.Invoke(null, [frame]);
+                    SingleAssert("MIRROR_DAMAGE_REPLAY", dmgList.Count == 2);
+                    conditions[i] = original with { Severity = original.Severity + 6f };
+                    frame.Sequence++;
+                    frame.CombatVisuals.Clear();
+                    handler.Invoke(null, [frame]);
+                    SingleAssert("MIRROR_DAMAGE_NEXT_FALLBACK", dmgList.Count == 3);
+                }
+                finally
+                {
+                    conditions[i] = original;
+                    apply.Invoke(null, [replica, delta1]);
+                    AccessTools.Method(dmgType, "Clear").Invoke(null, null);
+                }
+            });
             missing.Tended(0.75f, 1f);
             hostEnemy.equipment.DestroyAllEquipment();
             hostEnemy.apparel.DestroyAll();
@@ -365,6 +424,12 @@ internal static partial class Trial
                 sawClear = repEnemy.health!.hediffSet!.hediffs.Count == 0;
             }
             SingleAssert("MIRROR_ENEMY_HEAL_CLEAR", sawClear);
+            SingleStep("MIRROR_CHANGES", () => SingleHealthEquipment(hostEnemy, repEnemy,
+                initial => apply.Invoke(null, [replica, Transfer(initial)])));
+            SingleStep("CAPTIVITY", () => SingleCaptivity(hostEnemy, repEnemy,
+                initial => apply.Invoke(null, [replica, Transfer(initial)])));
+            SingleStep("INDEPENDENT", () => SingleIndependent(hostEnemy, repEnemy,
+                initial => apply.Invoke(null, [replica, Transfer(initial)])));
         }
         finally
         {
@@ -377,7 +442,11 @@ internal static partial class Trial
         var sw = System.Diagnostics.Stopwatch.StartNew();
         var catalog = (System.Collections.ICollection)AccessTools.Method(helper, "BuildCatalog")!.Invoke(null, [false])!;
         sw.Stop();
-        SingleAssert("MOD_CATALOG_SCAN", catalog.Count >= 0 && sw.ElapsedMilliseconds < 2500);
+        var ids = catalog.Cast<object>().Select(m =>
+            (string)AccessTools.Property(m.GetType(), "PackageId").GetValue(m)!).ToList();
+        SingleAssert("MOD_CATALOG_SCAN", ids.Contains("brrainz.harmony") &&
+            ids.Distinct(StringComparer.OrdinalIgnoreCase).Count() == catalog.Count &&
+            !ids.Contains("rimsphere.multiplayer") && sw.ElapsedMilliseconds < 2500);
 
         var activeMods = RimSphere.Client.MultiModScanner.CaptureActiveMods();
         var portable = new ServerConfigExport.PortableServerConfig
@@ -401,14 +470,15 @@ internal static partial class Trial
             };
             var execGizmo = AccessTools.Method(typeof(RimSphere.Client.Control.RemoteControlHost), "ExecuteQueryGizmos");
             execGizmo.Invoke(null, [home, qCmd]);
-            SingleAssert("MOD_GIZMO_SCAN", true);
+            var project = AccessTools.Method(typeof(RimSphere.Client.Control.RemoteControlHost), "ProjectCommands");
+            var projected = (IEnumerable<(Command, RemoteGizmoDescriptor)>)project.Invoke(null, [colonist])!;
+            var keys = projected.Select(t => t.Item2.GizmoKey).ToArray();
+            SingleAssert("MOD_GIZMO_SCAN", keys.Length > 0 && keys.All(k => !string.IsNullOrWhiteSpace(k)) &&
+                keys.Distinct().Count() == keys.Length);
         }
-        var compFields = typeof(Viewer).Assembly.GetType("RimSphere.Client.Compat.ComponentFields", true)!;
-        var fields = new ReplicaFields();
-        AccessTools.Method(compFields, "Capture").Invoke(null, [home, fields, true]);
-        SingleAssert("MOD_COMPONENT_SCAN", fields.Components.Count >= 0);
+        else SingleAssert("MOD_GIZMO_SCAN", false);
 
-        // 4. Round 36 Environment Grids (GasGrid: all 4 gases, SnowGrid, SandGrid, PollutionGrid, GameConditions)
+        // Environment Grids (GasGrid: all 4 gases, SnowGrid, SandGrid, PollutionGrid, GameConditions)
         var envSync = typeof(Viewer).Assembly.GetType("RimSphere.Client.Replica.ReplicaEnvironmentSync", true)!;
         var envCap = AccessTools.Method(envSync, "Capture")!;
         var envApply = AccessTools.Method(envSync, "Apply")!;
@@ -608,7 +678,7 @@ internal static partial class Trial
             envReset.Invoke(null, [home]);
         }
 
-        // 5. Round 38 Generic mod visual sync (Fleck burst + third-party visual MapComponent)
+        // Generic mod visual sync (Fleck burst + third-party visual MapComponent)
         var fleckSync = typeof(Viewer).Assembly.GetType("RimSphere.Client.Replica.ReplicaModFleckSync", true)!;
         var fleckEnq = AccessTools.Method(fleckSync, "Enqueue")!;
         var fleckDrain = AccessTools.Method(fleckSync, "Drain")!;
@@ -632,8 +702,11 @@ internal static partial class Trial
                 var decF = ReplicaColonyStatus.Read(ref fr)?.Environment?.Flecks;
                 if (decF is { Count: > 0 })
                 {
-                    fleckApply.Invoke(null, [replica, decF]);
-                    fleckOk = decF.Any(f => f.DefName == "LightningGlow");
+                    trackedFleckMap = replica;
+                    replayedLightning = 0;
+                    try { fleckApply.Invoke(null, [replica, decF]); }
+                    finally { trackedFleckMap = null; }
+                    fleckOk = decF.Any(f => f.DefName == "LightningGlow") && replayedLightning == 1;
                 }
             }
             SingleAssert("MIRROR_MOD_FLECK_SYNC", fleckOk);
@@ -696,7 +769,7 @@ internal static partial class Trial
             }
         }
 
-        // 6. Round 39 Generic low-bandwidth Mote/Ethereal visual projection
+        // Generic low-bandwidth Mote/Ethereal visual projection
         var visSync = typeof(Viewer).Assembly.GetType("RimSphere.Client.Replica.ReplicaModVisualThingSync", true)!;
         var visCap = AccessTools.Method(visSync, "Capture")!;
         var visApply = AccessTools.Method(visSync, "Apply")!;
@@ -843,7 +916,7 @@ internal static partial class Trial
             visReset.Invoke(null, [home]);
         }
 
-        // 7. Round 40: non-Graphic_Mote (e.g. Graphic_Single like Mote_GodJudgmentFalling) must use drawSize, NOT Scale * drawSize
+        // Non-mote graphics use drawSize directly.
         ThingDef? singleGraphicMoteDef =
             DefDatabase<ThingDef>.GetNamedSilentFail("Mote_GodJudgmentFalling") ??
             DefDatabase<ThingDef>.AllDefsListForReading.FirstOrDefault(d =>
@@ -908,7 +981,7 @@ internal static partial class Trial
             }
         }
 
-        // 8. Round 41: Quest sync + idle 0-byte dedup + host-authoritative dismiss/accept
+        // Quest sync + idle 0-byte dedup + host-authoritative dismiss/accept
         var qSync = typeof(Viewer).Assembly.GetType("RimSphere.Client.Replica.ReplicaQuestSync", true)!;
         var qCap = AccessTools.Method(qSync, "Capture")!;
         var qApply = AccessTools.Method(qSync, "Apply")!;
@@ -1024,7 +1097,7 @@ internal static partial class Trial
             qReset.Invoke(null, [home]);
         }
 
-        // 9. Round 42: Generic standalone mod quest/progression state sync + XML ref scrubber
+        // Generic standalone mod quest/progression state sync + XML ref scrubber
         var msSync = typeof(Viewer).Assembly.GetType("RimSphere.Client.Replica.ReplicaModStateSync", true)!;
         var msSanitize = AccessTools.Method(msSync, "SanitizeXmlForReplica")!;
         var msCap = AccessTools.Method(msSync, "Capture")!;
@@ -1038,33 +1111,60 @@ internal static partial class Trial
             scrubbed.Contains("<other>null</other>", StringComparison.Ordinal) &&
             rejected == null;
 
-        bool modCompOk = true;
+        SingleAssert("MIRROR_MOD_SCRUB", scrubOk);
+        var journal = Current.Game!.GetComponent<ProbeJournal>() ?? throw new InvalidOperationException("missing journal");
+        int originalProgress = journal.Progress;
+        string journalKey = "G:" + typeof(ProbeJournal).FullName;
         var prevShell2 = prevShellProp.GetValue(null);
         try
         {
             msReset.Invoke(null, [home]);
             prevShellProp.SetValue(null, null);
-            var msCap1 = (List<ReplicaModMapComponent>?)msCap.Invoke(null, [home, true, 100f]);
-            var msCapIdle = (List<ReplicaModMapComponent>?)msCap.Invoke(null, [home, false, 105f]);
-            bool idleZero = msCapIdle == null || msCapIdle.Count == 0;
-            if (msCap1 is { Count: > 0 })
+            journal.Progress = 135;
+            float checkAt = 100f;
+            List<ReplicaModMapComponent> CapturePages(bool initial)
+            {
+                var all = new List<ReplicaModMapComponent>();
+                int maximumPages = 1 + (Current.Game.components.Count + Find.World.components.Count)
+                    / ReplicaEnvironment.MaxModStateComponents;
+                for (int page = 0; page < maximumPages; page++)
+                {
+                    var data = (List<ReplicaModMapComponent>?)msCap.Invoke(null, [home, initial && page == 0, checkAt]);
+                    checkAt += 5f;
+                    if (data == null) break;
+                    if (data.Count > ReplicaEnvironment.MaxModStateComponents) throw new InvalidDataException("Journal overflow");
+                    all.AddRange(data);
+                    if (data.Count < ReplicaEnvironment.MaxModStateComponents) break;
+                }
+                return all;
+            }
+            var msCap1 = CapturePages(true);
+            Log($"MIRROR_MOD_STATE components={msCap1.Count} limit={ReplicaEnvironment.MaxModStateComponents}");
+            SingleAssert("MIRROR_MOD_STATE_INITIAL", msCap1.Count(c => c.TypeName == journalKey) == 1);
+            SingleAssert("MIRROR_MOD_STATE_IDLE", CapturePages(false).All(c => c.TypeName != journalKey));
+            SingleAssert("MIRROR_MOD_STATE_REJOIN", CapturePages(true).Count(c => c.TypeName == journalKey) == 1);
+            journal.Progress = 246;
+            var delta = CapturePages(false);
+            if (delta?.SingleOrDefault(c => c.TypeName == journalKey) is { } update && update.TypeName == journalKey)
             {
                 using var msw = new BinaryPackWriter();
                 var envMs = new ReplicaEnvironment { Flags2 = ReplicaEnvironmentFlags2.HasModStateComponents };
-                envMs.ModStateComponents.AddRange(msCap1);
+                envMs.ModStateComponents.Add(update);
                 ReplicaColonyStatus.Write(msw, new ReplicaColonyStatus { Environment = envMs });
                 var msr = new BinaryPackReader(msw.WrittenSpan);
                 var decMs = ReplicaColonyStatus.Read(ref msr)?.Environment?.ModStateComponents;
+                journal.Progress = 0;
                 prevShellProp.SetValue(null, Current.Game);
                 msApply.Invoke(null, [replica, decMs]);
+                SingleAssert("MIRROR_MOD_STATE_COMP_SYNC", journal.Progress == 246 && Scribe.mode == LoadSaveMode.Inactive);
             }
-            modCompOk = idleZero;
+            else SingleAssert("MIRROR_MOD_STATE_DELTA", false);
         }
         finally
         {
+            journal.Progress = originalProgress;
             prevShellProp.SetValue(null, prevShell2);
             msReset.Invoke(null, [home]);
         }
-        SingleAssert("MIRROR_MOD_STATE_COMP_SYNC", scrubOk && modCompOk);
     }
 }

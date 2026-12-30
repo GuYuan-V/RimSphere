@@ -14,6 +14,8 @@ internal static partial class Trial
         if (!checkSingle || !owner || map != singleHome || !map.IsPlayerHome || ReplicaClientManager.HasActiveReplica ||
             RimSphereRuntime.IsConnected || !Find.TickManager.Paused)
             throw new InvalidOperationException("Management tests require the paused offline probe map.");
+        if (ThemedAreas) SingleStep("THEMED_PATCHES", () =>
+            SingleAssert("THEMED_PATCH_ORDER", VerifyThemedRouting()));
         SingleStep("RESEARCH", () => SingleResearch(map));
         SingleStep("HOME", () => SingleHomeArea(map));
         SingleStep("ALLOWED_AREA", () => SingleAllowed(map, p));
@@ -23,9 +25,36 @@ internal static partial class Trial
         SingleStep("COOLER", () => SingleClimate(map, "Cooler", -10000));
         SingleStep("GROWTH", () => SingleGrowth(map, p));
         SingleStep("INVENTORY", () => SingleInventory(map, p));
+        SingleStep("BOOKS", CheckReplicaBooks);
         SingleStep("MULTIPAGE", () => SingleItemPages(map, p));
         SingleStep("MEDICAL", () => SingleMedical(map, p));
-        SingleStep("LOCAL_POLICIES", () => SingleLocalPolicies(p));
+        SingleStep("ANIMALS", () => SingleAnimals(map, p));
+        SingleStep("POLICIES", () => SinglePolicyCommands(p));
+    }
+
+    private static void CheckReplicaBooks()
+    {
+        var items = WorkType("ReplicaItemSync");
+        var create = AccessTools.Method(items, "MakeDisplayThing");
+        var quality = AccessTools.Method(items, "ApplyDisplayQuality");
+        var generations = AccessTools.Field(typeof(Book), "generations");
+        foreach (var defName in new[] { "TextBook", "Map" })
+        {
+            var def = DefDatabase<ThingDef>.GetNamedSilentFail(defName);
+            if (def == null && defName == "Map" && !ModsConfig.OdysseyActive) continue;
+            var book = (Book)create.Invoke(null, [def, null])!;
+            string title = book.Title;
+            if (book.TryGetComp<CompQuality>() is { } comp)
+            {
+                foreach (int level in new[] { 1, 5, 0, 3 })
+                {
+                    quality.Invoke(null, [book, level]);
+                    SingleAssert($"MIRROR_BOOK_{defName}_QUALITY_{level}", (int)comp.Quality == level);
+                }
+            }
+            SingleAssert($"MIRROR_BOOK_{defName}_NO_AUTHOR", (int)generations.GetValue(book)! == 0 &&
+                !string.IsNullOrWhiteSpace(title) && book.Title == title);
+        }
     }
 
     // Round-trip the actual control payload before invoking the host's handlers.
@@ -66,6 +95,37 @@ internal static partial class Trial
         return building;
     }
 
+    // Read the installed research UI's own choices independently of the
+    // replica sampler. Both the offline and the two-client test use this.
+    private static ResearchProjectDef FixtureResearch(ResearchProjectDef? previous, out ResearchProjectDef? unoffered)
+    {
+        var manager = Find.ResearchManager;
+        bool Eligible(ResearchProjectDef t) => t != previous && t.knowledgeCategory == null && t.baseCost > 0 &&
+            t.Cost - manager.GetProgress(t) > 2 && (t.tab == null || manager.TabInfoVisible(t.tab)) &&
+            !t.IsHidden && t.CanStartNow;
+        IEnumerable<ResearchProjectDef> pool = DefDatabase<ResearchProjectDef>.AllDefsListForReading;
+        unoffered = null;
+        var utility = AccessTools.TypeByName("CM_Semi_Random_Research.SemiRandomResearchUtility");
+        if (utility?.GetProperty("IsControllingResearchSelection")?.GetValue(null) is true)
+        {
+            var tracker = utility.GetProperty("Tracker")!.GetValue(null)!;
+            var type = tracker.GetType();
+            var offers = ((IEnumerable<ResearchProjectDef>)type.GetMethod("GetCurrentlyAvailableProjects")!
+                .Invoke(tracker, null)!).ToArray();
+            var allowed = type.GetMethod("PlayerCanStartProject")!;
+            var category = type.GetMethod("GetCategoryKey", [typeof(ResearchProjectDef)])!;
+            var commission = utility.Assembly.GetType("CM_Semi_Random_Research.Compatibility")?
+                .GetMethod("IsCommissionProject", [typeof(ResearchProjectDef)]);
+            unoffered = pool.FirstOrDefault(t => Eligible(t) && !offers.Contains(t) &&
+                commission?.Invoke(null, [t]) is not true);
+            pool = offers.Where(t => category.Invoke(null, [t]) as string == "Standard" &&
+                allowed.Invoke(tracker, [t]) is true).ToArray();
+            Log($"RESEARCH_OFFERS total={offers.Length} choices={string.Join(",", pool.Select(t => t.defName))}");
+        }
+        return pool.FirstOrDefault(Eligible) ??
+            throw new InvalidOperationException("Research UI has no eligible standard project");
+    }
+
     private static void SingleResearch(Map map)
     {
         var home = Current.Game.GetComponent<RimSphereGameComponent>();
@@ -76,13 +136,10 @@ internal static partial class Trial
         try
         {
             if (string.IsNullOrEmpty(oldKey)) home.SettlementKey = "offline-research";
-            var project = DefDatabase<ResearchProjectDef>.AllDefsListForReading.First(t =>
-                t != previous && t.knowledgeCategory == null && t.baseCost > 0 &&
-                t.Cost - manager.GetProgress(t) > 2 && (t.tab == null || manager.TabInfoVisible(t.tab)) && t.CanStartNow);
-            bool Request(bool start, string expected) => ManagementOrder(map, new()
+            bool Request(ResearchProjectDef selection, bool start, string expected) => ManagementOrder(map, new()
             {
                 Kind = RemoteCommandKind.SetResearchProject, BoolFlag = start,
-                DefName = project.defName, StuffDefName = expected
+                DefName = selection.defName, StuffDefName = expected
             });
             ReplicaResearch Read()
             {
@@ -91,16 +148,24 @@ internal static partial class Trial
                 var reader = new BinaryPackReader(writer.WrittenSpan);
                 return ReplicaResearch.Read(ref reader)!;
             }
+            var project = FixtureResearch(previous, out var unoffered);
+            if (unoffered != null)
+                SingleAssert("RESEARCH_UNOFFERED_REJECTED",
+                    !Request(unoffered, true, previous?.defName ?? "") && manager.GetProject() == previous &&
+                    !Read().Projects.Any(r => r.DefName == unoffered.defName && r.Flags.HasFlag(ReplicaResearchFlags.CanStart)));
+            Log($"SINGLE_RESEARCH project={project.defName} previous={previous?.defName}");
+            SingleAssert("RESEARCH_OFFER", Read().Projects.Any(r => r.DefName == project.defName &&
+                r.Flags.HasFlag(ReplicaResearchFlags.CanStart)));
             bool Active(ReplicaResearchProject item) => item.DefName == project.defName &&
                 item.Flags.HasFlag(ReplicaResearchFlags.Current);
-            SingleAssert("RESEARCH_START", Request(true, previous?.defName ?? "") && manager.GetProject() == project &&
+            SingleAssert("RESEARCH_START", Request(project, true, previous?.defName ?? "") && manager.GetProject() == project &&
                 Read().Projects.Any(Active));
-            SingleAssert("RESEARCH_STALE_STOP", !Request(false, "") && manager.GetProject() == project);
+            SingleAssert("RESEARCH_STALE_STOP", !Request(project, false, "") && manager.GetProject() == project);
             float before = manager.GetProgress(project);
             manager.AddProgress(project, 1f);
             float after = manager.GetProgress(project);
             SingleAssert("RESEARCH_PROGRESS", after > before && Read().Projects.Any(r => Active(r) && r.Progress == after));
-            SingleAssert("RESEARCH_STOP", Request(false, project.defName) && manager.GetProject() == null &&
+            SingleAssert("RESEARCH_STOP", Request(project, false, project.defName) && manager.GetProject() == null &&
                 Read().Projects.Any(r => r.DefName == project.defName && !Active(r) && r.Progress == after));
         }
         finally
@@ -154,6 +219,7 @@ internal static partial class Trial
             int[] cells = [Math.Min(first, second), Math.Max(first, second)];
             SingleAssert("AREA_PAINT", ZoneOrder(map, new() { Action = ZoneAction.AreaAdd, ZoneId = id, Cells = cells }) &&
                 zone[first] && zone[second] && Copy().Cells.SequenceEqual(cells));
+            if (ThemedAreas) CheckLocalThemedCopy(map, zone);
             SingleAssert("AREA_ERASE", ZoneOrder(map, new() { Action = ZoneAction.AreaRemove, ZoneId = id, Cells = [second] }) &&
                 !zone[second] && Copy().Cells.SequenceEqual([first]));
             SingleAssert("AREA_ASSIGN", Assign(id, zone));
@@ -391,25 +457,42 @@ internal static partial class Trial
         }
     }
 
-    // The current replica payload does not contain policy assignments. Keep local
-    // game API coverage explicitly separate from host command / state assertions.
-    private static void SingleLocalPolicies(Pawn p)
+    private static void SinglePolicyCommands(Pawn p)
     {
         var food = p.foodRestriction.CurrentFoodPolicy;
         var outfit = p.outfits.CurrentApparelPolicy;
+        var drugs = p.drugs.CurrentPolicy;
+        var reading = p.reading.CurrentPolicy;
+        var response = p.playerSettings.hostilityResponse;
         try
         {
+            bool Assign(int column, Policy policy, string? label = null) => PawnOrder(p.Map, p, new()
+            {
+                Action = ReplicaPawnAction.AssignPolicy, Value = column, TargetId = policy.id, DefName = label ?? policy.label
+            });
             var alternateFood = Current.Game.foodRestrictionDatabase.AllFoodRestrictions.First(t => t != food);
-            p.foodRestriction.CurrentFoodPolicy = alternateFood;
-            SingleAssert("LOCAL_FOOD_POLICY", p.foodRestriction.CurrentFoodPolicy == alternateFood);
+            SingleAssert("POLICY_STALE_NAME", !Assign(0, alternateFood, "lab-stale") && p.foodRestriction.CurrentFoodPolicy == food);
+            SingleAssert("POLICY_BAD_COLUMN", !Assign(99, alternateFood) && p.foodRestriction.CurrentFoodPolicy == food);
+            SingleAssert("POLICY_FOOD", Assign(0, alternateFood) && p.foodRestriction.CurrentFoodPolicy == alternateFood);
             var alternateApparel = Current.Game.outfitDatabase.AllOutfits.First(t => t != outfit);
-            p.outfits.CurrentApparelPolicy = alternateApparel;
-            SingleAssert("LOCAL_APPAREL_POLICY", p.outfits.CurrentApparelPolicy == alternateApparel);
+            SingleAssert("POLICY_APPAREL", Assign(1, alternateApparel) && p.outfits.CurrentApparelPolicy == alternateApparel);
+            var alternateDrug = Current.Game.drugPolicyDatabase.AllPolicies.First(t => t != drugs);
+            SingleAssert("POLICY_DRUGS", Assign(2, alternateDrug) && p.drugs.CurrentPolicy == alternateDrug);
+            var alternateReading = Current.Game.readingPolicyDatabase.AllReadingPolicies.First(t => t != reading);
+            SingleAssert("POLICY_READING", Assign(3, alternateReading) && p.reading.CurrentPolicy == alternateReading);
+            foreach (var mode in Enum.GetValues<HostilityResponseMode>())
+                SingleAssert("POLICY_HOSTILITY_" + mode, PawnOrder(p.Map, p, new() { Action = ReplicaPawnAction.HostilityResponse,
+                    Value = (int)mode }) && p.playerSettings.hostilityResponse == mode);
+            SingleAssert("POLICY_REJECT_BAD_HOSTILITY", !PawnOrder(p.Map, p, new()
+                { Action = ReplicaPawnAction.HostilityResponse, Value = 256 }));
         }
         finally
         {
             p.foodRestriction.CurrentFoodPolicy = food;
             p.outfits.CurrentApparelPolicy = outfit;
+            p.drugs.CurrentPolicy = drugs;
+            p.reading.CurrentPolicy = reading;
+            p.playerSettings.hostilityResponse = response;
         }
     }
 }

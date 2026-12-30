@@ -12,7 +12,7 @@ namespace RimSphereLab;
 internal static partial class Trial
 {
     private static bool checkSingle;
-    private static int singleStage, singlePass, singleFail, firstTick;
+    private static int singleStage, singlePass, singleFail, firstTick, queuedAtTick;
     private static long singleLimit;
     private static Pawn? singlePawn;
     private static Map? singleHome;
@@ -31,11 +31,12 @@ internal static partial class Trial
         try
         {
             test();
-            if (failed == singleFail && passed == singlePass) SingleAssert(name, true);
+            if (failed == singleFail && passed == singlePass) SingleAssert(name + "_NO_ASSERTION", false);
         }
         catch (Exception e)
         {
             var ex = e.GetBaseException();
+            Log($"SINGLE_EXCEPTION {name} {ex}");
             SingleAssert($"{name} {ex.GetType().Name} at {ex.TargetSite?.Name}", false);
         }
     }
@@ -83,10 +84,36 @@ internal static partial class Trial
         {
             if (Find.CurrentMap is not { IsPlayerHome: true } home || home.mapPawns.FreeColonistsSpawned.Count == 0) return;
             singleHome = home;
+            CheckMihoImplants();
             singleLimit = Now + 15000;
             Log("SINGLE_BEGIN offline");
         }
         var map = singleHome;
+        if (singleStage == -3)
+        {
+            if (TickSingleConstruction(map)) return;
+            invaderRun = SingleInvader(map);
+            singleStage = -2;
+            return;
+        }
+        if (singleStage == -2)
+        {
+            try
+            {
+                if (invaderRun!.MoveNext()) return;
+            }
+            catch (Exception ex)
+            {
+                Log($"SINGLE_EXCEPTION INVADER {ex.GetBaseException()}");
+                SingleAssert("INVADER", false);
+            }
+            invaderRun?.Dispose();
+            invaderRun = null;
+            singleStage = 4;
+            singleLimit = Now + 120000;
+            Log("SINGLE_TRAVEL_BEGIN");
+            return;
+        }
         if (singleStage >= 4)
         {
             if (Now > singleLimit) { SingleAssert("travel timeout", false); FinishSingle(); return; }
@@ -136,7 +163,7 @@ internal static partial class Trial
                 SingleAssert("ORDER_GOTO", first && (p.CurJob == a || p.jobs.jobQueue.Contains(a)));
             });
             singleStage = -1;
-            singleLimit = Now + 16000;
+            singleLimit = Now + 90000;
             return;
         }
         if (singleStage == -1)
@@ -144,7 +171,8 @@ internal static partial class Trial
             var p = singlePawn!;
             // Wait for the first job to actually start so queueing cannot
             // replace an idle job between the two orders.
-            if (Now < singleLimit && p.CurJob?.targetA.Cell != firstGoal)
+            if (Now < singleLimit && Find.TickManager.TicksGame - firstTick < 900 &&
+                p.CurJob?.targetA.Cell != firstGoal)
             {
                 Resume();
                 return;
@@ -155,20 +183,29 @@ internal static partial class Trial
                 bool second = p.jobs.TryTakeOrderedJob(b, requestQueueing: true);
                 SingleAssert("ORDER_AND_QUEUE", second && p.CurJob?.targetA.Cell == firstGoal && p.jobs.jobQueue.Contains(b));
             });
+            // Modded first-frame initialization can exceed the entire walk
+            // timeout without advancing a single pawn. Give the queued job
+            // its own simulation budget plus a wall-clock limit for stalls.
+            queuedAtTick = Find.TickManager.TicksGame;
+            singleLimit = Now + 90000;
+            Log($"SINGLE_QUEUE tick={queuedAtTick} at={p.Position} first={firstGoal} next={lastGoal}");
             singleStage = 1;
             return;
         }
         if (singleStage == 1)
         {
             var p = singlePawn!;
-            if (Now < singleLimit && p.Position != lastGoal && p.CurJob?.targetA.Cell != lastGoal)
+            bool reachedNext = p.Position == lastGoal ||
+                (p.CurJob?.def == JobDefOf.Goto && p.CurJob.targetA.Cell == lastGoal);
+            if (Now < singleLimit && Find.TickManager.TicksGame - queuedAtTick < 900 &&
+                (!reachedNext || p.Position == singleOrigin))
             {
                 Resume();
                 return;
             }
-            SingleAssert("TICKS_ADVANCE", Find.TickManager.TicksGame > firstTick);
-            SingleAssert("MOVED_THEN_NEXT", p.Position != singleOrigin &&
-                (p.Position == lastGoal || p.CurJob?.targetA.Cell == lastGoal));
+            Log($"SINGLE_WALK ticks={Find.TickManager.TicksGame - queuedAtTick} at={p.Position} job={p.CurJob?.def.defName} target={p.CurJob?.targetA.Cell}");
+            SingleAssert("TICKS_ADVANCE", Find.TickManager.TicksGame > firstTick && Find.TickManager.TicksGame > queuedAtTick);
+            SingleAssert("MOVED_THEN_NEXT", p.Position != singleOrigin && reachedNext);
             SingleStep("UNDRAFT", () =>
             {
                 p.drafter.Drafted = false;
@@ -184,6 +221,7 @@ internal static partial class Trial
         {
             SingleAssert("PAUSE", Find.TickManager.Paused && Find.TickManager.TicksGame == firstTick);
             SingleStep("WORK", () => SingleWork(map, singlePawn!));
+            SingleStep("EXCHANGE", () => CheckSingleExchange(map));
             SingleStep("ZONES", () => SingleZones(map));
             SingleStep("BUILD", () => SingleBuild(map));
             SingleStep("HOST_WORK_ORDERS", () => SingleOrders(map));
@@ -219,18 +257,17 @@ internal static partial class Trial
         }
         if (Find.TickManager.TicksGame <= firstTick && Now < singleLimit) { Resume(); return; }
         SingleAssert("RESUME", Find.TickManager.TicksGame > firstTick);
-        singleStage++;
-        singleLimit = Now + 120000;
-        Log("SINGLE_TRAVEL_BEGIN");
+        singleStage = -3;
     }
 
-    private static IntVec3 SingleCell(Map map, int width = 1)
+    private static IntVec3 SingleCell(Map map, int width = 1, bool requireWallSupport = false)
     {
         return GenRadial.RadialCellsAround(singleOrigin, 38, false).First(c =>
             Enumerable.Range(0, width).All(i =>
             {
                 var cell = c + IntVec3.East * i;
                 return cell.InBounds(map) && !cell.Fogged(map) && cell.Standable(map) &&
+                    (!requireWallSupport || cell.GetTerrain(map).affordances.Contains(TerrainAffordanceDefOf.Heavy)) &&
                     cell.GetThingList(map).Count == 0 && map.zoneManager.ZoneAt(cell) == null;
             }));
     }

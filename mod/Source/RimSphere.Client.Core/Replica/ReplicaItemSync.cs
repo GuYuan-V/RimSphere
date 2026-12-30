@@ -27,17 +27,103 @@ internal static class ReplicaItemSync
         return flags;
     }
 
-    public static bool ApplyQuality(Thing thing, byte flags)
+    // Book.GenerateBook creates a real random author, generates relationships
+    // and rolls book contents. A display copy must do none of those things.
+    // Keep all such handling local to the replica instead of patching real books.
+    private static class DisplayBook
     {
+        internal static readonly AccessTools.FieldRef<CompQuality, QualityCategory> Quality =
+            AccessTools.FieldRefAccess<CompQuality, QualityCategory>("qualityInt");
+        internal static readonly AccessTools.FieldRef<Book, string> Title =
+            AccessTools.FieldRefAccess<Book, string>("title");
+        internal static readonly AccessTools.FieldRef<Book, string> Flavor =
+            AccessTools.FieldRefAccess<Book, string>("descriptionFlavor");
+        internal static readonly AccessTools.FieldRef<Book, string> Description =
+            AccessTools.FieldRefAccess<Book, string>("description");
+    }
+
+    internal static Thing MakeDisplayThing(ThingDef def, ThingDef? stuff)
+    {
+        if (!typeof(Book).IsAssignableFrom(def.thingClass)) return ThingMaker.MakeThing(def, stuff);
+
+        // Books without quality (e.g. Odyssey maps) generate their author in
+        // PostPostMake itself. PostMake still initializes all normal components.
+        Book book;
+        if (def.HasComp<CompQuality>()) book = (Book)ThingMaker.MakeThing(def, stuff);
+        else
+        {
+            book = (Book)Activator.CreateInstance(def.thingClass)!;
+            book.def = def;
+            book.SetStuffDirect(stuff);
+            book.PostMake();
+        }
+        // Lightweight rows omit the generated text. Never replace an existing
+        // title or description from a full snapshot with invented local data.
+        if (string.IsNullOrEmpty(book.Title)) DisplayBook.Title(book) = def.LabelCap;
+        DisplayBook.Flavor(book) ??= def.description ?? string.Empty;
+        DisplayBook.Description(book) ??= DisplayBook.Flavor(book);
+        return book;
+    }
+
+    internal static void SetDisplayBookTitle(Book book, string title)
+    {
+        if (!string.IsNullOrWhiteSpace(title))
+            DisplayBook.Title(book) = title;
+    }
+
+    internal static bool NeedsQualityUpdate(Thing thing, byte flags)
+    {
+        if (thing.def.category != ThingCategory.Item && thing is not Building) return false;
         int quality = ReplicaItems.Quality(flags);
-        if (quality is < 0 or > 6 || (thing.def.category != ThingCategory.Item && thing is not Building) ||
+        return quality is >= 0 and <= 6 && thing.TryGetComp<CompQuality>() is { } comp && (int)comp.Quality != quality;
+    }
+
+    public static bool ApplyQuality(Thing thing, byte flags) =>
+        (thing.def.category == ThingCategory.Item || thing is Building) &&
+        ApplyDisplayQuality(thing, ReplicaItems.Quality(flags));
+
+    internal static bool ApplyDisplayQuality(Thing thing, int quality)
+    {
+        if (quality is < 0 or > 6 ||
             thing.TryGetComp<CompQuality>() is not { } comp || (int)comp.Quality == quality) return false;
-        comp.SetQuality((QualityCategory)quality, null);
+        // SetQuality calls Book.PostQualitySet even with a null art source.
+        if (thing is Book) DisplayBook.Quality(comp) = (QualityCategory)quality;
+        else comp.SetQuality((QualityCategory)quality, null);
         return true;
     }
 
     internal static bool Eligible(Thing thing) => thing.def.category == ThingCategory.Item &&
         thing.def.EverHaulable && thing is not (Corpse or MinifiedThing or UnfinishedThing or Skyfaller);
+
+    // Partial purchases, sales and hauling can leave the original stack spawned.
+    // Neither a despawn nor a new Thing ID announces the change on that stack.
+    private static void Changed(Thing item)
+    {
+        if (item is { Spawned: true, stackCount: > 0 } && Eligible(item) && item.def.stackLimit > 1)
+            ReplicaHostSampler.NotifyItemChanged(item);
+    }
+
+    [HarmonyPatch(typeof(Thing), nameof(Thing.SplitOff))]
+    private static class Split
+    {
+        private static void Postfix(Thing __instance)
+        {
+            if (ReplicaHostSampler.IsSamplingAny) Changed(__instance);
+        }
+    }
+
+    [HarmonyPatch(typeof(Thing), nameof(Thing.TryAbsorbStack))]
+    private static class Merge
+    {
+        private static void Postfix(Thing __instance, Thing __0, int __state)
+        {
+            if (!ReplicaHostSampler.IsSamplingAny || __state == __instance.stackCount) return;
+            Changed(__instance);
+            Changed(__0);
+        }
+
+        private static void Prefix(Thing __instance, out int __state) => __state = __instance.stackCount;
+    }
 
     // Special items have separate spawn rules, but the host has a real Thing for
     // every ground stack, including corpses, minified buildings and unfinished work.
@@ -68,10 +154,16 @@ internal static class ReplicaItemSync
     {
         var cursor = Cursors.GetValue(map, static _ => new Cursor());
         int first = initial ? 1 : cursor.NextId;
-        var sorted = map.listerThings.ThingsInGroup(ThingRequestGroup.HaulableEver)
+        var items = map.listerThings.ThingsInGroup(ThingRequestGroup.HaulableEver);
+        var sorted = items
             .Where(t => t.thingIDNumber >= first && t.Spawned && t.Map == map && Eligible(t))
             .OrderBy(t => t.thingIDNumber);
-        var page = ReplicaItems.Pack(Interlocked.Increment(ref _revision), first, sorted.Select(CaptureItem));
+        // These are recovery scans. Drops, pickups and stack changes also have
+        // live events. Keep each interval complete, and increase its size for
+        // very large inventories so the sweep does not grow without bound.
+        int limit = !initial && ReplicaPawnSync.HasCrowd(map)
+            ? Math.Clamp((items.Count + 7) / 8, 192, ReplicaItems.MaxRows) : ReplicaItems.MaxRows;
+        var page = ReplicaItems.Pack(Interlocked.Increment(ref _revision), first, sorted.Select(CaptureItem), limit);
         if (!initial) cursor.NextId = page.NextId;
         return page;
     }
@@ -276,7 +368,7 @@ internal static class Patch_ReplicaForbidItem
             {
                 if (!ReplicaItemSync.CanEdit(map, settlement) || !ReplicaItemSync.CanForbid(map, comp.parent) ||
                     !ReplicaClientManager.TryGetRemoteId(comp.parent, out _))
-                    toggle.Disable("当前没有更改该物品搬运许可的权限。");
+                    toggle.Disable(RimText.Get("当前没有更改该物品搬运许可的权限。"));
                 toggle.toggleAction = () => ReplicaItemSync.QueueForbid(map, settlement, comp.parent, !comp.Forbidden);
             }
             yield return gizmo;
@@ -294,22 +386,26 @@ public static partial class ReplicaClientManager
         return true;
     }
 
+    private static readonly HashSet<int> _reconcilePresent = new();
+    private static readonly List<(int Id, Thing Item)> _reconcileStale = new();
+
     internal static void ReconcileGroundItems(Map map, ReplicaItems page, ReplicaItems.Row[] rows)
     {
-        var present = new HashSet<int>(rows.Length);
-        foreach (var row in rows) present.Add(row.Id);
-        List<(int Id, Thing Item)>? stale = null;
+        _reconcilePresent.Clear();
+        foreach (var row in rows) _reconcilePresent.Add(row.Id);
+        _reconcileStale.Clear();
         foreach (var item in map.listerThings.ThingsInGroup(ThingRequestGroup.HaulableEver))
         {
             if (!ReplicaItemSync.Eligible(item) || !item.Spawned || item.Map != map ||
-                !TryGetRemoteId(item, out int id) || !page.Covers(id) || present.Contains(id) ||
+                !TryGetRemoteId(item, out int id) || !page.Covers(id) || _reconcilePresent.Contains(id) ||
                 !RemoteIdToLocal.TryGetValue(id, out var mapped) || !ReferenceEquals(mapped, item)) continue;
-            (stale ??= new()).Add((id, item));
+            _reconcileStale.Add((id, item));
         }
-        if (stale != null)
+        if (_reconcileStale.Count > 0)
         {
-            foreach (var (id, item) in stale)
+            for (int i = 0; i < _reconcileStale.Count; i++)
             {
+                var (id, item) = _reconcileStale[i];
                 try
                 {
                     if (item.Spawned && item.Map == map) item.Destroy(DestroyMode.Vanish);
@@ -318,6 +414,7 @@ public static partial class ReplicaClientManager
                 }
                 catch (Exception ex) { Log.WarningOnce($"[RimSphere] 移除过期物品失败：{ex.Message}", 507751); }
             }
+            _reconcileStale.Clear();
         }
         foreach (var row in rows)
         {
@@ -330,8 +427,18 @@ public static partial class ReplicaClientManager
     {
         var cell = new IntVec3(row.X, 0, row.Z);
         RemoteIdToLocal.TryGetValue(row.Id, out var item);
-        if (item != null && (!ReplicaItemSync.Eligible(item) || item.holdingOwner != null ||
-            (item.Spawned && item.Map != map))) return;
+        // Fast-path: completely unchanged spawned item needs zero work.
+        bool forbidden = (row.Flags & 1) != 0;
+        if (item != null && item.Spawned && item.Map == map && item.def.defName == row.Def &&
+            (item.Stuff?.defName ?? string.Empty) == row.Stuff && item.Position == cell &&
+            item.Rotation.AsByte == row.Rotation && item.stackCount == row.Count &&
+            (row.HitPoints < 0 || !item.def.useHitPoints || item.HitPoints == row.HitPoints) &&
+            ReplicaForbidState.Read(item) == forbidden && !ReplicaItemSync.NeedsQualityUpdate(item, row.Flags))
+            return;
+        // RimWorld 1.7 can assign a holdingOwner to spawned map items too.
+        // Only an unspawned item in a container belongs to a separate inventory.
+        if (item != null && (!ReplicaItemSync.Eligible(item) ||
+            (item.Spawned ? item.Map != map : item.holdingOwner != null))) return;
         if (item == null || !item.Spawned || item.def.defName != row.Def ||
             (item.Stuff?.defName ?? string.Empty) != row.Stuff)
         {
@@ -357,7 +464,6 @@ public static partial class ReplicaClientManager
             item.HitPoints = row.HitPoints;
             dirty = true;
         }
-        bool forbidden = (row.Flags & 1) != 0;
         ReplicaForbidState.Apply(item, forbidden);
         if (dirty) item.DirtyMapMesh(map);
     }

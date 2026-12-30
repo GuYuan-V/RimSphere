@@ -210,4 +210,29 @@ public sealed class ReplicaCargoTests
             Read(ref r);
         }
     }
+
+    [Fact]
+    public void NegativeDeathTickAndCorpseStoryRoundTrip()
+    {
+        var row = Item(7, Kind.Corpse) with
+        {
+            Corpse = Look(99),
+            Native = new(DeathTick: -7680000, RotProgress: 1200f, AgeTicks: 150000000),
+            Story = new("ChildhoodTest", "AdulthoodTest", "程序员", ["HaulUrgentlyDesignation", "Strip"])
+        };
+        var batch = new ReplicaDeltaBatchPacket
+        {
+            HostTimeSpeed = 1,
+            ColonyStatus = new() { Cargo = Page(5, 1, [row]) },
+            PawnDeltas = [new() { ThingId = 28, Flags = 8, WalkRoute = 0x6666661a }]
+        };
+        var reader = new BinaryPackReader(PacketRegistry.SerializePayload(batch));
+        var decoded = ReplicaDeltaBatchPacket.Read(ref reader);
+        Assert.Equal(0, reader.Remaining);
+        var got = Assert.Single(decoded.ColonyStatus!.Cargo!.Rows);
+        Assert.Equal(-7680000, got.Native!.DeathTick);
+        Assert.Equal(row.Story, got.Story);
+        Assert.Equal(0x6666661au, decoded.PawnDeltas.Single().WalkRoute);
+        Assert.Throws<InvalidDataException>(() => Page(1, 1, [Item(1, Kind.Packed) with { Story = new("Child") }]));
+    }
 }

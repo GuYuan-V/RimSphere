@@ -92,9 +92,12 @@ public sealed class Round38ModVisualAndUiTests
         Assert.Equal(0, reader.Remaining);
     }
 
-    [Fact]
-    public void ChatInbox_TryParseWhisperCommand_HandlesAllFormsAndPassesAdminThrough()
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public void ChatInbox_TryParseWhisperCommand_HandlesAllFormsAndPassesAdminThrough(bool chinese)
     {
+        RimSphere.Client.RimText.Chinese = chinese;
         var players = new List<PlayerInfoDto>
         {
             new() { PlayerId = "p_me", DisplayName = "Owner", Online = true },
@@ -132,13 +135,13 @@ public sealed class Round38ModVisualAndUiTests
 
         // Ambiguous prefix error
         Assert.True(ChatInbox.TryParseWhisperCommand("/w Alyo test", players, "p_me", "", out _, out _, out _, out err));
-        Assert.Contains("未找到", err);
+        Assert.Contains(chinese ? "未找到" : "No player named", err);
         Assert.True(ChatInbox.TryParseWhisperCommand("/w Ale test", players, "p_me", "", out _, out _, out _, out err));
-        Assert.Contains("多个在线玩家", err);
+        Assert.Contains(chinese ? "多个在线玩家" : "Several players match", err);
 
         // Offline player error
         Assert.True(ChatInbox.TryParseWhisperCommand("/whisper Charlie yo", players, "p_me", "", out _, out _, out _, out err));
-        Assert.Contains("未找到", err);
+        Assert.Contains(chinese ? "未找到" : "No player named", err);
 
         // Non-whisper admin command passes through untouched
         Assert.False(ChatInbox.TryParseWhisperCommand("/help", players, "p_me", "p_alice", out _, out _, out _, out _));

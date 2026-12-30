@@ -46,6 +46,7 @@ internal static class ReplicaModStateSync
     private sealed class HostState
     {
         public readonly Dictionary<string, ulong> SentHashes = new(StringComparer.Ordinal);
+        public int Cursor;
         public float NextCheckAt;
         public bool ForceRefresh;
     }
@@ -171,6 +172,7 @@ internal static class ReplicaModStateSync
         return h;
     }
 
+    // Gather map state at the channel's sampling interval.
     internal static List<ReplicaModMapComponent>? Capture(Map map, bool initial, float now)
     {
         if (map == null || map.Disposed || ReplicaClientManager.IsReplicaMap(map) ||
@@ -179,54 +181,54 @@ internal static class ReplicaModStateSync
             return null;
 
         var state = HostStates.GetValue(map, static _ => new HostState());
-        bool force = initial || state.ForceRefresh;
-        if (!force && now < state.NextCheckAt)
+        if (!initial && !state.ForceRefresh && now < state.NextCheckAt)
             return null;
+        // A second viewer also needs the unchanged tail of a multipage journal.
+        // Keep the cursor moving even on refresh, so busy early entries cannot
+        // starve later world components.
+        if (initial || state.ForceRefresh) state.SentHashes.Clear();
         state.NextCheckAt = now + CheckIntervalSec;
         state.ForceRefresh = false;
 
         List<ReplicaModMapComponent>? output = null;
 
-        void ScanList<T>(List<T>? list, string prefix) where T : class, IExposable
+        var game = Current.Game?.components;
+        var world = Find.World?.components;
+        int games = game?.Count ?? 0, total = games + (world?.Count ?? 0);
+        for (int checkedCount = 0; checkedCount < total; checkedCount++)
         {
-            if (list == null) return;
-            for (int i = 0; i < list.Count; i++)
+            if ((output?.Count ?? 0) >= ReplicaEnvironment.MaxModStateComponents) break;
+            int i = state.Cursor % total;
+            state.Cursor = (i + 1) % total;
+            IExposable? comp = i < games ? game![i] : world![i - games];
+            if (comp == null) continue;
+            var type = comp.GetType();
+            string? fullName = type.FullName;
+            if (string.IsNullOrEmpty(fullName) || !IsEligibleModStateComponent(type))
+                continue;
+
+            string key = (i < games ? "G:" : "W:") + fullName;
+            if (key.Length > ReplicaEnvironment.MaxDefNameLength)
+                continue;
+
+            string? rawXml = TrySaveToMemoryXml(comp, type);
+            if (rawXml == null) continue;
+            string? cleanXml = SanitizeXmlForReplica(rawXml);
+            if (cleanXml == null)
             {
-                if ((output?.Count ?? 0) >= ReplicaEnvironment.MaxModStateComponents)
-                    return;
-                var comp = list[i];
-                if (comp == null) continue;
-                var type = comp.GetType();
-                string? fullName = type.FullName;
-                if (string.IsNullOrEmpty(fullName) || !IsEligibleModStateComponent(type))
-                    continue;
-
-                string key = prefix + fullName;
-                if (key.Length > ReplicaEnvironment.MaxDefNameLength)
-                    continue;
-
-                string? rawXml = TrySaveToMemoryXml(comp, type);
-                if (rawXml == null) continue;
-                string? cleanXml = SanitizeXmlForReplica(rawXml);
-                if (cleanXml == null)
-                {
-                    DisabledTypes.Add(type);
-                    RimSphereLog.Info("REPLICA", $"已跳过含深层实体存档的第三方状态组件：{fullName}");
-                    continue;
-                }
-
-                ulong hash = HashFnv1a(cleanXml);
-                if (!force && state.SentHashes.TryGetValue(key, out ulong prevHash) && prevHash == hash)
-                    continue;
-
-                state.SentHashes[key] = hash;
-                output ??= new List<ReplicaModMapComponent>(2);
-                output.Add(new ReplicaModMapComponent(key, cleanXml));
+                DisabledTypes.Add(type);
+                RimSphereLog.Info("REPLICA", $"已跳过含深层实体存档的第三方状态组件：{fullName}");
+                continue;
             }
-        }
 
-        ScanList(Current.Game?.components, "G:");
-        ScanList(Find.World?.components, "W:");
+            ulong hash = HashFnv1a(cleanXml);
+            if (state.SentHashes.TryGetValue(key, out ulong prevHash) && prevHash == hash)
+                continue;
+
+            state.SentHashes[key] = hash;
+            output ??= new List<ReplicaModMapComponent>(2);
+            output.Add(new ReplicaModMapComponent(key, cleanXml));
+        }
         return output;
     }
 
@@ -323,10 +325,13 @@ internal static class ReplicaModStateSync
             doc.LoadXml(xml);
             if (doc.DocumentElement == null) return;
 
-            Scribe.loader.curParent = null;
+            // Follow ScribeExtractor's load order for this existing root instance.
+            // Even null references and empty lists are keyed by parent and path.
+            Scribe.mode = LoadSaveMode.LoadingVars;
+            Scribe.loader.crossRefs.RegisterForCrossRefResolve(comp);
+            Scribe.loader.curParent = comp;
             Scribe.loader.curPathRelToParent = null;
             Scribe.loader.curXmlParent = doc.DocumentElement;
-            Scribe.mode = LoadSaveMode.LoadingVars;
             comp.ExposeData();
             Scribe.loader.initer.RegisterForPostLoadInit(comp);
             Scribe.loader.FinalizeLoading();

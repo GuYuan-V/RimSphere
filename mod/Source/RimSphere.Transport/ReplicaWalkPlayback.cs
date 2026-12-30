@@ -110,6 +110,7 @@ public sealed class ReplicaWalkPlayback
         _speed = 0;
     }
 
+    // Advance presentation time along the last known route.
     public Point Advance(double sharedMs, double elapsedMs, bool paused)
     {
         Extending = Waiting = OutOfCoordinates = false;

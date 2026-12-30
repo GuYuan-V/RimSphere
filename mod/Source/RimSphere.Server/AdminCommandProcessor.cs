@@ -14,6 +14,7 @@ public sealed class AdminCommandProcessor
         _host = host;
     }
 
+    // Check the caller's role before dispatching an admin action.
     public (bool Ok, string Output) Execute(PlayerRole callerRole, string callerId, string rawLine)
     {
         if (string.IsNullOrWhiteSpace(rawLine))
@@ -178,8 +179,8 @@ public sealed class AdminCommandProcessor
     private (bool, string) HandleTransferAbort(string[] parts)
     {
         if (parts.Length < 2) return (false, "Usage: /transfer-abort <transferId>");
-        bool ok = _host.Database.AbortTransferByAdmin(parts[1], "Aborted via admin command");
-        return ok ? (true, $"Aborted transfer {parts[1]}.") : (false, $"Transfer '{parts[1]}' not found or already committed.");
+        bool ok = _host.TryAbortUndispatched(parts[1]);
+        return ok ? (true, $"Aborted transfer {parts[1]}.") : (false, $"Transfer '{parts[1]}' not found, already dispatched or a final return.");
     }
 
     private (bool, string) HandleAnnounce(string trimmed)
@@ -191,6 +192,7 @@ public sealed class AdminCommandProcessor
         return (true, "Announcement broadcast.");
     }
 
+    // Parse configuration updates separately from read requests.
     private (bool, string) HandleConfig(string trimmed, string[] parts, string callerId)
     {
         if (parts.Length < 2) return (false, "Usage: /config get | /config set <json>");
@@ -216,6 +218,7 @@ public sealed class AdminCommandProcessor
         return (false, "Usage: /config get | /config set <json>");
     }
 
+    // Route package edits to the allow or block list.
     private (bool, string) HandleModList(string[] parts, bool isBan, string callerId)
     {
         string cmdName = isBan ? "/modban" : "/modallow";
@@ -297,6 +300,7 @@ public sealed class AdminCommandProcessor
             : $"Usage: {cmdName} list | add <packageId> | remove <packageId>");
     }
 
+    // Apply the developer-mode rule to the current session.
     private (bool, string) HandleDevMode(string[] parts, string callerId)
     {
         if (parts.Length < 2)

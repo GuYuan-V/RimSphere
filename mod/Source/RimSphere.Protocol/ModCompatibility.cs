@@ -78,6 +78,8 @@ public sealed class ServerLiveConfigDto
     public List<KnownPlayerRefDto> KnownPlayers { get; set; } = new();
     public List<string> ClientOptionalAllowlist { get; set; } = new();
     public int CoopJoinRejectCooldownSeconds { get; set; } = 30;
+    // A settings editor built before this option must not reset the server's clock policy.
+    public string? HomeClock { get; set; }
     public int NewColonyProtectionHours { get; set; } = 24;
     public int WarPrepMinutes { get; set; } = 15;
     public bool AllowPvpWar { get; set; } = true;
@@ -289,11 +291,13 @@ public static class ModPolicyEvaluator
         return policy.AutoAllowClientOptionalMods && mod.Category == ModCategory.ClientOptional;
     }
 
+    // Compare client content against the server's effective policy.
     public static ModCompatibilityReport Evaluate(
         IReadOnlyList<ModDescriptor> serverMods,
         IReadOnlyList<ModDescriptor> clientMods,
         ModPolicyConfig policy) => Evaluate(serverMods, clientMods, policy, isAdmin: false, playerId: null);
 
+    // Classify differences by package ID and load order.
     public static ModCompatibilityReport Evaluate(
         IReadOnlyList<ModDescriptor> serverMods,
         IReadOnlyList<ModDescriptor> clientMods,

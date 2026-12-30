@@ -12,20 +12,21 @@ namespace RimSphere.Client.Compat;
 
 internal static partial class TurretSync
 {
+    // Resolve the host turret before applying the requested command.
     internal static string? Execute(Map map, RemoteCommandPacket cmd)
     {
         if (cmd.Kind != RemoteCommandKind.EditTurret || cmd.PawnIds.Count != 0 || map.Disposed ||
             ReplicaClientManager.IsReplicaMap(map) || cmd.ClickedThingIds.Count is < 1 or > 2 ||
             cmd.ClickedThingIds[0] <= 0 || (cmd.Label != "target" && cmd.ClickedThingIds.Count != 1))
-            return "炮塔指令无效。";
+            return RimText.Get("炮塔指令无效。");
         var building = map.listerBuildings.allBuildingsColonist.FirstOrDefault(b => b.thingIDNumber == cmd.ClickedThingIds[0]);
         if (building is not Building_Turret { Spawned: true } t || t.Map != map || t.def.defName != cmd.DefName ||
-            t.Faction != Faction.OfPlayer || Contract(t) is not { } type) return "炮塔不存在或不属于该殖民地。";
+            t.Faction != Faction.OfPlayer || Contract(t) is not { } type) return RimText.Get("炮塔不存在或不属于该殖民地。");
         try
         {
             var row = CaptureOne(t, type);
             if (row == null || !row.Flags.HasFlag(Flags.CanHold) || row.Flags.HasFlag(Flags.WorldTarget))
-                return "此炮塔暂时只能由房主操作。";
+                return RimText.Get("此炮塔暂时只能由房主操作。");
             switch (cmd.Label)
             {
                 case "hold":
@@ -37,25 +38,25 @@ internal static partial class TurretSync
                             ReferenceEquals(action.Target, t) && action.GetInvocationList().Length == 1)
                         {
                             action();
-                            return Read(t, type, "holdFire") is bool hold && hold == cmd.BoolFlag ? null : "停火状态未改变。";
+                            return Read(t, type, "holdFire") is bool hold && hold == cmd.BoolFlag ? null : RimText.Get("停火状态未改变。");
                         }
-                    return "该炮塔不允许切换停火。";
+                    return RimText.Get("该炮塔不允许切换停火。");
                 case "clear":
                     if (!t.ForcedTarget.IsValid) return null;
                     if (row.Forced.ThingId != cmd.IntValue ||
                         (cmd.IntValue == 0 && row.Forced.PackedCell.ToString() != cmd.StuffDefName))
-                        return "炮塔目标已改变。";
+                        return RimText.Get("炮塔目标已改变。");
                     if (!t.GetGizmos().OfType<Command_Action>().Any(c => c.Visible && !c.Disabled &&
                         c.hotKey == KeyBindingDefOf.Misc5 && c.defaultLabel == "CommandStopForceAttack".Translate().ToString()))
-                        return "当前不能取消指定目标。";
+                        return RimText.Get("当前不能取消指定目标。");
                     t.OrderAttack(LocalTargetInfo.Invalid);
-                    return t.ForcedTarget.IsValid ? "取消指定目标失败。" : null;
+                    return t.ForcedTarget.IsValid ? RimText.Get("取消指定目标失败。") : null;
                 case "target":
-                    if (!row.Flags.HasFlag(Flags.CanForce)) return "此炮塔不允许指定目标。";
+                    if (!row.Flags.HasFlag(Flags.CanForce)) return RimText.Get("此炮塔不允许指定目标。");
                     return Attack(t, type, cmd);
                 case "shell":
                     if (t is not Building_TurretGun || !row.Flags.HasFlag(Flags.Extract) ||
-                        row.Loaded.Length == 0 || row.Loaded != cmd.StuffDefName) return "炮弹已更换或无法取出。";
+                        row.Loaded.Length == 0 || row.Loaded != cmd.StuffDefName) return RimText.Get("炮弹已更换或无法取出。");
                     foreach (var c in t.GetGizmos().OfType<Command_Action>())
                         if (c.Visible && !c.Disabled && c.defaultLabel == "CommandExtractShell".Translate().ToString() &&
                             c.action is { } extract && extract.Method.DeclaringType == type &&
@@ -64,16 +65,16 @@ internal static partial class TurretSync
                             extract();
                             return null;
                         }
-                    return "无法取出炮弹。";
+                    return RimText.Get("无法取出炮弹。");
                 case "ammo" or "reload" or "fire" or "aim" or "body":
                     return ExecuteCe(t, type, row, cmd);
-                default: return "未知炮塔操作。";
+                default: return RimText.Get("未知炮塔操作。");
             }
         }
         catch (Exception e)
         {
             Log.WarningOnce($"[RimSphere] 炮塔指令失败：{e.GetBaseException().Message}", 512642);
-            return "炮塔操作未获确认，请检查炮塔状态。";
+            return RimText.Get("炮塔操作未获确认，请检查炮塔状态。");
         }
     }
 
@@ -82,7 +83,7 @@ internal static partial class TurretSync
         var verb = t.AttackVerb;
         if (verb == null || !t.GetGizmos().OfType<Command_VerbTarget>().Any(c =>
                 c.Visible && !c.Disabled && c.verb == verb && c.hotKey == KeyBindingDefOf.Misc4))
-            return "当前无法指定目标，请检查屋顶和天气。";
+            return RimText.Get("当前无法指定目标，请检查屋顶和天气。");
         var map = t.Map;
         LocalTargetInfo target;
         if (cmd.ClickedThingIds.Count == 2)
@@ -90,25 +91,25 @@ internal static partial class TurretSync
             int id = cmd.ClickedThingIds[1];
             if (id <= 0 || id == t.thingIDNumber ||
                 map.listerThings.AllThings.FirstOrDefault(x => x.thingIDNumber == id) is not { Spawned: true } thing ||
-                thing.Map != map) return "目标已离开地图。";
+                thing.Map != map) return RimText.Get("目标已离开地图。");
             target = new LocalTargetInfo(thing);
         }
         else
         {
             if (!float.IsFinite(cmd.ClickX) || !float.IsFinite(cmd.ClickZ) || cmd.ClickX < 0 || cmd.ClickZ < 0 ||
-                cmd.ClickX >= map.Size.x || cmd.ClickZ >= map.Size.z) return "目标超出地图。";
+                cmd.ClickX >= map.Size.x || cmd.ClickZ >= map.Size.z) return RimText.Get("目标超出地图。");
             target = new LocalTargetInfo(new IntVec3((int)cmd.ClickX, 0, (int)cmd.ClickZ));
         }
         if (!target.Cell.InBounds(map) || target.Cell.Fogged(map) || target.Cell == t.Position ||
             !verb.targetParams.CanTarget(target.ToTargetInfo(map), verb) ||
-            !verb.ValidateTarget(target, false)) return "炮塔无法瞄准该目标。";
+            !verb.ValidateTarget(target, false)) return RimText.Get("炮塔无法瞄准该目标。");
         // CE's OrderAttack clears an existing target if passed an out-of-arc
         // target. Check its arc before touching any existing order.
         if (type != typeof(Building_TurretGun) && Read(t, type, "CompFireArc") is { } arc &&
             arc.GetType().GetMethod("WithinFireArc", [typeof(LocalTargetInfo)])?.Invoke(arc, [target]) is not true)
-            return "目标不在炮塔射界内。";
+            return RimText.Get("目标不在炮塔射界内。");
         t.OrderAttack(target);
-        return t.ForcedTarget == target ? null : "炮塔未接受目标，请检查射程。";
+        return t.ForcedTarget == target ? null : RimText.Get("炮塔未接受目标，请检查射程。");
     }
 
     private static bool Mirror(Building_Turret t, out Row row)
@@ -144,7 +145,7 @@ internal static partial class TurretSync
             {
                 if (selected.Thing.Map != t.Map || !ReplicaClientManager.TryGetRemoteId(selected.Thing, out int id))
                 {
-                    Messages.Message("所选目标尚未同步。", MessageTypeDefOf.RejectInput, false);
+                    Messages.Message(RimText.Get("所选目标尚未同步。"), MessageTypeDefOf.RejectInput, false);
                     return;
                 }
                 cmd.ClickedThingIds.Add(id);
@@ -153,11 +154,11 @@ internal static partial class TurretSync
             cmd.ClickZ = selected.Cell.z + .5f;
         }
         if (!RimSphereRuntime.Transport.Send(cmd))
-            Messages.Message("炮塔指令发送失败。", MessageTypeDefOf.RejectInput, false);
+            Messages.Message(RimText.Get("炮塔指令发送失败。"), MessageTypeDefOf.RejectInput, false);
     }
 
     private static string AmmoName(string name) =>
-        name.Length == 0 ? "无" : DefDatabase<ThingDef>.GetNamedSilentFail(name)?.LabelCap.ToString() ?? name;
+        name.Length == 0 ? RimText.Get("无") : DefDatabase<ThingDef>.GetNamedSilentFail(name)?.LabelCap.ToString() ?? name;
 
     private static IEnumerable<Gizmo> Buttons(Building_Turret t)
     {
@@ -173,7 +174,7 @@ internal static partial class TurretSync
             c.groupable = false;
             c.icon = ContentFinder<Texture2D>.Get(path, false) ?? TexCommand.FireAtWill;
             c.hotKey = hotkey;
-            if (!Authorized) c.Disable("需要共管规划权限。");
+            if (!Authorized) c.Disable(RimText.Get("需要共管规划权限。"));
             return c;
         }
         if (row.Flags.HasFlag(Flags.CanForce))
@@ -202,8 +203,8 @@ internal static partial class TurretSync
                     .Select(name => new FloatMenuOption((name == row.Selected ? "✓ " : "") + AmmoName(name),
                         name == row.Selected ? null : () => Send(t, row, "ammo", name))).ToList();
                 if (options.Count > 0) Find.WindowStack.Add(new FloatMenu(options));
-            } }, "选择弹药", "UI/Buttons/Reload");
-            if (row.Flags.HasFlag(Flags.Reloading)) choose.Disable("正在装填。");
+            } }, RimText.Get("选择弹药"), "UI/Buttons/Reload");
+            if (row.Flags.HasFlag(Flags.Reloading)) choose.Disable(RimText.Get("正在装填。"));
             if (row.Selected.Length != 0 && DefDatabase<ThingDef>.GetNamedSilentFail(row.Selected)?.uiIcon is { } icon)
                 choose.icon = icon;
             yield return choose;
@@ -211,9 +212,9 @@ internal static partial class TurretSync
         if (row.Flags.HasFlag(Flags.CanReload))
         {
             var reload = Button(new Command_Action { action = () => Send(t, row, "reload", row.Selected) },
-                "装填", "UI/Buttons/Reload");
+                RimText.Get("装填"), "UI/Buttons/Reload");
             if (!ReplicaClientManager.CurrentPermissions.CanControlHostPawns())
-                reload.Disable("需要炮手控制权限。");
+                reload.Disable(RimText.Get("需要炮手控制权限。"));
             yield return reload;
         }
         if (!row.Flags.HasFlag(Flags.CombatExtended)) yield break;
@@ -225,8 +226,8 @@ internal static partial class TurretSync
         {
             var (label, path) = row.TargetMode switch
             {
-                "head" => ("瞄准头部", "head"), "torso" => ("瞄准躯干", "center"),
-                "legs" => ("瞄准腿部", "legs"), "automatic" => ("自动瞄准", "auto"), _ => ("", "")
+                "head" => (RimText.Get("瞄准头部"), "head"), "torso" => (RimText.Get("瞄准躯干"), "center"),
+                "legs" => (RimText.Get("瞄准腿部"), "legs"), "automatic" => (RimText.Get("自动瞄准"), "auto"), _ => ("", "")
             };
             if (path.Length != 0)
                 yield return Button(new Command_Action { action = () => Send(t, row, "body", row.TargetMode) },
@@ -271,14 +272,14 @@ internal static partial class TurretSync
         static IEnumerable<MethodBase> TargetMethods() => TurretMethods(nameof(Building_Turret.GetInspectString));
         static void Postfix(Building_Turret __instance, ref string __result)
         {
-            if (!Mirror(__instance, out var row) || __result?.Contains("【炮塔】") == true) return;
-            string state = row.Flags.HasFlag(Flags.Hold) ? "停火" : row.Flags.HasFlag(Flags.Reloading) ? "装填中" :
-                row.Flags.HasFlag(Flags.Burst) ? "开火" : row.Warmup > 0 ? $"瞄准 {row.Warmup / 60f:0.0}s" :
-                row.Cooldown > 0 ? $"冷却 {row.Cooldown / 60f:0.0}s" : row.Flags.HasFlag(Flags.Active) ? "就绪" : "未激活";
-            __result += $"\n【炮塔】{state}  {row.Angle / 10f:0.#}°";
+            if (!Mirror(__instance, out var row) || __result?.Contains(RimText.Get("【炮塔】")) == true) return;
+            string state = row.Flags.HasFlag(Flags.Hold) ? RimText.Get("停火") : row.Flags.HasFlag(Flags.Reloading) ? RimText.Get("装填中") :
+                row.Flags.HasFlag(Flags.Burst) ? RimText.Get("开火") : row.Warmup > 0 ? string.Format(RimText.Get("瞄准 {0:0.0}s"), row.Warmup / 60f) :
+                row.Cooldown > 0 ? string.Format(RimText.Get("冷却 {0:0.0}s"), row.Cooldown / 60f) : row.Flags.HasFlag(Flags.Active) ? RimText.Get("就绪") : RimText.Get("未激活");
+            __result += string.Format(RimText.Get("\n【炮塔】{0}  {1}°"), state, (row.Angle / 10f).ToString("0.#"));
             if (row.Loaded.Length != 0 || row.Capacity > 0)
-                __result += $"\n弹药  {AmmoName(row.Loaded)}  {row.Magazine}" + (row.Capacity > 0 ? $"/{row.Capacity}" : "");
-            if (row.Selected.Length != 0 && row.Selected != row.Loaded) __result += "\n待装填  " + AmmoName(row.Selected);
+                __result += string.Format(RimText.Get("\n弹药  {0}  {1}"), AmmoName(row.Loaded), row.Magazine) + (row.Capacity > 0 ? $"/{row.Capacity}" : "");
+            if (row.Selected.Length != 0 && row.Selected != row.Loaded) __result += RimText.Get("\n待装填  ") + AmmoName(row.Selected);
         }
     }
 }

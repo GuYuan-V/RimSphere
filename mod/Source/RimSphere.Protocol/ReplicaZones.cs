@@ -44,6 +44,7 @@ public sealed class ReplicaZones
         return payload.Length == 0 ? null : new ReplicaZones(payload);
     }
 
+    // Pack zone membership for transmission.
     public static ReplicaZones Pack(Layer layer)
     {
         int size = GridSize(layer.Width, layer.Height);

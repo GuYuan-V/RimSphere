@@ -17,8 +17,10 @@ internal static class PatchLandValidation
     {
         if (!LandClient.Independent || !tile.Valid) return;
         // Random world generation also calls this method to place NPC factions.
-        if (reason == null && Find.WindowStack?.IsOpen<Page_SelectStartingSite>() != true) return;
-        if (LandClient.Blocked(tile) is not { } why) return;
+        if (reason == null && !WorldPointers.ChoosingSite) return;
+        // PostOpen may request a random preview before the first directory arrives.
+        // BeforeSettlement still requires a complete directory and a reservation.
+        if (LandClient.Blocked(tile, preview: reason == null) is not { } why) return;
         // A remote map marker can already make vanilla reject this tile with
         // a generic message. Always show the owner when it is a claimed site.
         reason?.Clear().Append(why);

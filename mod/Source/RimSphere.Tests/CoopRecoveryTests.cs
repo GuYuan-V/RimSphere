@@ -6,6 +6,29 @@ namespace RimSphere.Tests;
 
 public class CoopRecoveryTests
 {
+    [Fact]
+    public void PrisonerSurgeryChangesPassDeltaFilterWithoutWaitingForRefresh()
+    {
+        var filter = new ReplicaSnapshotPolicy.NonPlayerHealthFilter();
+        var row = new ReplicaPawnDetails { PawnId = 89 };
+        bool Changed() => filter.ShouldEmit(row.PawnId, true, ReplicaSnapshotPolicy.ComputePawnSignature(row), false);
+        Assert.True(Changed());
+        Assert.False(Changed());
+        row.Operations.Add(new(12, "Anesthetize", -1, false));
+        Assert.True(Changed());
+        row.Operations[0] = row.Operations[0] with { Suspended = true };
+        Assert.True(Changed());
+        row.Operations.Add(new(13, "Install", 2, false));
+        Assert.True(Changed());
+        row.Operations.Reverse();
+        Assert.True(Changed());
+        row.Operations[0] = row.Operations[0] with { PartIndex = 5 };
+        Assert.True(Changed());
+        row.Operations.Clear();
+        Assert.True(Changed());
+        Assert.False(Changed());
+    }
+
     private static readonly string Visit = Guid.NewGuid().ToString("N");
     private static CoopJoinRequestPacket Request(string player = "guest", string key = "home", string? token = null)
         => new() { RequesterPlayerId = player, TargetSettlementKey = key, Message = token ?? CoopContinuity.Resume + Visit };

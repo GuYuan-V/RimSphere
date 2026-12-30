@@ -63,6 +63,11 @@ internal static class ReplicaEnvironmentSync
         ReplicaModVisualThingSync.ResetHostMap(map);
         ReplicaQuestSync.ResetHostMap(map);
         ReplicaModStateSync.ResetHostMap(map);
+        ReplicaIdeoSync.ResetHostMap(map);
+        ReplicaHistorySync.ResetHostMap(map);
+        ReplicaFactionSync.ResetHostMap(map);
+        ReplicaGeneSync.ResetHostMap(map);
+        ReplicaMechanitorSync.ResetHostMap(map);
     }
 
     private const int FastGasDeltaCap = 512;
@@ -181,21 +186,23 @@ internal static class ReplicaEnvironmentSync
 
     public static ReplicaEnvironment? Capture(Map map, bool initial) => CaptureWithViews(map, initial, null);
 
+    // Sample visible environmental changes for active viewers.
     public static ReplicaEnvironment? CaptureWithViews(Map map, bool initial, ReplicaViewportPolicy? views)
     {
         if (map == null || map.Disposed || ReplicaClientManager.IsReplicaMap(map))
             return null;
 
         int n = map.cellIndices.NumGridCells;
-        if (n <= 0 || n > ReplicaEnvironment.MaxCells)
+        if (n <= 0)
             return null;
+        bool gridsAllowed = n <= ReplicaEnvironment.MaxCells;
 
         var state = HostStates.GetValue(map, static _ => new HostState());
         float now = Time.realtimeSinceStartup;
 
         if (initial)
         {
-            bool seedState = !state.Initialized;
+            bool seedState = gridsAllowed && !state.Initialized;
             if (seedState)
             {
                 state.SentGas = new uint[n];
@@ -209,7 +216,7 @@ internal static class ReplicaEnvironmentSync
             var env = new ReplicaEnvironment();
 
             // Gas
-            if (map.gasGrid != null && AnyGasEverAddedRef(map.gasGrid))
+            if (gridsAllowed && map.gasGrid != null && AnyGasEverAddedRef(map.gasGrid))
             {
                 uint[] raw = GasDensityRef(map.gasGrid);
                 int count = Math.Min(raw.Length, n);
@@ -232,7 +239,7 @@ internal static class ReplicaEnvironmentSync
             }
 
             // Snow
-            if (map.snowGrid != null && map.snowGrid.TotalDepth > 0.01f)
+            if (gridsAllowed && map.snowGrid != null && map.snowGrid.TotalDepth > 0.01f)
             {
                 byte[] grid = new byte[n];
                 bool any = false;
@@ -251,7 +258,7 @@ internal static class ReplicaEnvironmentSync
             }
 
             // Sand (Odyssey)
-            if (ModsConfig.OdysseyActive && map.sandGrid != null && map.sandGrid.TotalDepth > 0.01f)
+            if (gridsAllowed && ModsConfig.OdysseyActive && map.sandGrid != null && map.sandGrid.TotalDepth > 0.01f)
             {
                 byte[] grid = new byte[n];
                 bool any = false;
@@ -270,7 +277,7 @@ internal static class ReplicaEnvironmentSync
             }
 
             // Pollution
-            if (ModsConfig.BiotechActive && map.pollutionGrid != null && map.pollutionGrid.TotalPollution > 0)
+            if (gridsAllowed && ModsConfig.BiotechActive && map.pollutionGrid != null && map.pollutionGrid.TotalPollution > 0)
             {
                 byte[] mask = new byte[(n + 7) >> 3];
                 bool any = false;
@@ -328,6 +335,17 @@ internal static class ReplicaEnvironmentSync
         }
 
         // Live delta capture
+        if (!gridsAllowed)
+        {
+            if (now < state.NextSlowCheck) return null;
+            state.NextSlowCheck = now + 2.0f;
+            var largeComps = ReplicaModMapCompSync.Capture(map, initial: false, now, smallOnly: false);
+            if (largeComps is not { Count: > 0 }) return null;
+            var compEnv = new ReplicaEnvironment();
+            compEnv.MapComponents.AddRange(largeComps);
+            compEnv.Flags2 |= ReplicaEnvironmentFlags2.HasMapComponents;
+            return compEnv;
+        }
         if (!state.Initialized || state.SentGas.Length != n)
         {
             state.SentGas = new uint[n];
@@ -482,6 +500,7 @@ internal static class ReplicaEnvironmentSync
         return delta.IsEmpty ? null : delta;
     }
 
+    // Apply environmental data to the replica map.
     public static void Apply(Map map, ReplicaEnvironment? env)
     {
         if (env == null || env.IsEmpty || map == null || map.Disposed || !ReplicaClientManager.IsReplicaMap(map))

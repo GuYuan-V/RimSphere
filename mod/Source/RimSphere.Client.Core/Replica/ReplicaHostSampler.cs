@@ -25,7 +25,7 @@ public static class ReplicaHostSampler
         public float PendingSwitchAt;
         public uint Sequence;
         public readonly List<MapDeltaEvent> PendingEvents = new();
-        public readonly Dictionary<int, Thing> ChangedForbids = new();
+        public readonly Dictionary<int, Thing> ChangedItems = new();
         public ReplicaShotSampler Shots = new();
         public ReplicaEffectSampler Effects = new();
         public readonly Dictionary<int, (PawnSignature Signature, long Stamp, int Interval)> LastSentPawns = new();
@@ -59,6 +59,7 @@ public static class ReplicaHostSampler
         public float NextEnvSyncRealtime;
         public float LastPanelCapture;
         public bool Requested;
+        public bool NotifiedGravshipTransition;
         public ReplicaReadoutFilter Changes = new();
         public ReplicaFieldSync.WildPlants WildPlants = new();
         public float LastClock;
@@ -80,11 +81,12 @@ public static class ReplicaHostSampler
         public void ResetForMap(Map newMap)
         {
             ReplicaEnvironmentSync.ResetHostMap(newMap);
+            ReplicaItemVisualSync.ResetHostMap(newMap);
             Map = newMap;
             PendingSwitchMap = null;
             PendingSwitchAt = 0f;
             PendingEvents.Clear();
-            ChangedForbids.Clear();
+            ChangedItems.Clear();
             Shots = new();
             Effects = new();
             LastSentPawns.Clear();
@@ -147,6 +149,9 @@ public static class ReplicaHostSampler
 
     public static bool IsSamplingMap(Map? map) => IsSamplingAny && map != null && SessionsByMap.ContainsKey(map);
 
+    internal static bool IsViewerSelection(Map map, int id) =>
+        SessionsByMap.TryGetValue(map, out var session) && session.SelectionRoutes.IsSelected(id);
+
     internal static ReplicaEffectSampler? PresentationFor(Map? map) =>
         IsSamplingAny && map is { Disposed: false } && SessionsByMap.TryGetValue(map, out var s) &&
         s.ViewerCount > s.HostileFoggedViewers.Count ? s.Effects : null;
@@ -158,7 +163,10 @@ public static class ReplicaHostSampler
     {
         if (packet.SenderId.Length != 0 && SessionsByKey.TryGetValue(packet.SettlementKey, out var session) &&
             !session.HostileFoggedViewers.Contains(packet.SenderId))
+        {
             session.SelectionRoutes.Select(packet, (long)(Time.realtimeSinceStartupAsDouble * 1000));
+            if (session.Map is { Disposed: false } map) Compat.ModSyncBridge.OnSelection(map, packet);
+        }
     }
 
     internal static void OnViewport(ReplicaViewportPacket packet)
@@ -192,6 +200,52 @@ public static class ReplicaHostSampler
         }
     }
 
+    internal static bool QueueWorldPawnHydrate(Map? map, Pawn? worldPawn)
+    {
+        if (worldPawn == null || !IsSamplingAny) return false;
+        StreamSession? session = null;
+        if (map != null && SessionsByMap.TryGetValue(map, out var bound))
+            session = bound;
+        else
+            session = SessionsByKey.Values.FirstOrDefault(s => s.ViewerCount > s.HostileFoggedViewers.Count && s.Map is { Disposed: false });
+        if (session?.Map is not { Disposed: false } targetMap || session.ViewerCount <= session.HostileFoggedViewers.Count)
+            return false;
+
+        try
+        {
+            const int HydrateRawChunk = 9000;
+            byte[] blob = Transfer.ScribeTransferPacker.PackReplicaPawns([worldPawn], includeRecords: true);
+            if (blob.Length is <= 0 or > HydrateRawChunk * 16)
+            {
+                RimSphereLog.Warn("COMPAT", $"打包贵族 {worldPawn.thingIDNumber} 完整 Scribe 数据大小越界（{blob.Length} 字节）。");
+                return false;
+            }
+            int totalParts = (blob.Length + HydrateRawChunk - 1) / HydrateRawChunk;
+            for (int pi = 0; pi < totalParts; pi++)
+            {
+                int offset = pi * HydrateRawChunk;
+                int len = Math.Min(HydrateRawChunk, blob.Length - offset);
+                session.PendingEvents.Add(new MapDeltaEvent
+                {
+                    Kind = MapDeltaEventKind.PawnScribeHydrate,
+                    ThingId = worldPawn.thingIDNumber,
+                    CellX = 65535,
+                    CellZ = 65535,
+                    Rotation = 255,
+                    IntValue = (pi << 16) | totalParts,
+                    Label = Convert.ToBase64String(blob, offset, len)
+                });
+            }
+            RequestPanelRefresh(targetMap);
+            return true;
+        }
+        catch (Exception ex)
+        {
+            RimSphereLog.Warn("COMPAT", $"打包贵族 {worldPawn.thingIDNumber} 完整 Scribe 数据失败：{ex.Message}");
+            return false;
+        }
+    }
+
     private static bool IsGravshipTransitioning()
     {
         if (!ModsConfig.OdysseyActive) return false;
@@ -215,6 +269,7 @@ public static class ReplicaHostSampler
         return UI.ColonyName.FindActiveStreamMap();
     }
 
+    // Track which viewers need an initial map.
     public static void OnStreamState(ReplicaStreamStatePacket pkt)
     {
         if (!pkt.ShouldStream || pkt.ViewerCount <= 0)
@@ -225,6 +280,7 @@ public static class ReplicaHostSampler
                 if (existing.Map != null)
                 {
                     ReplicaEnvironmentSync.ResetHostMap(existing.Map);
+                    ReplicaItemVisualSync.ResetHostMap(existing.Map);
                     SessionsByMap.Remove(existing.Map);
                 }
             }
@@ -242,6 +298,7 @@ public static class ReplicaHostSampler
             if (map != null)
             {
                 SessionsByMap[map] = session;
+                session.Views.SetBandSlot(ReplicaBandSync.GetBandSlot(map));
                 TrackExistingProjectiles(session, map);
             }
         }
@@ -253,6 +310,7 @@ public static class ReplicaHostSampler
                 session.ResetForMap(map);
                 session.HadBoundMap = true;
                 SessionsByMap[map] = session;
+                session.Views.SetBandSlot(ReplicaBandSync.GetBandSlot(map));
                 TrackExistingProjectiles(session, map);
             }
             else
@@ -313,20 +371,29 @@ public static class ReplicaHostSampler
     public static void ClearAll()
     {
         foreach (var m in SessionsByMap.Keys)
+        {
             ReplicaEnvironmentSync.ResetHostMap(m);
+            ReplicaItemVisualSync.ResetHostMap(m);
+        }
         SessionsByKey.Clear();
         SessionsByMap.Clear();
         IsSamplingAny = false;
     }
 
-    internal static void NotifyForbidChanged(Thing thing)
+    internal static void NotifyItemChanged(Thing thing)
     {
         if (!IsSamplingAny || thing.Map is not { } map || !SessionsByMap.TryGetValue(map, out var s) ||
             s.ViewerCount <= s.HostileFoggedViewers.Count) return;
+        // A mass casualty event otherwise invalidates the entire panel several
+        // times a second. Spawn/despawn remains immediate and the ordinary
+        // one-second inspection page follows even while paused.
+        if (thing is Corpse && (ReplicaPawnSync.HasCrowd(map) ||
+            map.listerThings.ThingsInGroup(ThingRequestGroup.Corpse).Count >= 12))
+            return;
         if (thing is Corpse or MinifiedThing or UnfinishedThing)
             RequestPanelRefresh(map);
-        else if (s.ChangedForbids.Count < 8192)
-            s.ChangedForbids[thing.thingIDNumber] = thing;
+        else if (s.ChangedItems.Count < 8192)
+            s.ChangedItems[thing.thingIDNumber] = thing;
         else RequestPanelRefresh(map);
     }
 
@@ -396,7 +463,7 @@ public static class ReplicaHostSampler
         s.LastDoorStates.Remove(thing.thingIDNumber);
         s.LastCombatAims.Remove(thing.thingIDNumber);
         s.LastFireSizes.Remove(thing.thingIDNumber);
-        s.ChangedForbids.Remove(thing.thingIDNumber);
+        s.ChangedItems.Remove(thing.thingIDNumber);
         PlanAttributionTracker.RemoveThing(thing.thingIDNumber);
 
         s.PendingEvents.Add(new MapDeltaEvent
@@ -468,15 +535,16 @@ public static class ReplicaHostSampler
             s.Shots.Blast(blast, Find.TickManager.TicksGame);
     }
 
-    internal static void NotifyPawnDamage(Pawn victim, float amount)
+    internal static void NotifyPawnDamage(Map map, int victimId, IntVec3 cell, float amount)
     {
-        if (victim?.Map != null && SessionsByMap.TryGetValue(victim.Map, out var s))
-            s.Shots.Damage(victim, amount, Find.TickManager.TicksGame);
+        if (SessionsByMap.TryGetValue(map, out var s))
+            s.Shots.Damage(victimId, cell, amount, Find.TickManager.TicksGame);
     }
 
     private static byte ReadHostSpeed(TickManager clock) =>
         (byte)(clock.Paused ? TimeSpeed.Paused : clock.CurTimeSpeed);
 
+    // Schedule movement and slower colony updates independently.
     public static void TickSample()
     {
         if (!IsSamplingAny || !RimSphereRuntime.IsConnected) return;
@@ -501,6 +569,15 @@ public static class ReplicaHostSampler
 
             if (IsGravshipTransitioning())
             {
+                if (!session.NotifiedGravshipTransition && session.FriendlyViewers.Count > 0)
+                {
+                    session.NotifiedGravshipTransition = true;
+                    RimSphereRuntime.Transport.Send(new ChatSendPacket
+                    {
+                        ChatChannel = ChatChannel.Global,
+                        Text = RimText.Get("[星环共境] 房主正在驾驶逆重飞船升空/转场，着陆后将自动同步新地图。")
+                    });
+                }
                 if (session.Map is { Disposed: true } oldMap)
                 {
                     SessionsByMap.Remove(oldMap);
@@ -508,6 +585,7 @@ public static class ReplicaHostSampler
                 }
                 continue;
             }
+            if (session.NotifiedGravshipTransition) session.NotifiedGravshipTransition = false;
 
             Map? targetMap = ResolveHostedMap(session.SettlementKey);
             if (targetMap == null || targetMap.Disposed)
@@ -548,7 +626,7 @@ public static class ReplicaHostSampler
                 {
                     string newName = UI.ColonyName.Read(targetMap);
                     RimSphereLog.Info("REPLICA", $"房主地图已切换至 {targetMap.Tile}（{newName}），已自动无缝跟随并推送新快照。");
-                    Messages.Message($"共管画面已自动跟随切换至「{newName}」。", MessageTypeDefOf.NeutralEvent, false);
+                    Messages.Message(string.Format(RimText.Get("共管画面已自动跟随切换至「{0}」。"), newName), MessageTypeDefOf.NeutralEvent, false);
                 }
                 continue;
             }
@@ -567,7 +645,7 @@ public static class ReplicaHostSampler
                 HostTimeSpeed = ReadHostSpeed(clock)
             };
 
-            string curWeather = sessionMap.weatherManager?.curWeather?.defName ?? string.Empty;
+            string curWeather = sessionMap.weatherManager?.CurWeatherPerceived?.defName ?? string.Empty;
             bool speedChanged = session.LastTimeSpeed != batch.HostTimeSpeed;
             if (speedChanged) session.Walks.Clear();
             bool envSyncDue = now >= session.NextEnvSyncRealtime || speedChanged ||
@@ -587,6 +665,8 @@ public static class ReplicaHostSampler
                     batch.ColonyStatus = ReplicaReadouts.CaptureWithViews(
                         sessionMap, initial: false, session.UsingViews ? session.Views : null);
                     batch.ColonyStatus.Pawns?.AddProfileEvents(session.PendingEvents);
+                    ReplicaClientManager.AppendAnimalRoster(sessionMap, session.PendingEvents);
+                    Compat.ModSyncBridge.Capture(sessionMap, session.PendingEvents);
                     if (batch.ColonyStatus.Fields is { } fields)
                         session.WildPlants.AppendChanges(sessionMap, fields, now);
                     session.WorkState.Sample(sessionMap, session.PendingEvents, now);
@@ -666,6 +746,7 @@ public static class ReplicaHostSampler
                     batch.HostAlerts = alerts;
                     session.PendingEvents.AddRange(targets);
                     session.Letters.CopyBatchTo(batch.HostLetters);
+                    HostLetterOutbox.AppendTargets(sessionMap, batch.HostLetters, session.PendingEvents);
                 }
             }
 
@@ -684,8 +765,19 @@ public static class ReplicaHostSampler
             bool fullRefresh = session.Views.FullRefreshPending && session.ViewerCount > session.HostileFoggedViewers.Count;
             if (fullRefresh) session.Walks.Clear();
             session.SelectionRoutes.Refresh(batch.HostFrameMs);
+            session.Effects.Crowd.Begin(session.UsingViews ? session.Views : null);
             if (pawns != null)
             {
+                // Mixed/legacy rooms, PvP, player units and both players' selections
+                // retain their existing cadence. Count the group once per sample.
+                static bool CrowdNpc(Pawn actor) => actor is { Spawned: true, Faction.IsPlayer: false } &&
+                    (actor.RaceProps.Humanlike || actor.RaceProps.IsMechanoid) &&
+                    !actor.IsPlayerControlled && !actor.IsPrisonerOfColony && !actor.IsSlaveOfColony;
+                int group = 0;
+                if (adaptive && session.HostileFoggedViewers.Count == 0 && pawns.Count >= ReplicaCrowdMotion.MinimumGroup)
+                    for (int n = 0; n < pawns.Count; n++)
+                        if (CrowdNpc(pawns[n])) group++;
+                int groupPeriod = ReplicaCrowdMotion.PeriodMs(group);
                 for (int i = 0; i < pawns.Count; i++)
                 {
                     Pawn p = pawns[i];
@@ -702,13 +794,27 @@ public static class ReplicaHostSampler
                     byte moodBucket = (byte)(moodPct / 5);
                     bool moving = p.pather?.Moving == true;
                     byte flags = BuildPawnFlags(p, moving);
-                    if (session.ViewerCount > session.HostileFoggedViewers.Count)
-                        SamplePawnAim(session, sessionMap, p);
                     int pathSig = moving ? (p.pather!.Destination.Cell.x | (p.pather.Destination.Cell.z << 16)) : 0;
                     bool pathChanged = session.SelectionRoutes.Capture(p, pathSig, flags, batch.HostFrameMs, session.PendingEvents);
                     bool known = session.LastSentPawns.TryGetValue(p.thingIDNumber, out var last);
                     var prev = last.Signature;
-                    bool refresh = fullRefresh || (refreshPlayers && (p.Faction == Faction.OfPlayer || p.RaceProps.Humanlike || (flags & 0x10) != 0));
+                    bool crowd = groupPeriod > 0 && CrowdNpc(p) && !session.SelectionRoutes.IsSelected(p.thingIDNumber) &&
+                        Find.Selector?.IsSelected(p) != true && !session.UnsupportedPaths.Contains(p.thingIDNumber);
+                    if (groupPeriod > 0 && !speedChanged && batch.HostTimeSpeed is > 0)
+                        session.Effects.Crowd.Track(p.thingIDNumber, p.Position.x, p.Position.z, crowd);
+                    bool outside = crowd && session.UsingViews && !session.Views.IsNearAnyView(qx >> 6, qz >> 6);
+                    if (outside)
+                    {
+                        // Drop only invisible aiming animations. Clear the lease and
+                        // force a fresh aim as soon as any viewer approaches or selects.
+                        if (session.LastCombatAims.Remove(p.thingIDNumber))
+                            ReplicaEffectSampler.EmitStopAim(sessionMap, p);
+                    }
+                    else if (session.ViewerCount > session.HostileFoggedViewers.Count)
+                        SamplePawnAim(session, sessionMap, p, crowd);
+                    bool refresh = fullRefresh || (crowd
+                        ? ReplicaCrowdMotion.Refresh(p.thingIDNumber, batch.HostFrameMs, last.Stamp, moving)
+                        : refreshPlayers && (p.Faction == Faction.OfPlayer || p.RaceProps.Humanlike || (flags & 0x10) != 0));
                     int interval = 0;
                     uint route = 0;
                     if (moving && batch.HostTimeSpeed is > 0 && (includeWalkRoutes || session.UsingViews) &&
@@ -725,6 +831,7 @@ public static class ReplicaHostSampler
                         {
                             // A custom pather must not interrupt movement for the whole map.
                             interval = 0;
+                            crowd = false;
                             session.UnsupportedPaths.Add(p.thingIDNumber);
                             RimSphereLog.Warn("REPLICA", $"无法读取 {p.def.defName} 的路线，改用坐标同步（{ex.GetType().Name}）。");
                         }
@@ -732,8 +839,15 @@ public static class ReplicaHostSampler
 
                     var sig = new PawnSignature(qx, qz, rot, hp, moodBucket, flags, pathSig, route);
                     if (known && hp != prev.Hp && session.ViewerCount > session.HostileFoggedViewers.Count)
-                        session.NextEnvSyncRealtime = Math.Min(session.NextEnvSyncRealtime, now + 0.25f);
+                    {
+                        // HP is already in this movement sample. Group a raid's
+                        // wounds without rebuilding every colony page on each hit.
+                        float delay = pawns.Count >= 96 && p.Faction != Faction.OfPlayer && !p.IsPrisonerOfColony ? 1f : .25f;
+                        session.NextEnvSyncRealtime = Math.Min(session.NextEnvSyncRealtime, now + delay);
+                    }
                     bool changed = !known || prev != sig;
+                    bool grouped = crowd && moving && includeWalkRoutes && (flags & 15) == 8;
+                    if (grouped) interval = Math.Max(interval, ReplicaCrowdMotion.IntervalMs(groupPeriod, outside));
                     bool promoted = moving && interval < last.Interval;
                     if (!changed && !refresh && !promoted && !pathChanged && !(moving && speedChanged))
                         continue;
@@ -741,7 +855,19 @@ public static class ReplicaHostSampler
                     anyActivity |= changed;
                     bool force = !known || refresh || speedChanged || promoted || pathChanged || !sig.SameState(prev);
                     if (promoted) session.Promoted++;
-                    if (interval > 0)
+                    if (grouped)
+                    {
+                        if (ReplicaCrowdMotion.Defer(p.thingIDNumber, batch.HostFrameMs, last.Stamp, interval, force, sig, prev))
+                        {
+                            session.Deferred++;
+                            continue;
+                        }
+                        if (last.Interval == 0) session.Walks.Remove(p.thingIDNumber);
+                        // The route is a drawing hint only. Keep observing it for
+                        // blockage and turn detection, even outside every camera.
+                        if (outside) route = 0;
+                    }
+                    else if (interval > 0)
                     {
                         // The last sent signature stays intact while we wait. Stops, turns,
                         // order changes, HP, clock and other non-position changes go through.
@@ -848,20 +974,23 @@ public static class ReplicaHostSampler
 
             // Read the final value, coalescing all changes for a stack in this
             // frame. Limit bursts when an allow-all tool touches the whole map.
-            if (session.ChangedForbids.Count != 0)
+            if (session.ChangedItems.Count != 0)
             {
                 int budget = 256;
-                foreach (var (id, item) in session.ChangedForbids)
+                foreach (var (id, item) in session.ChangedItems)
                 {
-                    session.ChangedForbids.Remove(id);
+                    session.ChangedItems.Remove(id);
                     if (!item.Spawned || item.Map != sessionMap) continue;
+                    bool stack = ReplicaItemSync.Eligible(item) && item.def.stackLimit > 1;
                     session.PendingEvents.Add(new MapDeltaEvent
                     {
-                        Kind = MapDeltaEventKind.ThingUpdated, ThingId = id, Flags = BuildThingFlags(item)
+                        Kind = MapDeltaEventKind.ThingUpdated, ThingId = id, Flags = BuildThingFlags(item),
+                        IntValue = stack ? item.stackCount : 0, DefName = stack ? item.def.defName : string.Empty
                     });
                     if (--budget == 0) break;
                 }
             }
+            session.Shots.Crowd = session.Effects.Crowd;
             session.Shots.Flush(sessionMap, batch);
             anyActivity |= batch.CombatVisuals.Count > 0;
             if (session.ViewerCount > session.HostileFoggedViewers.Count)
@@ -894,6 +1023,8 @@ public static class ReplicaHostSampler
             {
                 batch.TargetViewerId = string.Empty;
                 bool sent = RimSphereRuntime.Transport.Send(batch);
+                if (sent && batch.ColonyStatus?.Extras?.GlobalModStates != null)
+                    Compat.ModSyncBridge.ConfirmGlobalsWritten(batch.ColonyStatus.Extras.WrittenGlobalSchemas);
                 if (sent && fullRefresh && pawns != null) session.Views.ConfirmFullRefresh();
                 if (sent && pendingPanelSig != null)
                 {
@@ -976,6 +1107,7 @@ public static class ReplicaHostSampler
         return edifice != null && edifice.def.blockLight;
     }
 
+    // Send the initial map before incremental changes.
     private static void SendInitialSnapshot(StreamSession session, string targetViewerId, bool isHostileFogged)
     {
         if (session.Map is not { Disposed: false } map) return;
@@ -987,7 +1119,7 @@ public static class ReplicaHostSampler
         Vector2 longLat = Find.WorldGrid != null && map.Tile.Valid
             ? Find.WorldGrid.LongLatOf(map.Tile)
             : Vector2.zero;
-        string weatherDefName = map.weatherManager?.curWeather?.defName ?? string.Empty;
+        string weatherDefName = map.weatherManager?.CurWeatherPerceived?.defName ?? string.Empty;
         TickManager clock = Find.TickManager;
 
         var snap = new MapSnapshotData
@@ -1019,12 +1151,15 @@ public static class ReplicaHostSampler
         if (!isHostileFogged)
         {
             snap.ColonyStatus = ReplicaReadouts.Capture(map, initial: true);
+            try { snap.ItemVisuals = ReplicaItemVisualSync.Capture(map, initial: true); }
+            catch (Exception ex) { Log.WarningOnce($"[RimSphere] 物品外观快照采集失败：{ex.Message}", 508914); }
             snap.WorkProgress = ReplicaWorkProgress.Capture(map);
             snap.HostAlerts = CaptureHostAlerts(map, null);
             // New subscribers also need the current targets and circuit membership.
             session.LastRightPanelSig = string.Empty;
             session.WorkState.Refresh();
             snap.HostLetters = session.Letters.Snapshot(session.ViewerCount > session.HostileFoggedViewers.Count + 1);
+            HostLetterOutbox.AppendTargets(map, snap.HostLetters, session.PendingEvents);
         }
 
         for (int i = 0; i < cellCount; i++)
@@ -1194,6 +1329,7 @@ public static class ReplicaHostSampler
             bool offerViews = !isHostileFogged;
             if (offerViews)
             {
+                session.Views.SetBandSlot(ReplicaBandSync.GetBandSlot(map));
                 if (!string.IsNullOrEmpty(targetViewerId))
                     session.Views.Expect(targetViewerId, snapId);
                 else
@@ -1216,6 +1352,7 @@ public static class ReplicaHostSampler
         }
     }
 
+    // Include visible threats near the reported views.
     private static void ExpandHostileVision(
         StreamSession session,
         Map map,
@@ -1250,7 +1387,10 @@ public static class ReplicaHostSampler
         }
 
         bool fogChanged = false;
-        if (observers.Count > 0 && now >= vis.NextScanAt && vis.FogMask.Length > 0)
+        // A visible hit can arrive during the 150 ms scan interval. Publish its
+        // normal LOS-checked exploration update in the same frame as the pulse.
+        if (observers.Count > 0 && vis.FogMask.Length > 0 &&
+            (now >= vis.NextScanAt || FogOfWarFilter.HasUnrevealedDamage(clipped, vis.FogMask, vis.SizeX, vis.SizeZ)))
         {
             vis.NextScanAt = now + 0.15f;
             float r = FogOfWarFilter.DefaultAttackerSightRadius;
@@ -1491,7 +1631,7 @@ public static class ReplicaHostSampler
     private static int EncodeFireSize(Fire f) =>
         Math.Clamp((int)MathF.Round(f.fireSize * 100f), 10, 200);
 
-    private static void SamplePawnAim(StreamSession session, Map map, Pawn p)
+    private static void SamplePawnAim(StreamSession session, Map map, Pawn p, bool crowd)
     {
         int id = p.thingIDNumber;
         if (p.Dead || p.Downed)
@@ -1527,9 +1667,8 @@ public static class ReplicaHostSampler
                 byte angleByte = (byte)(Mathf.RoundToInt(Mathf.Repeat(angle, 360f) * (256f / 360f)) & 255);
                 int warmupBucket = warmup > 0 ? Math.Max(1, (warmup + 14) / 15) : 0;
                 if (!session.LastCombatAims.TryGetValue(id, out var prevAim) ||
-                    prevAim.CellX != targetCell.x || prevAim.CellZ != targetCell.z ||
-                    Math.Abs((sbyte)(angleByte - prevAim.Angle)) >= 4 ||
-                    (warmup > 0 && prevAim.WarmupBucket == 0) || warmupBucket > prevAim.WarmupBucket)
+                    ReplicaCrowdVisuals.ChangeAim(crowd, targetCell.x - prevAim.CellX, targetCell.z - prevAim.CellZ,
+                        prevAim.Angle, angleByte, prevAim.WarmupBucket, warmupBucket))
                 {
                     session.LastCombatAims[id] = (targetCell.x, targetCell.z, angleByte, warmupBucket);
                     ReplicaEffectSampler.EmitAim(map, p, targetCell, angle, warmup);
@@ -1672,7 +1811,7 @@ public static class ReplicaHostSampler
     private static byte BuildPawnFlags(Pawn p, bool moving)
     {
         byte flags = 0;
-        if (Combat.WarClientManager.TryGetInvader(p.thingIDNumber, out var inv))
+        if (Combat.WarClientManager.TryGetDeployedInvader(p, out var inv))
         {
             if (inv.Drafted) flags |= 0x01;
             if (inv.FireAtWill) flags |= 0x20;
@@ -1686,6 +1825,7 @@ public static class ReplicaHostSampler
         if (p.Dead) flags |= 0x04;
         if (moving) flags |= 0x08;
         if (p.HostileTo(Faction.OfPlayer)) flags |= 0x10;
+        if (ReplicaQuestionMark.Capture(p)) flags |= CompactPawnDelta.QuestionMark;
         return flags;
     }
 

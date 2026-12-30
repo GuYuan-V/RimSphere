@@ -91,6 +91,7 @@ public sealed class WebAdminServer : IAsyncDisposable
         catch (Exception ex) { _log($"[RimSphere.WebPanel] Accept error: {ex.Message}"); }
     }
 
+    // Handle a single web console connection.
     private async Task HandleClientAsync(TcpClient client, CancellationToken ct)
     {
         client.ReceiveTimeout = 5000;

@@ -11,8 +11,8 @@ namespace RimSphere.Client.Compat;
 internal static class VanillaExpandedAbilities
 {
     private const string CommandType = "VEF.Abilities.Command_Ability";
-    private const string Unsupported = "此 VEF 技能需要额外操作，请由房主施放。";
-    private const string Incompatible = "当前 VEF 技能接口不兼容，请由房主施放。";
+    private static string Unsupported => RimText.Get("此 VEF 技能需要额外操作，请由房主施放。");
+    private static string Incompatible => RimText.Get("当前 VEF 技能接口不兼容，请由房主施放。");
     private sealed record Cast(ITargetingSource Source, string Mode, MethodInfo CreateJob, object Comp);
 
     private static object? Field(object value, string name) => value.GetType().GetField(name)?.GetValue(value);
@@ -67,7 +67,7 @@ internal static class VanillaExpandedAbilities
             case "Thing": desc.TargetMode = GizmoTargetMode.TargetThing; break;
             default: return Unsupported;
         }
-        if (Field(source, "currentTargetingIndex") is not -1) return "房主正在为该技能选择目标。";
+        if (Field(source, "currentTargetingIndex") is not -1) return RimText.Get("房主正在为该技能选择目标。");
         Type ability = source.GetType();
         const string baseType = "VEF.Abilities.Ability";
         if (command is not Command_Action { action: { } action } || action.Target != source ||
@@ -97,20 +97,20 @@ internal static class VanillaExpandedAbilities
     {
         if (cmd.Kind != RemoteCommandKind.TriggerGizmo || cmd.PawnIds.Count != 1 ||
             cmd.PawnIds[0] != pawn.thingIDNumber || !pawn.Spawned || pawn.Dead || pawn.Downed ||
-            pawn.jobs == null || Replica.ReplicaClientManager.IsReplicaMap(pawn.Map)) return "技能施放者不可用。";
-        if (desc.Disabled || command.Disabled || !command.Visible) return "技能当前不可用。";
+            pawn.jobs == null || Replica.ReplicaClientManager.IsReplicaMap(pawn.Map)) return RimText.Get("技能施放者不可用。");
+        if (desc.Disabled || command.Disabled || !command.Visible) return RimText.Get("技能当前不可用。");
         try
         {
             string? error = Inspect(pawn, command, desc, out var cast);
-            if (error != null || cast == null || desc.GizmoKey != cmd.Label) return error ?? "技能已经变化，请重新选择。";
+            if (error != null || cast == null || desc.GizmoKey != cmd.Label) return error ?? RimText.Get("技能已经变化，请重新选择。");
             var source = cast.Source;
             var enabled = source.GetType().GetMethod("IsEnabledForPawn", [typeof(string).MakeByRefType()]);
-            if (enabled?.Invoke(source, [null]) is not true) return "技能冷却中或施放条件未满足。";
+            if (enabled?.Invoke(source, [null]) is not true) return RimText.Get("技能冷却中或施放条件未满足。");
             var map = pawn.Map;
             LocalTargetInfo target;
             if (cast.Mode == "Self")
             {
-                if (cmd.ClickedThingIds.Count != 0) return "此技能只能对自己施放。";
+                if (cmd.ClickedThingIds.Count != 0) return RimText.Get("此技能只能对自己施放。");
                 target = new LocalTargetInfo(pawn);
             }
             else
@@ -119,22 +119,22 @@ internal static class VanillaExpandedAbilities
                 {
                     if (cmd.ClickedThingIds.Count != 0 || !float.IsFinite(cmd.ClickX) || !float.IsFinite(cmd.ClickZ) ||
                         cmd.ClickX < 0 || cmd.ClickZ < 0 || cmd.ClickX >= map.Size.x || cmd.ClickZ >= map.Size.z)
-                        return "请选择有效的地图格。";
+                        return RimText.Get("请选择有效的地图格。");
                     target = new LocalTargetInfo(new IntVec3((int)cmd.ClickX, 0, (int)cmd.ClickZ));
                 }
                 else
                 {
-                    if (cmd.ClickedThingIds is not [> 0]) return "请选择一个已同步的目标。";
+                    if (cmd.ClickedThingIds is not [> 0]) return RimText.Get("请选择一个已同步的目标。");
                     var thing = map.listerThings.AllThings.FirstOrDefault(t => t.thingIDNumber == cmd.ClickedThingIds[0]);
                     if (thing == null || !thing.Spawned || thing.Map != map ||
                         (thing is Pawn) != (cast.Mode is "Pawn" or "Humanlike") ||
                         (cast.Mode == "Humanlike" && thing.def.race?.Humanlike != true))
-                        return "所选技能目标已离开地图或类型不符。";
+                        return RimText.Get("所选技能目标已离开地图或类型不符。");
                     target = new LocalTargetInfo(thing);
                 }
                 if (!target.Cell.InBounds(map) || target.Cell.Fogged(map) ||
                     !source.targetParams.CanTarget(target.ToTargetInfo(map)) || !source.ValidateTarget(target, false))
-                    return "技能目标无效，请检查射程、视线和目标类型。";
+                    return RimText.Get("技能目标无效，请检查射程、视线和目标类型。");
             }
             // VEF runs the normal Valid/PreCast checks and queues its own warmup job.
             // Directly calling Cast or StartAbilityJob would bypass those checks.
@@ -150,7 +150,7 @@ internal static class VanillaExpandedAbilities
                     source.GetType().GetField("currentTargetingIndex")!.SetValue(source, -1);
             }
             return pawn.CurJob != null && pawn.CurJob != before && ReferenceEquals(Field(cast.Comp, "currentlyCasting"), source)
-                ? null : "VEF 未接受本次施放，请检查技能条件。";
+                ? null : RimText.Get("VEF 未接受本次施放，请检查技能条件。");
         }
         catch
         {

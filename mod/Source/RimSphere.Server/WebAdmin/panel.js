@@ -295,6 +295,7 @@ function fillCfg(c) {
   $("cPubOn").checked = !!c.advertiseToPublicDirectory;
   $("cDev").checked = !!c.blockDevMode;
   $("cPvp").checked = c.allowPvpWar !== false;
+  $("cHomeClock").value = c.homeClock || "pause";
   $("cMod").checked = !!c.enforceModPolicy;
 }
 let lastSaveList = "";
@@ -605,6 +606,7 @@ async function saveCfg() {
     advertiseToPublicDirectory: $("cPubOn").checked,
     blockDevMode: $("cDev").checked,
     allowPvpWar: $("cPvp").checked,
+    homeClock: $("cHomeClock").value,
     enforceModPolicy: $("cMod").checked,
   });
   const pwd = $("cPwd").value;
@@ -653,6 +655,8 @@ async function runCmd() {
   "cLan",
   "cPubOn",
   "cDev",
+  "cPvp",
+  "cHomeClock",
   "cMod",
 ].forEach((id) => $(id).addEventListener("input", () => (cfgDirty = true)));
 api("/api/me")

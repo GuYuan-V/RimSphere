@@ -5,8 +5,8 @@ using Verse;
 namespace RimSphere.Client.Replica;
 
 /// <summary>
-/// Zero-bandwidth floating damage numbers on the client's frozen replica map.
-/// Derived locally from incoming ReplicaPawnSync injury deltas (no extra network packets).
+/// Show host damage at the impact cell, falling back to injury deltas for
+/// older hosts and hits dropped by the per-frame visual budget.
 /// </summary>
 internal static class ReplicaDamageNumbers
 {
@@ -27,58 +27,57 @@ internal static class ReplicaDamageNumbers
 
     internal static void Emit(Pawn pawn, float damage)
     {
-        if (!RimSphereMod.Settings.ShowReplicaDamageNumbers || damage < 0.5f ||
+        if (!RimSphereMod.Settings.ShowReplicaDamageNumbers || !float.IsFinite(damage) || damage < 0.5f ||
             pawn == null || !pawn.Spawned || !ReplicaClientManager.IsReplicaMap(pawn.Map))
             return;
-        if (DirectEmitTimes.TryGetValue(pawn.thingIDNumber, out float last) && Time.realtimeSinceStartup - last < 1.5f)
+        // A single health row aggregates all hits since the previous update.
+        // Consume the match once, so a later unrelated wound can still be shown.
+        bool bound = ReplicaClientManager.TryGetPuppetState(pawn, out var st);
+        if (bound && DirectEmitTimes.Remove(st.RemoteThingId, out float last) && Time.realtimeSinceStartup - last < 1.5f)
             return;
 
-        Vector3 pos = ReplicaClientManager.TryGetPuppetState(pawn, out var st) ? st.CurrentDrawPos : pawn.DrawPos;
-        string label = Math.Max(1, (int)MathF.Round(damage)).ToString();
-        Color color = pawn.Faction == Faction.OfPlayer
-            ? new Color(1f, 0.36f, 0.30f)
-            : new Color(1f, 0.96f, 0.84f);
-        float xOff = (((pawn.thingIDNumber * 37 + _seq++) & 7) - 3.5f) * 0.14f;
-
-        if (Entries.Count >= MaxEntries) Entries.RemoveAt(0);
-        Entries.Add(new Entry(pos, label, color, Time.realtimeSinceStartup, xOff));
+        if (!pawn.Position.Fogged(pawn.Map))
+            Add(bound ? st.CurrentDrawPos : pawn.DrawPos, pawn, pawn.thingIDNumber, damage);
     }
 
     internal static void EmitFromVisual(RimSphere.Protocol.CombatVisualEvent fx)
     {
-        if (!RimSphereMod.Settings.ShowReplicaDamageNumbers || fx.Value < 0.5f ||
+        if (!RimSphereMod.Settings.ShowReplicaDamageNumbers || !float.IsFinite(fx.Value) || fx.Value < 0.5f ||
             ReplicaClientManager.ActiveMap is not { } map || !ReplicaClientManager.IsReplicaMap(map))
             return;
 
-        IntVec3 cell = new((int)fx.TargetX, 0, (int)fx.TargetZ);
-        if (!cell.InBounds(map) || cell.Fogged(map)) return;
+        IntVec3 cell = new((int)MathF.Floor(fx.TargetX), 0, (int)MathF.Floor(fx.TargetZ));
+        if (!cell.InBounds(map)) return;
 
+        // Spawning the puppet can be delayed, and fatal hits can arrive after
+        // despawn. Neither the pulse nor its matching key depends on a local pawn.
+        if (fx.SourceThingId > 0)
+        {
+            if (DirectEmitTimes.Count >= 512) DirectEmitTimes.Clear();
+            DirectEmitTimes[fx.SourceThingId] = Time.realtimeSinceStartup;
+        }
+        if (cell.Fogged(map)) return;
         Pawn? pawn = fx.SourceThingId > 0 && ReplicaClientManager.TryResolveRemoteThing(fx.SourceThingId, out var thing)
             ? thing as Pawn
             : null;
-        Vector3 pos = pawn != null && ReplicaClientManager.TryGetPuppetState(pawn, out var st)
-            ? st.CurrentDrawPos
-            : new Vector3(fx.TargetX, 0f, fx.TargetZ);
-        string label = Math.Max(1, (int)MathF.Round(fx.Value)).ToString();
+        Add(new Vector3(fx.TargetX, 0f, fx.TargetZ), pawn, fx.SourceThingId, fx.Value);
+    }
+
+    private static void Add(Vector3 pos, Pawn? pawn, int seed, float damage)
+    {
+        string label = Math.Max(1, (int)MathF.Round(damage)).ToString();
         Color color = pawn?.Faction == Faction.OfPlayer
             ? new Color(1f, 0.36f, 0.30f)
             : new Color(1f, 0.96f, 0.84f);
-        int seed = pawn?.thingIDNumber ?? (cell.x * 73856093 ^ cell.z * 19349663);
         float xOff = (((seed * 37 + _seq++) & 7) - 3.5f) * 0.14f;
-        float now = Time.realtimeSinceStartup;
-
-        if (pawn != null)
-        {
-            if (DirectEmitTimes.Count > 512) DirectEmitTimes.Clear();
-            DirectEmitTimes[pawn.thingIDNumber] = now;
-        }
         if (Entries.Count >= MaxEntries) Entries.RemoveAt(0);
-        Entries.Add(new Entry(pos, label, color, now, xOff));
+        Entries.Add(new Entry(pos, label, color, Time.realtimeSinceStartup, xOff));
     }
 
     internal static void Draw()
     {
-        if (Entries.Count == 0 || !ReplicaClientManager.IsReplicaMap(Find.CurrentMap) || Find.Camera == null)
+        if (Entries.Count == 0 || Find.CurrentMap is not { } map ||
+            !ReplicaClientManager.IsReplicaMap(map) || Find.Camera == null)
             return;
 
         float now = Time.realtimeSinceStartup;
@@ -93,7 +92,8 @@ internal static class ReplicaDamageNumbers
             {
                 var e = Entries[i];
                 float age = now - e.SpawnTime;
-                if (age >= DurationSec)
+                IntVec3 cell = e.WorldPos.ToIntVec3();
+                if (age >= DurationSec || !cell.InBounds(map) || cell.Fogged(map))
                 {
                     Entries.RemoveAt(i);
                     continue;

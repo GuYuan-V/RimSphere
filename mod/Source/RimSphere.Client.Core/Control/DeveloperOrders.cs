@@ -20,13 +20,13 @@ internal static class DeveloperOrders
             !ReplicaClientManager.CurrentPermissions.HasFlag(ColonyPermissionFlags.DeveloperTools) ||
             (RimSphereRuntime.ServerBlockDevMode && RimSphereRuntime.LocalRole < PlayerRole.Admin))
         {
-            Reject("请让房主在本次共管权限中勾选开发者工具和神之手。");
+            Reject(RimText.Get("请让房主在本次共管权限中勾选开发者工具和神之手。"));
             return;
         }
         order.RequestId = Guid.NewGuid().ToString("N")[..10];
         order.SettlementKey = ReplicaClientManager.ActiveSettlementKey;
         if (!order.ValidDeveloperAction() || !RimSphereRuntime.Transport.Send(order))
-            Reject("目标尚未同步或指令无法发送。");
+            Reject(RimText.Get("目标尚未同步或指令无法发送。"));
     }
 
     internal static void Reject(string reason) => Messages.Message(reason, MessageTypeDefOf.RejectInput, false);
@@ -40,7 +40,7 @@ internal static class DeveloperOrders
             if (!ReplicaClientManager.IsReplicaMap(Find.CurrentMap)) return true;
             if (__0 == null || !__1.InBounds(Find.CurrentMap) || __6.HasValue || !__5)
             {
-                Reject("此放置方式涉及覆盖或拆包，请让房主操作。");
+                Reject(RimText.Get("此放置方式涉及覆盖或拆包，请让房主操作。"));
                 return false;
             }
             Send(new RemoteCommandPacket
@@ -60,7 +60,7 @@ internal static class DeveloperOrders
         {
             if (___pawn?.Map == null || !ReplicaClientManager.IsReplicaMap(___pawn.Map)) return true;
             if (___pawn.Map != Find.CurrentMap || !ReplicaClientManager.TryGetRemoteId(___pawn, out int id))
-                Reject("小人尚未同步。");
+                Reject(RimText.Get("小人尚未同步。"));
             else Send(new RemoteCommandPacket
             {
                 Kind = RemoteCommandKind.DeveloperNeed, ClickedThingIds = [id],
@@ -73,38 +73,38 @@ internal static class DeveloperOrders
     internal static string? Execute(Map map, RemoteCommandPacket cmd, bool granted)
     {
         if (!granted || map.Disposed || Find.CurrentMap != map || ReplicaClientManager.IsReplicaMap(map) ||
-            !cmd.ValidDeveloperAction()) return "需要房主明确授予本次共管开发者权限。";
+            !cmd.ValidDeveloperAction()) return RimText.Get("需要房主明确授予本次共管开发者权限。");
         IntVec3 Cell(int packed)
         {
             RemoteCommandPacket.UnpackCell(packed, out int x, out int z);
             return new IntVec3(x, 0, z);
         }
-        if (cmd.PackedCells.Any(p => !Cell(p).InBounds(map))) return "目标超出地图。";
+        if (cmd.PackedCells.Any(p => !Cell(p).InBounds(map))) return RimText.Get("目标超出地图。");
         if (cmd.Kind == RemoteCommandKind.DeveloperBuild) return Build(map, cmd, cmd.PackedCells.Select(Cell));
         if (cmd.Kind == RemoteCommandKind.DeveloperSpawn)
         {
             var def = DefDatabase<ThingDef>.GetNamedSilentFail(cmd.DefName);
             if (def == null || !DebugThingPlaceHelper.IsDebugSpawnable(def) ||
                 (def.category != ThingCategory.Item && !def.Minifiable))
-                return "此工具仅支持游戏可生成的物品及可打包建筑。";
+                return RimText.Get("此工具仅支持游戏可生成的物品及可打包建筑。");
             var style = cmd.StuffDefName.Length == 0 ? null : DefDatabase<ThingStyleDef>.GetNamedSilentFail(cmd.StuffDefName);
             if (cmd.StuffDefName.Length > 0 && (style == null ||
                 (def.randomStyle?.Any(x => x.StyleDef == style) != true &&
                  !DefDatabase<StyleCategoryDef>.AllDefs.Any(cat => cat.GetStyleForThingDef(def) == style))))
-                return "物品样式不匹配。";
+                return RimText.Get("物品样式不匹配。");
             int count = cmd.IntValue == -1 ? def.stackLimit : cmd.IntValue;
-            if (count < 1 || count > 10000) return "本次生成数量超出范围。";
+            if (count < 1 || count > 10000) return RimText.Get("本次生成数量超出范围。");
             DebugThingPlaceHelper.DebugSpawn(def, Cell(cmd.PackedCells[0]), Math.Min(count, def.stackLimit), cmd.BoolFlag, style);
             return null;
         }
         int id = cmd.ClickedThingIds[0];
         var target = map.listerThings.AllThings.FirstOrDefault(t => t.thingIDNumber == id);
         if (target == null || !target.Spawned || target.Map != map ||
-            (target is Pawn && RemoteControlHost.IsPawnLockedToHost(id))) return "目标不存在或已被房主锁定。";
+            (target is Pawn && RemoteControlHost.IsPawnLockedToHost(id))) return RimText.Get("目标不存在或已被房主锁定。");
         if (cmd.Kind == RemoteCommandKind.GodHandMove)
             return GodHandBridge.Move(map, target, cmd.DefName, Cell(cmd.PackedCells[0]));
         var need = (target as Pawn)?.needs?.AllNeeds.FirstOrDefault(n => n.def.defName == cmd.DefName);
-        if (need == null) return "目标当前没有这项需求。";
+        if (need == null) return RimText.Get("目标当前没有这项需求。");
         Offset.Invoke(need, [cmd.IntValue * .1f]);
         ReplicaHostSampler.NotifyNeedChanged(map, id, need);
         return null;
@@ -115,12 +115,12 @@ internal static class DeveloperOrders
         BuildableDef? def = DefDatabase<ThingDef>.GetNamedSilentFail(cmd.DefName)
             ?? (BuildableDef?)DefDatabase<TerrainDef>.GetNamedSilentFail(cmd.DefName);
         if (def == null || def.blueprintDef == null || def is ThingDef t && (!t.BuildableByPlayer || t.category != ThingCategory.Building))
-            return "这个目标不能即时建造。";
+            return RimText.Get("这个目标不能即时建造。");
         ThingDef? stuff = null;
         if (def.MadeFromStuff)
         {
             stuff = DefDatabase<ThingDef>.GetNamedSilentFail(cmd.StuffDefName);
-            if (stuff?.stuffProps == null || !stuff.stuffProps.CanMake(def)) return "材料不适用于该建筑。";
+            if (stuff?.stuffProps == null || !stuff.stuffProps.CanMake(def)) return RimText.Get("材料不适用于该建筑。");
         }
         var designator = new Designator_Build(def);
         AccessTools.Field(typeof(Designator_Build), "stuffDef").SetValue(designator, stuff);
@@ -138,6 +138,6 @@ internal static class DeveloperOrders
             }
         }
         finally { DebugSettings.godMode = before; }
-        return placed == 0 ? "所选位置无法建造。" : null;
+        return placed == 0 ? RimText.Get("所选位置无法建造。") : null;
     }
 }

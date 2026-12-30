@@ -48,6 +48,7 @@ internal static class ReplicaFogSync
                         map.fogGrid.Refog(CellRect.SingleCell(map.cellIndices.IndexToCell(i)));
                 }
             }
+            ReplicaBandSync.NotifyFogChanged(map);
         }
         catch (Exception ex) { Log.WarningOnce($"[RimSphere] 初始战争迷雾应用失败：{ex.Message}", 507729); }
     }
@@ -59,14 +60,17 @@ internal static class ReplicaFogSync
         if (mask.Length != (count + 7) / 8) return;
         try
         {
+            bool changed = false;
             for (int i = 0; i < count; i++)
             {
                 bool fogged = (mask[i >> 3] & (1 << (i & 7))) != 0;
                 if (map.fogGrid.IsFogged(i) == fogged) continue;
+                changed = true;
                 var cell = map.cellIndices.IndexToCell(i);
                 if (fogged) map.fogGrid.Refog(CellRect.SingleCell(cell));
                 else Reveal(map.fogGrid, cell);
             }
+            if (changed) ReplicaBandSync.NotifyFogChanged(map);
         }
         catch (Exception ex) { Log.WarningOnce($"[RimSphere] 探索范围同步失败：{ex}", 507728); }
     }

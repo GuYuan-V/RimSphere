@@ -66,6 +66,26 @@ internal sealed class HostLetterOutbox
         for (int i = 0; i < count; ++i) _pending.Dequeue();
     }
 
+    // Optional navigation uses the existing ordered map-event channel. The
+    // snapshot/letter layout stays readable by clients without jump support.
+    internal static void AppendTargets(Map map, List<RemoteLetterDto> mail, List<MapDeltaEvent> events)
+    {
+        if (mail.Count == 0 || Find.LetterStack?.LettersListForReading is not { } open) return;
+        var ids = mail.Select(dto => dto.Id).ToHashSet();
+        foreach (var letter in open)
+        {
+            if (letter == null || !ids.Contains(letter.ID) ||
+                letter.lookTargets?.PrimaryTarget is not { IsValid: true } target || target.Map != map) continue;
+            var cell = target.Cell;
+            if (!cell.InBounds(map) || cell.Fogged(map) || target.Thing is Pawn p && p.IsHiddenFromPlayer()) continue;
+            events.Add(new MapDeltaEvent
+            {
+                Kind = MapDeltaEventKind.LetterTarget, IntValue = letter.ID,
+                ThingId = target.Thing?.thingIDNumber ?? 0, CellX = (ushort)cell.x, CellZ = (ushort)cell.z
+            });
+        }
+    }
+
     private static RemoteLetterDto? Read(Letter letter)
     {
         try

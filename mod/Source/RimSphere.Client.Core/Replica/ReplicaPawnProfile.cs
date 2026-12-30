@@ -155,6 +155,9 @@ internal static partial class ReplicaPawnSync
                     b.WriteByte(t.Steps);
                     b.WriteByte(t.Flags);
                 });
+                if (guestFlags != 0) WriteCaptivity(w, p);
+                if (p.RaceProps.Humanlike && (factionMode == 1 || p.IsPrisonerOfColony)) WriteAssignments(w, p);
+                if (p.RaceProps.Animal && factionMode == 1) WriteAnimalState(w, p);
             }
             if (w.Length <= ReplicaPawns.MaxProfileBytes) row.Profile = w.ToArray();
         }
@@ -187,8 +190,19 @@ internal static partial class ReplicaPawnSync
 
     private static int Count(ref BinaryPackReader reader, int max) =>
         reader.ReadListCount() is int n && n >= 0 && n <= max ? n : throw new InvalidDataException("Oversized pawn profile list.");
-    private static T? Lookup<T>(string name) where T : Def =>
-        name.Length == 0 ? null : DefDatabase<T>.GetNamedSilentFail(name);
+    private static class DefLookupCache<T> where T : Def
+    {
+        private static readonly Dictionary<string, T?> Map = new(StringComparer.Ordinal);
+        internal static T? Get(string name)
+        {
+            if (name.Length == 0) return null;
+            if (!Map.TryGetValue(name, out var def))
+                Map[name] = def = DefDatabase<T>.GetNamedSilentFail(name);
+            return def;
+        }
+    }
+
+    private static T? Lookup<T>(string name) where T : Def => DefLookupCache<T>.Get(name);
 
     // Changing xenotype may add or remove conditions. Do that before restoring
     // the authoritative hediff set, even for a new mid-session arrival.
@@ -233,6 +247,7 @@ internal static partial class ReplicaPawnSync
         }
     }
 
+    // Apply identity and appearance before refreshing portraits.
     private static void ApplyProfile(Binding binding, ref BinaryPackReader r)
     {
         var p = binding.Pawn;
@@ -405,6 +420,9 @@ internal static partial class ReplicaPawnSync
                 };
                 ReplicaHostility.ApplyPawnFaction(p.Map, p, targetFaction,
                     isPrisoner: (guestFlags & 1) != 0, isSlave: (guestFlags & 2) != 0);
+                if (guestFlags != 0 && r.Remaining > 0) ApplyCaptivity(binding, ref r);
+                if (r.Remaining > 0 && p.RaceProps.Humanlike && (factionMode == 1 || p.IsPrisonerOfColony))
+                    ApplyAssignments(binding, ref r);
                 if (ReplicaClientManager.TryGetPuppetState(p, out var pState) && factionMode != 0)
                 {
                     bool shouldBeHostile = factionMode == 2 && relByte == (byte)FactionRelationKind.Hostile && (guestFlags & 1) == 0;
@@ -431,16 +449,25 @@ internal static partial class ReplicaPawnSync
                     uiDirty = true;
                 }
 
-                if (gender <= 2) p.gender = (Gender)gender;
+                if (gender <= 2 && (byte)p.gender != gender)
+                {
+                    p.gender = (Gender)gender;
+                    uiDirty = true;
+                }
                 if (ageTicks >= 0 && p.ageTracker != null)
                 {
                     var prevStage = p.DevelopmentalStage;
                     int prevLife = p.ageTracker.CurLifeStageIndex;
+                    int prevYears = p.ageTracker.AgeBiologicalYears;
+                    // Animals can advance at a fraction of a year. The game
+                    // recomputes their growth in the biological age setter.
                     if (hasExactAge
-                        ? Math.Abs(p.ageTracker.AgeBiologicalTicks - ageTicks) >= 2500 || p.DevelopmentalStage != prevStage
+                        ? (p.IsAnimal && p.ageTracker.AgeBiologicalTicks != ageTicks) ||
+                            Math.Abs(p.ageTracker.AgeBiologicalTicks - ageTicks) >= 2500 || prevYears != ageTicks / 3600000L
                         : p.ageTracker.AgeBiologicalTicks / 60000 != ageTicks / 60000)
                         p.ageTracker.AgeBiologicalTicks = ageTicks;
                     if (hasExactAge) p.ageTracker.BirthAbsTicks = birthTicks;
+                    if (p.ageTracker.AgeBiologicalYears != prevYears) uiDirty = true;
                     if (p.DevelopmentalStage != prevStage || p.ageTracker.CurLifeStageIndex != prevLife)
                     {
                         if (p.RaceProps.Humanlike && p.story != null && p.DevelopmentalStage.Baby())
@@ -525,6 +552,7 @@ internal static partial class ReplicaPawnSync
 
                 if (p.RaceProps.Animal && p.Faction == Faction.OfPlayer)
                 {
+                    p.playerSettings ??= new Pawn_PlayerSettings(p);
                     p.training ??= new Pawn_TrainingTracker(p);
                     var stepsMap = ProfileFields.TrainSteps(p.training);
                     var learnedMap = ProfileFields.TrainLearned(p.training);
@@ -533,18 +561,23 @@ internal static partial class ReplicaPawnSync
                     {
                         foreach (var td in DefDatabase<TrainableDef>.AllDefsListForReading)
                         {
-                            stepsMap[td] = 0;
-                            learnedMap[td] = false;
-                            wantedMap[td] = false;
-                        }
-                        foreach (var (td, st, fl) in trainings)
-                        {
-                            stepsMap[td] = st;
-                            learnedMap[td] = (fl & 1) != 0;
-                            wantedMap[td] = (fl & 2) != 0;
+                            // Only learned skills affect native column visibility.
+                            // Rebuild once per batch, including forgotten skills
+                            // omitted from the sparse profile.
+                            byte steps = 0, flags = 0;
+                            foreach (var entry in trainings)
+                                if (entry.Def == td) { steps = entry.Steps; flags = entry.Flags; break; }
+                            bool learned = (flags & 1) != 0;
+                            animalTableDirty |= learnedMap[td] != learned;
+                            stepsMap[td] = steps;
+                            learnedMap[td] = learned;
+                            wantedMap[td] = (flags & 2) != 0;
                         }
                     }
+                    animalTableDirty |= uiDirty;
+                    if (r.Remaining > 0) ReadAnimalState(binding, ref r);
                 }
+                else if (binding.Animal != null) ClearAnimalLinks(binding);
 
                 if (uiDirty)
                 {

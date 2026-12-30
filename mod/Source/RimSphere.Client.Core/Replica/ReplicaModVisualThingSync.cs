@@ -126,6 +126,7 @@ internal static class ReplicaModVisualThingSync
         return now >= state.NextCheckAt;
     }
 
+    // Collect visual objects for the current view.
     internal static (List<ReplicaVisualThing>? Upserts, List<int>? RemovedIds, bool Full) Capture(
         Map map, bool initial, float now, ReplicaViewportPolicy? views)
     {
@@ -349,6 +350,7 @@ internal static class ReplicaModVisualThingSync
         return d > 128 ? 256 - d : d;
     }
 
+    // Reconcile objects using the host IDs.
     internal static void Apply(Map map, List<ReplicaVisualThing>? upserts, List<int>? removedIds, bool full)
     {
         if (map == null || map.Disposed || !ReplicaClientManager.IsReplicaMap(map))
@@ -438,6 +440,7 @@ internal static class ReplicaModVisualThingSync
             Overlays.Remove(oldestId);
     }
 
+    // Draw the mirrored objects in the active map.
     internal static void Draw(Map map)
     {
         if (Overlays.Count == 0 || !WorldRendererUtility.DrawingMap || map == null || map.Disposed ||

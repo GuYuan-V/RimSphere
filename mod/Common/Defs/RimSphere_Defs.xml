@@ -1,11 +1,11 @@
 <?xml version="1.0" encoding="utf-8"?>
 <Defs>
 
-  <!-- 底部主菜单页签：星环共境（紧凑方形图标按钮） -->
+  <!-- 底栏联机按钮 -->
   <MainButtonDef>
     <defName>RimSphere_MainButton</defName>
-    <label>星环共境</label>
-    <description>星环共境 (RimSphere)：开启/关闭服务端、查看在线玩家、共享星球殖民地、共管与支援外交。</description>
+    <label>RimSphere</label>
+    <description>Host a game, join a colony, trade and send reinforcements.</description>
     <tabWindowClass>RimSphere.Client.UI.RimSphereMainTabWindow</tabWindowClass>
     <order>96</order>
     <iconPath>UI/Buttons/RimSphereIcon</iconPath>
@@ -17,8 +17,9 @@
   <!-- 世界地图上的其他玩家殖民地 -->
   <WorldObjectDef ParentName="StaticWorldObjectBase">
     <defName>RimSphere_RemoteSettlement</defName>
-    <label>玩家殖民地</label>
-    <description>共享星球上另一位玩家的殖民地。殖民地仿真独立运行在其本机，支持跨殖民地运营、支援与在线攻防。</description>
+    <saved>false</saved>
+    <label>Player colony</label>
+    <description>A settlement on the shared planet. Visit, trade or request co-op access.</description>
     <worldObjectClass>RimSphere.Client.World.RemoteSettlement</worldObjectClass>
     <texture>World/WorldObjects/DefaultSettlement</texture>
     <expandingIcon>true</expandingIcon>
@@ -31,8 +32,8 @@
   <!-- 实时冻结镜像地图的不可存档父节点 -->
   <WorldObjectDef ParentName="StaticWorldObjectBase">
     <defName>RimSphere_LiveReplicaParent</defName>
-    <label>实时镜像地图</label>
-    <description>用于实时观看与共管其他玩家殖民地的冻结镜像地图（不写入本地存档）。</description>
+    <label>Live colony view</label>
+    <description>A live view of another colony. This map is not saved locally.</description>
     <worldObjectClass>RimSphere.Client.Replica.LiveReplicaMapParent</worldObjectClass>
     <texture>World/WorldObjects/DefaultSettlement</texture>
     <saved>false</saved>
@@ -46,8 +47,8 @@
 
   <WorldObjectDef>
     <defName>RimSphere_TravelMarker</defName>
-    <label>共管远行队</label>
-    <description>房主星球上正在行动的队伍或运输机。</description>
+    <label>Shared caravan</label>
+    <description>A caravan or shuttle traveling in the host world.</description>
     <worldObjectClass>RimSphere.Client.World.TravelMarker</worldObjectClass>
     <texture>World/WorldObjects/Caravan</texture>
     <expandingIconTexture>World/WorldObjects/Expanding/Caravan</expandingIconTexture>

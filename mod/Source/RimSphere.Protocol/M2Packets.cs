@@ -1,5 +1,6 @@
 namespace RimSphere.Protocol;
 
+// Action IDs on the wire must stay stable across builds.
 public enum DiplomacyActionKind : byte
 {
     ProposeAlliance = 1,
@@ -14,6 +15,7 @@ public enum DiplomacyActionKind : byte
     SetPeace = 10
 }
 
+// Diplomacy is tracked per player pair.
 public sealed class DiplomacyPairDto
 {
     public string PlayerA { get; set; } = string.Empty;
@@ -86,8 +88,11 @@ public sealed class DiplomacyStatePacket : IPacket
     }
 }
 
+// The offer records what the seller supplies and requests in return.
 public sealed class ExchangeOfferDto
 {
+    public string TargetPlayerId { get; set; } = string.Empty;
+    public string PawnUid { get; set; } = string.Empty;
     public string OfferId { get; set; } = string.Empty;
     public string SellerPlayerId { get; set; } = string.Empty;
     public string SellerName { get; set; } = string.Empty;
@@ -105,6 +110,8 @@ public sealed class ExchangeOfferDto
         w.WriteVarInt32(PriceSilver);
         w.WriteVarInt32(MarketValue);
         w.WriteVarInt64(CreatedAtUnix);
+        w.WriteString(TargetPlayerId);
+        w.WriteString(PawnUid);
     }
 
     public static ExchangeOfferDto Read(ref BinaryPackReader r) => new()
@@ -115,12 +122,16 @@ public sealed class ExchangeOfferDto
         Summary = r.ReadString(),
         PriceSilver = r.ReadVarInt32(),
         MarketValue = r.ReadVarInt32(),
-        CreatedAtUnix = r.ReadVarInt64()
+        CreatedAtUnix = r.ReadVarInt64(),
+        TargetPlayerId = r.ReadString(),
+        PawnUid = r.ReadString()
     };
 }
 
 public sealed class ExchangePostPacket : IPacket
 {
+    public string TargetPlayerId { get; set; } = string.Empty;
+    public string PawnUid { get; set; } = string.Empty;
     public PacketType Type => PacketType.ExchangePost;
     public PacketChannel Channel => PacketChannel.World;
 
@@ -137,6 +148,8 @@ public sealed class ExchangePostPacket : IPacket
         w.WriteVarInt32(PriceSilver);
         w.WriteVarInt32(MarketValue);
         w.WriteBytes(PayloadBlob);
+        w.WriteString(TargetPlayerId);
+        w.WriteString(PawnUid);
     }
 
     public static ExchangePostPacket Read(ref BinaryPackReader r) => new()
@@ -145,7 +158,9 @@ public sealed class ExchangePostPacket : IPacket
         Summary = r.ReadString(),
         PriceSilver = r.ReadVarInt32(),
         MarketValue = r.ReadVarInt32(),
-        PayloadBlob = r.ReadBytes()
+        PayloadBlob = r.ReadBytes(),
+        TargetPlayerId = r.ReadString(),
+        PawnUid = r.ReadString()
     };
 }
 
@@ -169,6 +184,7 @@ public sealed class ExchangeListPacket : IPacket
 
 public sealed class ExchangeBuyPacket : IPacket
 {
+    public int PriceSilver { get; set; }
     public PacketType Type => PacketType.ExchangeBuy;
     public PacketChannel Channel => PacketChannel.World;
 
@@ -179,12 +195,14 @@ public sealed class ExchangeBuyPacket : IPacket
     {
         w.WriteString(ClientNonce);
         w.WriteString(OfferId);
+        w.WriteVarInt32(PriceSilver);
     }
 
     public static ExchangeBuyPacket Read(ref BinaryPackReader r) => new()
     {
         ClientNonce = r.ReadString(),
-        OfferId = r.ReadString()
+        OfferId = r.ReadString(),
+        PriceSilver = r.ReadVarInt32()
     };
 }
 
@@ -201,6 +219,7 @@ public sealed class ExchangeCancelPacket : IPacket
 
 public sealed class ExchangeActionResultPacket : IPacket
 {
+    public string ClientNonce { get; set; } = string.Empty;
     public PacketType Type => PacketType.ExchangeActionResult;
     public PacketChannel Channel => PacketChannel.World;
 
@@ -215,6 +234,7 @@ public sealed class ExchangeActionResultPacket : IPacket
         w.WriteString(OfferId);
         w.WriteString(Message);
         w.WriteVarInt32(RefundSilver);
+        w.WriteString(ClientNonce);
     }
 
     public static ExchangeActionResultPacket Read(ref BinaryPackReader r) => new()
@@ -222,7 +242,8 @@ public sealed class ExchangeActionResultPacket : IPacket
         Success = r.ReadBool(),
         OfferId = r.ReadString(),
         Message = r.ReadString(),
-        RefundSilver = r.ReadVarInt32()
+        RefundSilver = r.ReadVarInt32(),
+        ClientNonce = r.ReadString()
     };
 }
 

@@ -18,11 +18,19 @@ public static class ReplicaCatchUp
         return pending.DistinctBy(l => l.Id).ToList();
     }
 
-    public static ReplicaDeltaBatchPacket Merge(IEnumerable<ReplicaDeltaBatchPacket> frames)
+    public static ReplicaDeltaBatchPacket Merge(IEnumerable<ReplicaDeltaBatchPacket> frames) => Merge(frames, false);
+
+    // Local playback can retain several decoded journal pages. Never encode
+    // this aggregate as a single network frame.
+    public static ReplicaDeltaBatchPacket MergeForPlayback(IEnumerable<ReplicaDeltaBatchPacket> frames) => Merge(frames, true);
+
+    // Combine pending deltas while retaining ordered events.
+    private static ReplicaDeltaBatchPacket Merge(IEnumerable<ReplicaDeltaBatchPacket> frames, bool playback)
     {
         ReplicaDeltaBatchPacket? merged = null;
         var pawns = new Dictionary<int, CompactPawnDelta>();
         var events = new List<MapDeltaEvent>();
+        var roster = new List<MapDeltaEvent>();
         var receivedLetters = new HashSet<int>();
         var recent = new Queue<(int Tick, CombatVisualEvent Fx)>();
         foreach (var frame in frames)
@@ -33,6 +41,7 @@ public static class ReplicaCatchUp
                 merged = new() { SettlementKey = frame.SettlementKey, TargetViewerId = frame.TargetViewerId };
                 pawns.Clear();
                 events.Clear();
+                roster.Clear();
                 receivedLetters.Clear();
                 recent.Clear();
             }
@@ -44,7 +53,7 @@ public static class ReplicaCatchUp
             merged.HostTimeSpeed = frame.HostTimeSpeed ?? merged.HostTimeSpeed;
             if (frame.ColonyStatus is { } status)
             {
-                merged.ColonyStatus = merged.ColonyStatus is { } prior ? status.WithPrevious(prior) : status;
+                merged.ColonyStatus = merged.ColonyStatus is { } prior ? status.WithPrevious(prior, playback) : status;
             }
             merged.Turrets = MergeTurrets(merged.Turrets, frame.Turrets);
             merged.Suppression = frame.Suppression ?? (frame.ColonyStatus?.Pawns?.Suppression != null ? null : merged.Suppression);
@@ -74,8 +83,19 @@ public static class ReplicaCatchUp
                     // Loading a map must not replay a backlog of sounds or attacks.
                     // Current sustained effects are refreshed after joining.
                     if (ReplicaCueBudget.IsCue(ev.Kind)) continue;
+                    // A later departure invalidates the whole earlier membership
+                    // snapshot. Replaying it would resurrect the departed animal.
+                    if (ev.Kind == MapDeltaEventKind.AnimalRoster)
+                    {
+                        if (ev.Flags == 0) roster.Clear();
+                        roster.Add(ev);
+                        continue;
+                    }
                     if (ev.Kind is MapDeltaEventKind.PawnSpawned or MapDeltaEventKind.PawnDespawned)
+                    {
+                        roster.Clear();
                         pawns.Remove(ev.ThingId);
+                    }
                     events.Add(ev);
                 }
             }
@@ -87,6 +107,7 @@ public static class ReplicaCatchUp
             }
         }
         if (merged == null) throw new ArgumentException("No replica frames to merge.", nameof(frames));
+        events.AddRange(roster);
         if (events.Count > 0) merged.CustomDeltaBlob = MapDeltaEvent.EncodeList(events);
         merged.PawnDeltas.AddRange(pawns.Values);
         // Preserve recent impacts across an empty movement frame, never replay a whole

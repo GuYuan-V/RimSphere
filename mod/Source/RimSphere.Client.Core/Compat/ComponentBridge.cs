@@ -1,6 +1,7 @@
 using HarmonyLib;
 using RimSphere.Client.Control;
 using RimSphere.Client.Replica;
+using RimSphere.Compat.Api;
 using RimSphere.Protocol;
 using RimWorld;
 using UnityEngine;
@@ -51,7 +52,9 @@ internal static class ComponentBridge
         if (!ExtensionTypes.TryGetValue(type, out var extension))
             ExtensionTypes[type] = extension = type.Assembly != typeof(ThingComp).Assembly &&
                 type.Assembly != typeof(ComponentBridge).Assembly;
-        return extension;
+        // Explicit adapters own their input. Do not project a second generic
+        // button that could bypass the author's range and gameplay checks.
+        return extension && RimSphereMod.Compat.SettingsFor(type) == null;
     }
 
     private static bool Mirror(Building b) =>
@@ -141,26 +144,31 @@ internal static class ComponentBridge
         return buttons;
     }
 
+    // Resolve the target and the requested component operation.
     internal static RemoteReplyPacket Handle(Map map, RemoteCommandPacket cmd)
     {
         var reply = new RemoteReplyPacket { SettlementKey = cmd.SettlementKey, TargetPlayerId = cmd.SenderPlayerId,
             RequestId = cmd.RequestId };
         RemoteReplyPacket Fail(string reason) { reply.Message = reason; return reply; }
         if (cmd.ClickedThingIds.Count != 1 || cmd.PawnIds.Count != 0 || cmd.Kind is not
-            (RemoteCommandKind.QueryComponents or RemoteCommandKind.EditComponent)) return Fail("建筑操作无效。");
+            (RemoteCommandKind.QueryComponents or RemoteCommandKind.EditComponent)) return Fail(RimText.Get("建筑操作无效。"));
         int id = cmd.ClickedThingIds[0];
         var b = map.listerBuildings.allBuildingsColonist.FirstOrDefault(x => x.thingIDNumber == id);
         if (b == null && cmd.Kind == RemoteCommandKind.QueryComponents)
             b = map.listerBuildings.allBuildingsNonColonist.FirstOrDefault(x => x.thingIDNumber == id);
         if (b == null || !b.Spawned || b.Map != map || b.def.defName != cmd.DefName || b.Position.Fogged(map) ||
             (cmd.Kind == RemoteCommandKind.EditComponent && b.Faction != Faction.OfPlayer))
-            return Fail("建筑已不存在或不属于你的殖民地。");
+            return Fail(RimText.Get("建筑已不存在或不属于你的殖民地。"));
         if (cmd.Kind == RemoteCommandKind.EditComponent)
         {
-            if (cmd.Label == ReplicaDoor.Command)
+            if (cmd.Label.StartsWith(BuildingSetting.Prefix, StringComparison.Ordinal))
+            {
+                if (BuildingSettingsBridge.Execute(b, cmd) is { } reason) return Fail(reason);
+            }
+            else if (cmd.Label == ReplicaDoor.Command)
             {
                 if (b is not Building_Door door || !ReplicaDoor.SetOnHost(door, cmd.BoolFlag))
-                    return Fail("这扇门当前无法更改保持敞开设置。");
+                    return Fail(RimText.Get("这扇门当前无法更改保持敞开设置。"));
             }
             else if (ComponentSliders.Handles(cmd.Label))
             {
@@ -169,9 +177,9 @@ internal static class ComponentBridge
             }
             else
             {
-                if (!Supported(b)) return Fail("该建筑不支持此开关。");
+                if (!Supported(b)) return Fail(RimText.Get("该建筑不支持此开关。"));
                 var button = Read(b).SingleOrDefault(x => x.State.GizmoKey == cmd.Label).Button;
-                if (button == null || !button.Visible || button.Disabled) return Fail("开关状态变化，请重新选择。");
+                if (button == null || !button.Visible || button.Disabled) return Fail(RimText.Get("开关状态变化，请重新选择。"));
                 if (button is Command_Toggle toggle && Bound(b, toggle, out _))
                 {
                     if (toggle.isActive() != cmd.BoolFlag) toggle.toggleAction();
@@ -180,7 +188,7 @@ internal static class ComponentBridge
                 {
                     if (value != cmd.BoolFlag) action.action();
                 }
-                else return Fail("开关状态变化，请重新选择。");
+                else return Fail(RimText.Get("开关状态变化，请重新选择。"));
             }
             ReplicaHostSampler.RequestPanelRefresh(map);
         }
@@ -198,19 +206,19 @@ internal static class ComponentBridge
         return reply;
     }
 
-    internal static void Send(Building b, string key, bool desired, int value)
+    internal static bool Send(Building b, string key, bool desired, int value)
     {
         if (!Mirror(b) || !RimSphereRuntime.IsConnected || Find.CurrentMap != b.Map ||
-            !ReplicaClientManager.TryGetRemoteId(b, out int id)) return;
+            !ReplicaClientManager.TryGetRemoteId(b, out int id)) return false;
         if (!ReplicaClientManager.CurrentPermissions.CanManageTurretsAndComponents())
         {
-            Messages.Message("房主没有开放建筑与模组组件操作权限。", MessageTypeDefOf.RejectInput, false);
-            return;
+            Messages.Message(RimText.Get("房主没有开放建筑与模组组件操作权限。"), MessageTypeDefOf.RejectInput, false);
+            return false;
         }
-        Submit(b, id, key, desired, value);
+        return Submit(b, id, key, desired, value);
     }
 
-    private static void Submit(Building b, int id, string? key, bool desired, int value)
+    private static bool Submit(Building b, int id, string? key, bool desired, int value)
     {
         if (!Views.TryGetValue(b, out var view)) Views[b] = view = new();
         Requests.Remove(view.Pending);
@@ -231,8 +239,10 @@ internal static class ComponentBridge
         {
             Requests.Remove(request);
             view.Pending = "";
-            if (key != null) Messages.Message("建筑操作未发出，请检查连接。", MessageTypeDefOf.RejectInput, false);
+            if (key != null) Messages.Message(RimText.Get("建筑操作未发出，请检查连接。"), MessageTypeDefOf.RejectInput, false);
+            return false;
         }
+        return true;
     }
 
     internal static void Tick()
@@ -286,7 +296,7 @@ internal static class ComponentBridge
             view.Buttons.Clear();
             // Background queries must not produce a repeating in-game message.
             if (view.Editing && !string.IsNullOrWhiteSpace(reply.Message))
-                Messages.Message(reply.Message, MessageTypeDefOf.RejectInput, false);
+                Messages.Message(RimText.Received(reply.Message), MessageTypeDefOf.RejectInput, false);
         }
         return true;
     }

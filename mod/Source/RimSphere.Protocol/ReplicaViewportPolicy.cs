@@ -17,8 +17,28 @@ public sealed class ReplicaViewportPolicy
 
     private readonly Dictionary<string, View> _views = new(StringComparer.OrdinalIgnoreCase);
     private bool _enabled = true;
+    private int _bandSlot;
     public bool UsingViews { get; private set; }
     public bool FullRefreshPending { get; private set; }
+
+    public void SetBandSlot(int bandSlot) => _bandSlot = bandSlot > 0 ? bandSlot : 0;
+
+    private int VerticalDistance(int z, int bottom, int top)
+    {
+        if (_bandSlot > 0)
+        {
+            int viewBand = bottom / _bandSlot;
+            int cellBand = z / _bandSlot;
+            if (cellBand <= viewBand)
+            {
+                int localZ = z % _bandSlot;
+                int localBottom = bottom % _bandSlot;
+                int localTop = top % _bandSlot;
+                return Math.Max(localBottom - localZ, localZ - localTop);
+            }
+        }
+        return Math.Max(bottom - z, z - top);
+    }
 
     // Keep snapshot identities across a local toggle, but never reuse bounds
     // from before the toggle. Existing viewers can resume without reconnecting.
@@ -74,7 +94,7 @@ public sealed class ReplicaViewportPolicy
         {
             if (!view.Active) return true;
             if (x >= view.Left - pad && x <= view.Right + pad &&
-                z >= view.Bottom - pad && z <= view.Top + pad)
+                VerticalDistance(z, view.Bottom, view.Top) <= pad)
                 return true;
         }
         return false;
@@ -90,7 +110,7 @@ public sealed class ReplicaViewportPolicy
         {
             if (!view.Active) return 0;
             int dx = Math.Max(view.Left - x, x - view.Right);
-            int dz = Math.Max(view.Bottom - z, z - view.Top);
+            int dz = VerticalDistance(z, view.Bottom, view.Top);
             distance = Math.Min(distance, Math.Max(dx, dz));
             if (distance <= 12) return 0;
         }

@@ -46,7 +46,7 @@ internal static class ReplicaDoor
             {
                 toggle.toggleAction = () => ComponentBridge.Send(door, Command, !door.HoldOpen, 0);
                 if (!ReplicaClientManager.CurrentPermissions.CanManageTurretsAndComponents())
-                    toggle.Disable("房主未授权建筑与模组组件操作。");
+                    toggle.Disable(RimText.Get("房主未授权建筑与模组组件操作。"));
             }
             yield return gizmo;
         }

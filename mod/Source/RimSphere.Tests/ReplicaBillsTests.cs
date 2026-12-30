@@ -122,4 +122,96 @@ public sealed class ReplicaBillsTests
         Assert.Throws<InvalidDataException>(() => Write(w,
             new() { Tables = { new(1, 1, "", new byte[MaxTableBytes]), new(2, 1, "", new byte[MaxTableBytes]) } }));
     }
+
+    private static string[] CatalogNames(int count) => Enumerable.Range(0,count)
+        .Select(i => $"Item_{i:00000}_ModdedIngredient_{i * 33461L:X}").ToArray();
+
+    [Fact]
+    public void IngredientCatalogDoesNotChangeExistingTables()
+    {
+        var names = CatalogNames(1200);
+        Row[] rows = [Sample(), Sample(2) with { Filter = Sample().Filter with { Allowed = names } }];
+        // The old form works even when the supplied catalog is unrelated to these names.
+        var old = Encode(rows);
+        Assert.Equal(old, Encode(rows, new IngredientCatalog(["Wood"])));
+        Assert.Equal(old, Encode(Decode(old, new IngredientCatalog(names))));
+    }
+
+    [Fact]
+    public void LargeIngredientSetsSurviveFullQueueAndGuestEditWithoutRaisingLimits()
+    {
+        var names = CatalogNames(21003);
+        var owner = new IngredientCatalog(names);
+        var guest = new IngredientCatalog(names.Reverse());
+        Row[] queue = Enumerable.Range(1, MaxBills).Select(i => Sample(i) with
+        {
+            Filter = Sample().Filter with { Allowed = names[i..(i + 6079)] }
+        }).ToArray();
+        Assert.Throws<InvalidDataException>(() => Encode([queue[0]]));
+        byte[] data = Encode(queue, owner);
+        Assert.InRange(data.Length, 1, 48 * 1024);
+        var delta = new ReplicaDeltaBatchPacket
+        {
+            SettlementKey = "home", Sequence = 1, HostTimeSpeed = 1, HostTicksGame = 5, HostFrameMs = 1,
+            ColonyStatus = new() { Bills = new() { Tables = { new(51, 11, "", data) } } }
+        };
+        var status = Assert.IsType<ReplicaDeltaBatchPacket>(PacketRegistry.DeserializePayload(
+            delta.Type, PacketRegistry.SerializePayload(delta))).ColonyStatus!;
+        var table = Assert.Single(status.Bills!.Tables);
+        var visible = Decode(table.Data, guest);
+        Assert.True(visible.Zip(queue, (a,b) => a.SameSettings(b)).All(b => b));
+        Assert.Equal(data, Encode(visible, guest));
+        visible[0] = visible[0] with { Times = 23, Filter = visible[0].Filter with { Allowed = names[2..6080] } };
+        visible[^1] = visible[^1] with { Id = -1 };
+        var command = new RemoteCommandPacket
+        {
+            Kind = RemoteCommandKind.EditBill, SettlementKey = "home", RequestId = "edit",
+            BillEdit = new() { ThingId = 51, BaseRevision = 11, Data = Encode(visible, guest) }
+        };
+        var edit = Assert.IsType<RemoteCommandPacket>(PacketRegistry.DeserializePayload(
+            command.Type, PacketRegistry.SerializePayload(command))).BillEdit!;
+        Assert.Equal(ReplicaBillEdit.Result.Apply, edit.Check(table, "edit"));
+        Assert.Throws<InvalidDataException>(() => Decode(edit.Data, owner));
+        var result = Decode(edit.Data, owner, editing: true);
+        Assert.True(visible.Zip(result, (a,b) => a.SameSettings(b)).All(b => b));
+        Assert.Equal(ReplicaBillEdit.Result.Outdated, edit.Check(table with { Revision = 12 }, "edit"));
+    }
+
+    [Fact]
+    public void CatalogSelectionRejectsDifferentNamesAndMalformedBits()
+    {
+        var names = CatalogNames(17431);
+        var catalog = new IngredientCatalog(names);
+        var row = Sample() with { Filter = Sample().Filter with { Allowed = names, BlockedSpecial = [] } };
+        var data = Encode([row], catalog);
+        Assert.True(row.SameSettings(Assert.Single(Decode(data, catalog))));
+        Assert.Throws<InvalidDataException>(() => Decode(data));
+        Assert.Throws<InvalidDataException>(() => Decode(data, new IngredientCatalog(names.Skip(1).Append("Extra"))));
+        Assert.Throws<InvalidDataException>(() => Encode([row], new IngredientCatalog(names.Skip(1))));
+        Assert.Throws<InvalidDataException>(() => Decode(data[..^1], catalog));
+        Assert.Throws<InvalidDataException>(() => Decode([..data,0], catalog));
+        byte[] padded = data.ToArray();
+        padded[^2] |= 0x80; // unused bit immediately before the zero blocked-name count
+        Assert.Throws<InvalidDataException>(() => Decode(padded, catalog));
+        foreach (string[] invalid in new[] { names.Reverse().ToArray(), names.Append(names[^1]).ToArray() })
+            Assert.Throws<InvalidDataException>(() => Encode([row with { Filter = row.Filter with { Allowed = invalid } }], catalog));
+    }
+
+    [Fact]
+    public void CombinedOverflowKeepsRepeatedRangesAndHostOnlyProtection()
+    {
+        var names = CatalogNames(2200);
+        var catalog = new IngredientCatalog(names);
+        var a = Sample(31) with { Flags = Options.HostOnly, Filter = Sample().Filter with { Allowed = names[..1200] } };
+        var b = Sample(32) with { Filter = Sample().Filter with { Allowed = names[1000..] } };
+        var c = b with { Id = 33, Filter = b.Filter with { Quality = new(2,3) } };
+        Assert.NotEmpty(Encode([a]));
+        Assert.NotEmpty(Encode([b]));
+        Assert.Throws<InvalidDataException>(() => Encode([a,b,c]));
+        var decoded = Decode(Encode([a,b,c], catalog), catalog);
+        Assert.True(PreservesHostRows([a,b,c], decoded));
+        Assert.True(decoded[1].SameSettings(b));
+        Assert.True(decoded[2].SameSettings(c));
+        Assert.False(PreservesHostRows(decoded, [a with { Filter = b.Filter },b,c]));
+    }
 }

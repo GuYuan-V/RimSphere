@@ -36,12 +36,12 @@ public sealed class TravelMarker : WorldObject
     {
         string text = State.Inspect;
         if (State.Pawns.Count != 0) text += "\n" + string.Join("、", State.Pawns.Select(p => p.DisplayName));
-        if (HasDestination) text += $"\n目的地  {State.Destination}" +
+        if (HasDestination) text += string.Format(RimText.Get("\n目的地  {0}"), State.Destination) +
             (State.Kind == TravelKind.Flight ? $"   {State.Progress}%" : "");
         if (State.LandingCell != -1)
         {
             RemoteCommandPacket.UnpackCell(State.LandingCell, out int x, out int z);
-            text += $"   落点 ({x}, {z})";
+            text += string.Format(RimText.Get("   落点 ({0}, {1})"), x, z);
         }
         return text.Trim();
     }
@@ -50,7 +50,7 @@ public sealed class TravelMarker : WorldObject
     {
         if (HasDestination) yield return new Command_Action
         {
-            defaultLabel = "查看目的地", defaultDesc = "定位到房主确认的目的地。",
+            defaultLabel = RimText.Get("查看目的地"), defaultDesc = RimText.Get("定位到房主确认的目的地。"),
             icon = TexCommand.Attack, action = () => TravelSync.JumpDestination(State)
         };
         foreach (var gizmo in TravelSync.Buttons(State)) yield return gizmo;
@@ -163,28 +163,28 @@ internal static partial class TravelSync
             var command = new Command_Action { defaultLabel = label, defaultDesc = desc, icon = icon, action = action };
             if (!Allowed(g))
                 command.Disable(g.Locked
-                    ? "有成员已被房主锁定"
-                    : g.ShuttleDef.Length != 0 ? "需要房主授予穿梭机操控权限" : "需要房主授予小人控制权限");
+                    ? RimText.Get("有成员已被房主锁定")
+                    : g.ShuttleDef.Length != 0 ? RimText.Get("需要房主授予穿梭机操控权限") : RimText.Get("需要房主授予小人控制权限"));
             return command;
         }
         if (g.ShuttleDef.Length != 0)
         {
             if (g.Kind == TravelKind.Boarded)
-                yield return Button("安排登机", "选择一名殖民者前往这架穿梭机。可依次安排多人。",
+                yield return Button(RimText.Get("安排登机"), RimText.Get("选择一名殖民者前往这架穿梭机。可依次安排多人。"),
                     DefDatabase<ThingDef>.GetNamedSilentFail(g.ShuttleDef)?.uiIcon ?? TexCommand.Draft,
                     () => ChoosePassenger(g));
-            yield return Button("发射", $"选择世界目的地。燃料 {g.Fuel} / {g.Capacity}",
+            yield return Button("发射", string.Format(RimText.Get("选择世界目的地。燃料 {0} / {1}"), g.Fuel, g.Capacity),
                 CompLaunchable.LaunchCommandTex, () => Choose(g));
             if (g.Fuel < g.Capacity)
-                yield return Button("从货舱补充燃料", "使用货舱中的燃料，至油箱装满或可用燃料耗尽。",
+                yield return Button(RimText.Get("从货舱补充燃料"), RimText.Get("使用货舱中的燃料，至油箱装满或可用燃料耗尽。"),
                     Building_PassengerShuttle.RefuelFromCargoIcon.Texture, () => Send(g, "RefuelFromCargo"));
             if (g.Kind == TravelKind.Boarded)
-                yield return Button("取消装载", "卸下乘员和货物。", TexCommand.ClearPrioritizedWork, () => Send(g, "Unload"));
+                yield return Button(RimText.Get("取消装载"), RimText.Get("卸下乘员和货物。"), TexCommand.ClearPrioritizedWork, () => Send(g, "Unload"));
         }
         else if (g.Kind == TravelKind.Caravan)
-            yield return Button("前往", "在世界地图上选择目的地。", TexCommand.Attack, () => Choose(g));
+            yield return Button(RimText.Get("前往"), RimText.Get("在世界地图上选择目的地。"), TexCommand.Attack, () => Choose(g));
         if (g.Kind == TravelKind.Caravan && g.Destination >= 0)
-            yield return Button("停止", "让远行队停下。", TexCommand.ClearPrioritizedWork, () => Send(g, "Stop"));
+            yield return Button(RimText.Get("停止"), RimText.Get("让远行队停下。"), TexCommand.ClearPrioritizedWork, () => Send(g, "Stop"));
     }
 
     [HarmonyPatch(typeof(Building_PassengerShuttle), nameof(Thing.GetGizmos))]
@@ -230,7 +230,7 @@ internal static partial class TravelSync
                     var rect = new Rect(Mathf.Clamp(end.x + 10f, 0, Verse.UI.screenWidth - 104f),
                         Mathf.Clamp(end.y - 13f, 0, Verse.UI.screenHeight - 26f), 104f, 26f);
                     Widgets.DrawBoxSolid(rect, new Color(0f, 0f, 0f, 0.74f));
-                    Widgets.Label(rect, $"  落点  {m.State.Progress}%");
+                    Widgets.Label(rect, string.Format(RimText.Get("  落点  {0}%"), m.State.Progress));
                 }
             }
         }
@@ -265,7 +265,7 @@ internal static partial class TravelSync
 
     private static void Destination(TravelGroupDto g, PlanetTile target)
     {
-        if (!CurrentGroup(g)) { Reject("当前无权操作，或队伍已经变化。"); return; }
+        if (!CurrentGroup(g)) { Reject(RimText.Get("当前无权操作，或队伍已经变化。")); return; }
         if (g.ShuttleDef.Length == 0) { Send(g, "Move", target); return; }
         string action = g.Kind == TravelKind.Boarded ? "LaunchFromMap" : "LaunchFromCaravan";
         if (ReplicaClientManager.ActiveMap is not { } map || target != map.Tile)
@@ -279,7 +279,7 @@ internal static partial class TravelSync
                 {
                     if (!hasAttackPerm)
                     {
-                        Reject("需要房主在「权限」中开启「穿梭机进攻与访问据点/任务点」权限。");
+                        Reject(RimText.Get("需要房主在「权限」中开启「穿梭机进攻与访问据点/任务点」权限。"));
                         return;
                     }
                     var options = new List<FloatMenuOption>();
@@ -288,16 +288,16 @@ internal static partial class TravelSync
                     {
                         if (hostile) { Send(g, action, target, arrivalMode: mode); return; }
                         Find.WindowStack.Add(Dialog_MessageBox.CreateConfirmation(
-                            $"向中立/友好据点「{settlement.Label}」发起进攻将导致与对方派系开战。确认发射吗？",
+                            string.Format(RimText.Get("向中立/友好据点「{0}」发起进攻将导致与对方派系开战。确认发射吗？"), settlement.Label),
                             () => Send(g, action, target, arrivalMode: mode)));
                     }
-                    options.Add(new FloatMenuOption($"进攻并在边缘降落（{settlement.Label}）", () => AttackWithConfirm("AttackEdge")));
-                    options.Add(new FloatMenuOption($"进攻并在中心空降（{settlement.Label}）", () => AttackWithConfirm("AttackCenter")));
+                    options.Add(new FloatMenuOption(string.Format(RimText.Get("进攻并在边缘降落（{0}）"), settlement.Label), () => AttackWithConfirm("AttackEdge")));
+                    options.Add(new FloatMenuOption(string.Format(RimText.Get("进攻并在中心空降（{0}）"), settlement.Label), () => AttackWithConfirm("AttackCenter")));
                     if (settlement.Visitable && settlement.Faction != null && !settlement.Faction.HostileTo(Faction.OfPlayer))
                     {
-                        options.Add(new FloatMenuOption($"访问据点（{settlement.Label}）", () => Send(g, action, target, arrivalMode: "VisitSettlement")));
+                        options.Add(new FloatMenuOption(string.Format(RimText.Get("访问据点（{0}）"), settlement.Label), () => Send(g, action, target, arrivalMode: "VisitSettlement")));
                         if (settlement.CanTradeNow && !settlement.Faction.def.permanentEnemy)
-                            options.Add(new FloatMenuOption($"前往交易（{settlement.Label}）", () => Send(g, action, target, arrivalMode: "TradeSettlement")));
+                            options.Add(new FloatMenuOption(string.Format(RimText.Get("前往交易（{0}）"), settlement.Label), () => Send(g, action, target, arrivalMode: "TradeSettlement")));
                     }
                     Find.WindowStack.Add(new FloatMenu(options));
                     return;
@@ -307,13 +307,13 @@ internal static partial class TravelSync
                 {
                     if (!hasAttackPerm)
                     {
-                        Reject("需要房主在「权限」中开启「穿梭机进攻与访问据点/任务点」权限。");
+                        Reject(RimText.Get("需要房主在「权限」中开启「穿梭机进攻与访问据点/任务点」权限。"));
                         return;
                     }
                     var options = new List<FloatMenuOption>
                     {
-                        new($"在边缘降落（{site.Label}）", () => Send(g, action, target, arrivalMode: "SiteEdge")),
-                        new($"在中心空降（{site.Label}）", () => Send(g, action, target, arrivalMode: "SiteCenter"))
+                        new(string.Format(RimText.Get("在边缘降落（{0}）"), site.Label), () => Send(g, action, target, arrivalMode: "SiteEdge")),
+                        new(string.Format(RimText.Get("在中心空降（{0}）"), site.Label), () => Send(g, action, target, arrivalMode: "SiteCenter"))
                     };
                     Find.WindowStack.Add(new FloatMenu(options));
                     return;
@@ -326,12 +326,12 @@ internal static partial class TravelSync
                     {
                         if (!hasAttackPerm)
                         {
-                            Reject("需要房主在「权限」中开启「穿梭机进攻与访问据点/任务点」权限。");
+                            Reject(RimText.Get("需要房主在「权限」中开启「穿梭机进攻与访问据点/任务点」权限。"));
                             return;
                         }
                         if (target.LayerDef == PlanetLayerDefOf.Orbit)
                             Find.WindowStack.Add(Dialog_MessageBox.CreateConfirmation(
-                                $"确认发射穿梭机前往轨道地点「{spaceParent.Label}」吗？请注意真空防护。",
+                                string.Format(RimText.Get("确认发射穿梭机前往轨道地点「{0}」吗？请注意真空防护。"), spaceParent.Label),
                                 () => Send(g, action, target, arrivalMode: "VisitSpace")));
                         else
                             Send(g, action, target, arrivalMode: "VisitSpace");
@@ -342,9 +342,9 @@ internal static partial class TravelSync
             Send(g, action, target);
             return;
         }
-        if (g.Kind == TravelKind.Boarded) { Reject("请另选世界目的地。"); return; }
+        if (g.Kind == TravelKind.Boarded) { Reject(RimText.Get("请另选世界目的地。")); return; }
         var def = DefDatabase<ThingDef>.GetNamedSilentFail(g.ShuttleDef);
-        if (def == null) { Reject("缺少对应的穿梭机定义。"); return; }
+        if (def == null) { Reject(RimText.Get("缺少对应的穿梭机定义。")); return; }
         void Pick(Rot4 rot)
         {
             if (!CurrentGroup(g)) return;
@@ -355,20 +355,20 @@ internal static partial class TravelSync
                 validator = t => t.Cell.InBounds(map) && Find.CurrentMap == map &&
                     RoyalTitlePermitWorker_CallShuttle.ShuttleCanLandHere(t.Cell, map, def, rot).Accepted
             }, t => Send(g, action, target, RemoteCommandPacket.PackCell(t.Cell.x, t.Cell.z), (byte)rot.AsInt));
-            Messages.Message("选择穿梭机降落位置", MessageTypeDefOf.NeutralEvent, false);
+            Messages.Message(RimText.Get("选择穿梭机降落位置"), MessageTypeDefOf.NeutralEvent, false);
         }
         if (!def.rotatable) Pick(def.defaultPlacingRot);
         else Find.WindowStack.Add(new FloatMenu(new List<FloatMenuOption>
         {
-            new("机头朝北", () => Pick(Rot4.North)), new("机头朝东", () => Pick(Rot4.East)),
-            new("机头朝南", () => Pick(Rot4.South)), new("机头朝西", () => Pick(Rot4.West))
+            new(RimText.Get("机头朝北"), () => Pick(Rot4.North)), new(RimText.Get("机头朝东"), () => Pick(Rot4.East)),
+            new(RimText.Get("机头朝南"), () => Pick(Rot4.South)), new(RimText.Get("机头朝西"), () => Pick(Rot4.West))
         }));
     }
 
     private static void ChoosePassenger(TravelGroupDto g)
     {
         if (!CurrentGroup(g) || ReplicaClientManager.ActiveMap is not { } map)
-        { Reject("穿梭机或权限已变化，请重新选择。"); return; }
+        { Reject(RimText.Get("穿梭机或权限已变化，请重新选择。")); return; }
         var options = new List<FloatMenuOption>();
         foreach (var pawn in map.mapPawns.FreeColonistsSpawned)
         {
@@ -376,18 +376,18 @@ internal static partial class TravelSync
                 !ReplicaClientManager.TryGetPuppetState(pawn, out var state)) continue;
             string name = pawn.LabelShortCap;
             if (state.LockedToHost || pawn.Downed)
-                options.Add(new FloatMenuOption(name + (state.LockedToHost ? "（房主锁定）" : "（倒地）"), null));
+                options.Add(new FloatMenuOption(name + (state.LockedToHost ? RimText.Get("（房主锁定）") : RimText.Get("（倒地）")), null));
             else
                 options.Add(new FloatMenuOption(name, () => Send(g, "Board", passenger: id)));
         }
-        if (options.Count == 0) { Reject("地图上没有可安排登机的殖民者。"); return; }
+        if (options.Count == 0) { Reject(RimText.Get("地图上没有可安排登机的殖民者。")); return; }
         Find.WindowStack.Add(new FloatMenu(options));
     }
 
     private static void Send(TravelGroupDto g, string action, PlanetTile? tile = null, int cell = -1,
         byte rotation = 0, int passenger = -1, string arrivalMode = "")
     {
-        if (!CurrentGroup(g)) { Reject("队伍已变化，请重新选择。"); return; }
+        if (!CurrentGroup(g)) { Reject(RimText.Get("队伍已变化，请重新选择。")); return; }
         Dispatch(new RemoteCommandPacket
         {
             SettlementKey = ReplicaClientManager.ActiveSettlementKey, Kind = RemoteCommandKind.EditTravel,
@@ -401,7 +401,7 @@ internal static partial class TravelSync
     {
         if (ReplicaClientManager.ActiveSettlementKey != cmd.SettlementKey || !ReplicaClientManager.HasActiveReplica) return;
         cmd.RequestId = Guid.NewGuid().ToString("N");
-        if (!RimSphereRuntime.Transport.Send(cmd)) { Reject("行程指令未送达。"); return; }
+        if (!RimSphereRuntime.Transport.Send(cmd)) { Reject(RimText.Get("行程指令未送达。")); return; }
         if (Requests.Count >= 64) Requests.Remove(Requests.Keys.First());
         Requests[cmd.RequestId] = cmd;
     }
@@ -414,12 +414,12 @@ internal static partial class TravelSync
         if (reply.Success || reply.SettlementKey != ReplicaClientManager.ActiveSettlementKey) return true;
         if (!cmd.BoolFlag && cmd.Label is "LaunchFromMap" or "LaunchFromCaravan" &&
             reply.Message.StartsWith("单程", StringComparison.Ordinal))
-            Find.WindowStack.Add(Dialog_MessageBox.CreateConfirmation(reply.Message, () =>
+            Find.WindowStack.Add(Dialog_MessageBox.CreateConfirmation(RimText.Received(reply.Message), () =>
             {
                 cmd.BoolFlag = true;
                 Dispatch(cmd);
             }));
-        else Reject(reply.Message);
+        else Reject(RimText.Received(reply.Message));
         return true;
     }
 }

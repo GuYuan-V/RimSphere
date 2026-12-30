@@ -88,6 +88,7 @@ public sealed class ReplicaFields
         });
     }
 
+    // Decode building settings in the same order as the writer.
     public static ReplicaFields? Read(ref BinaryPackReader r)
     {
         if (!r.ReadBool()) return null;

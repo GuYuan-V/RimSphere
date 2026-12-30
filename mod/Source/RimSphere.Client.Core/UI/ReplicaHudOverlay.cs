@@ -29,9 +29,9 @@ public static class Patch_ReplicaHudBanner
             var box = new Rect((Verse.UI.screenWidth - 448f) / 2f, 92f, 448f, 48f);
             Widgets.DrawWindowBackground(box);
             Widgets.Label(new Rect(box.x + 12f, box.y + 12f, 346f, 28f),
-                $"{CoopRecovery.Status} · 只读 {CoopRecovery.Seconds} 秒");
-            if (Widgets.ButtonText(new Rect(box.xMax - 86f, box.y + 8f, 76f, 32f), "退出"))
-                CoopRecovery.Cancel("已退出共管。");
+                string.Format(RimText.Get("{0} · 只读 {1} 秒"), CoopRecovery.Status, CoopRecovery.Seconds));
+            if (Widgets.ButtonText(new Rect(box.xMax - 86f, box.y + 8f, 76f, 32f), RimText.Get("退出")))
+                CoopRecovery.Cancel(RimText.Get("已退出共管。"));
             return;
         }
         if (ReplicaClientManager.IsReplicaMap(Find.CurrentMap))
@@ -64,7 +64,7 @@ public static class Patch_ReplicaHudBanner
         float x = Mathf.Clamp(Verse.UI.screenWidth - width - 12f, 4f, Math.Max(4f, Verse.UI.screenWidth - width - 4f));
         float y = Mathf.Clamp(148f, 4f, Math.Max(4f, Verse.UI.screenHeight - height - 4f));
         Rect btn = new Rect(x, y, width, height);
-        string label = hasAway ? "▶ 切到支援基地" : "▶ 切到共管基地";
+        string label = hasAway ? RimText.Get("▶ 切到支援基地") : RimText.Get("▶ 切到共管基地");
         if (Widgets.ButtonText(btn, label))
         {
             if (ReplicaClientManager.CanSwitchBetweenHomeAndReplica)
@@ -92,7 +92,7 @@ public static class Patch_ReplicaHudBanner
         Widgets.DrawBoxSolidWithOutline(box, new Color(0.06f, 0.12f, 0.20f, 0.92f), new Color(0.42f, 0.78f, 1f, 0.95f), 1);
 
         int pct = prog.TotalChunks > 0 ? Math.Clamp((int)MathF.Round(prog.ReceivedChunks * 100f / prog.TotalChunks), 0, 100) : 0;
-        string title = prog.IsMapSwitch ? "房主已切换地图，正在同步快照" : "正在同步基地快照";
+        string title = prog.IsMapSwitch ? RimText.Get("房主已切换地图，正在同步快照") : RimText.Get("正在同步基地快照");
         string label = $"{title} {prog.ReceivedChunks}/{prog.TotalChunks} ({pct}%) · {prog.ElapsedSeconds:0.0}s";
 
         GameFont prevFont = Text.Font;
@@ -118,6 +118,7 @@ public static class Patch_ReplicaHudBanner
         Widgets.DrawBoxSolid(new Rect(barBg.x, barBg.y, barBg.width * fillFrac, barBg.height), new Color(0.35f, 0.80f, 1f, 1f));
     }
 
+    // Display the current map's owner and co-op controls.
     private static void DrawReplicaBanner()
     {
         bool isBattle = WarClientManager.ActiveBattle != null &&
@@ -158,10 +159,10 @@ public static class Patch_ReplicaHudBanner
                 ? new Color(0.75f, 0.55f, 1f)
                 : new Color(0.45f, 0.8f, 1f);
         string modeTag = isBattle
-            ? "实时战争迷雾攻防"
+            ? RimText.Get("实时战争迷雾攻防")
             : isSilent
-                ? "管理员隐身巡查（对方无感知）"
-                : "实时镜像共管";
+                ? RimText.Get("管理员隐身巡查（对方无感知）")
+                : RimText.Get("实时镜像共管");
 
         // Collapsed slim pull-tab tucked at the very top edge (above the colonist bar, zero overlap).
         if (_bannerSlide <= 0.02f)
@@ -178,7 +179,7 @@ public static class Patch_ReplicaHudBanner
                 Text.Font = GameFont.Tiny;
                 Text.Anchor = TextAnchor.MiddleCenter;
                 GUI.color = new Color(0.86f, 0.95f, 1f);
-                string tabLabel = isBattle ? "▾ 战争攻防 · 悬停展开" : isSilent ? "▾ 隐身巡查 · 悬停展开" : "▾ 实时镜像 · 悬停展开";
+                string tabLabel = isBattle ? RimText.Get("▾ 战争攻防 · 悬停展开") : isSilent ? RimText.Get("▾ 隐身巡查 · 悬停展开") : RimText.Get("▾ 实时镜像 · 悬停展开");
                 Widgets.Label(tab, tabLabel);
             }
             finally
@@ -219,7 +220,7 @@ public static class Patch_ReplicaHudBanner
 
         float bx = bar.xMax - 6f;
         bx -= 48f;
-        if (Widgets.ButtonText(new Rect(bx, bar.y + 4f, 48f, 26f), pinned ? "自动" : "固定"))
+        if (Widgets.ButtonText(new Rect(bx, bar.y + 4f, 48f, 26f), pinned ? RimText.Get("自动") : RimText.Get("固定")))
         {
             RimSphereMod.Settings.PinReplicaBanner = !pinned;
             RimSphereMod.Settings.Write();
@@ -228,13 +229,13 @@ public static class Patch_ReplicaHudBanner
         }
 
         bx -= 96f;
-        if (Widgets.ButtonText(new Rect(bx, bar.y + 4f, 90f, 26f), "退出镜像"))
+        if (Widgets.ButtonText(new Rect(bx, bar.y + 4f, 90f, 26f), RimText.Get("退出镜像")))
             ReplicaClientManager.CloseReplica(notifyServer: true);
 
         if (canSwitchHome)
         {
             bx -= 106f;
-            if (Widgets.ButtonText(new Rect(bx, bar.y + 4f, 100f, 26f), "切回自己基地"))
+            if (Widgets.ButtonText(new Rect(bx, bar.y + 4f, 100f, 26f), RimText.Get("切回自己基地")))
                 ReplicaClientManager.SwitchToHomeMap();
         }
 
@@ -243,13 +244,13 @@ public static class Patch_ReplicaHudBanner
             string key = ReplicaClientManager.ActiveSettlementKey;
             bool hostCanCtrl = Transfer.PawnTransferService.GetAwayHostCanControl(key);
             bx -= 86f;
-            if (Widgets.ButtonText(new Rect(bx, bar.y + 4f, 80f, 26f), "召回小人"))
+            if (Widgets.ButtonText(new Rect(bx, bar.y + 4f, 80f, 26f), RimText.Get("召回小人")))
                 Transfer.PawnTransferService.RequestRecallAwayPawns(key, emergencyOffline: false);
 
             bx -= 96f;
             Color oldBtn = GUI.color;
             GUI.color = hostCanCtrl ? new Color(0.72f, 1f, 0.78f) : Color.white;
-            if (Widgets.ButtonText(new Rect(bx, bar.y + 4f, 90f, 26f), hostCanCtrl ? "共控：已开" : "共控：已关"))
+            if (Widgets.ButtonText(new Rect(bx, bar.y + 4f, 90f, 26f), hostCanCtrl ? RimText.Get("共控：已开") : RimText.Get("共控：已关")))
                 Transfer.PawnTransferService.SetAwayHostCanControl(key, !hostCanCtrl);
             GUI.color = oldBtn;
         }
@@ -257,7 +258,7 @@ public static class Patch_ReplicaHudBanner
         if (isBattle)
         {
             bx -= 100f;
-            if (Widgets.ButtonText(new Rect(bx, bar.y + 4f, 94f, 26f), "撤离部队"))
+            if (Widgets.ButtonText(new Rect(bx, bar.y + 4f, 94f, 26f), RimText.Get("撤离部队")))
                 WarClientManager.RequestRetreatFromActiveBattle();
         }
     }
@@ -265,6 +266,7 @@ public static class Patch_ReplicaHudBanner
     private static bool _draggingHud;
     private static Vector2 _dragOffset;
 
+    // Anchor the online roster to the active HUD.
     private static void DrawOnlinePlayersHud()
     {
         if (!RimSphereMod.Settings.ShowOnlineHud)
@@ -356,12 +358,12 @@ public static class Patch_ReplicaHudBanner
             // Header: online count + live self ping (draggable handle)
             Rect headerRect = new Rect(panel.x, panel.y, width, headerH);
             Widgets.DrawBoxSolid(headerRect, new Color(0.09f, 0.15f, 0.22f, 0.88f));
-            TooltipHandler.TipRegion(headerRect, "按住左键拖动位置");
+            TooltipHandler.TipRegion(headerRect, RimText.Get("按住左键拖动位置"));
 
             Text.Font = GameFont.Tiny;
             Text.Anchor = TextAnchor.MiddleLeft;
             GUI.color = new Color(0.84f, 0.94f, 1f);
-            string title = connected ? $"在线玩家 ({players.Count})" : "连接中...";
+            string title = connected ? string.Format(RimText.Get("在线玩家 ({0})"), players.Count) : RimText.Get("连接中...");
             Widgets.Label(new Rect(panel.x + 6f, panel.y, width - 60f, headerH), title);
 
             if (connected)
@@ -376,7 +378,7 @@ public static class Patch_ReplicaHudBanner
             {
                 Text.Anchor = TextAnchor.MiddleLeft;
                 GUI.color = new Color(0.75f, 0.82f, 0.88f);
-                Widgets.Label(new Rect(panel.x + 6f, cy, width - 12f, rowH), "等待同步…");
+                Widgets.Label(new Rect(panel.x + 6f, cy, width - 12f, rowH), RimText.Get("等待同步…"));
                 cy += rowH;
             }
 
@@ -399,10 +401,10 @@ public static class Patch_ReplicaHudBanner
                 if (Mouse.IsOver(rowRect))
                 {
                     int pPing = isSelf ? myPing : p.PingMs;
-                    string role = isSelf ? "你" : ownsView ? "房主"
-                        : p.Mode == PlayMode.PureCoop ? "队友"
-                        : p.Role is PlayerRole.SuperAdmin or PlayerRole.Admin ? "管理" : "玩家";
-                    string raid = underRaid ? " · 遇袭中" : string.Empty;
+                    string role = isSelf ? RimText.Get("你") : ownsView ? RimText.Get("房主")
+                        : p.Mode == PlayMode.PureCoop ? RimText.Get("队友")
+                        : p.Role is PlayerRole.SuperAdmin or PlayerRole.Admin ? RimText.Get("管理") : RimText.Get("玩家");
+                    string raid = underRaid ? RimText.Get(" · 遇袭中") : string.Empty;
                     TooltipHandler.TipRegion(rowRect, $"{p.DisplayName} · {role} · {pPing} ms{raid}");
                 }
 
@@ -413,7 +415,7 @@ public static class Patch_ReplicaHudBanner
             {
                 Text.Anchor = TextAnchor.MiddleLeft;
                 GUI.color = new Color(0.75f, 0.82f, 0.88f);
-                Widgets.Label(new Rect(panel.x + 6f, cy, width - 12f, 16f), $"…还有 {players.Count - 10} 人");
+                Widgets.Label(new Rect(panel.x + 6f, cy, width - 12f, 16f), string.Format(RimText.Get("…还有 {0} 人"), players.Count - 10));
             }
 
             if (connected)
@@ -437,7 +439,7 @@ public static class Patch_ReplicaHudBanner
                 Widgets.Label(new Rect(rates.center.x, rates.y, rates.width * 0.5f - 5f, rates.height), $"↓{down}");
 
                 if (Mouse.IsOver(rates))
-                    TooltipHandler.TipRegion(rates, $"点击查看网络监控\n累计上传 {BandwidthTracker.FormatMegabytes(stats.TotalWireSent)}\n累计下载 {BandwidthTracker.FormatMegabytes(stats.TotalWireReceived)}");
+                    TooltipHandler.TipRegion(rates, string.Format(RimText.Get("点击查看网络监控\n累计上传 {0}\n累计下载 {1}"), BandwidthTracker.FormatMegabytes(stats.TotalWireSent), BandwidthTracker.FormatMegabytes(stats.TotalWireReceived)));
                 if (!_draggingHud && Widgets.ButtonInvisible(rates))
                 {
                     RimSphereMainTabWindow.OpenNetworkMonitor();
@@ -456,15 +458,17 @@ public static class Patch_ReplicaHudBanner
                     Widgets.DrawBoxSolidWithOutline(switchRect, Color.clear,
                         canBackHome ? new Color(0.58f, 0.84f, 1f, 0.9f) : new Color(0.55f, 0.95f, 0.80f, 0.9f), 1);
                 Text.Anchor = TextAnchor.MiddleCenter;
-                GUI.color = canBackHome ? new Color(0.80f, 0.92f, 1f) : new Color(0.76f, 1f, 0.88f);
+                bool urgent = canBackHome && HomeClock.Alert.Length > 0;
+                GUI.color = urgent ? new Color(1f, 0.65f, 0.45f) :
+                    canBackHome ? new Color(0.80f, 0.92f, 1f) : new Color(0.76f, 1f, 0.88f);
                 string switchLabel = canBackHome
-                    ? "◀ 切回自己基地"
-                    : (hasAwayPawns ? "▶ 切到支援基地" : "▶ 切到共管基地");
+                    ? (urgent ? RimText.Get("◀ 自家告急 · 切回") : RimText.Get("◀ 切回自己基地"))
+                    : (hasAwayPawns ? RimText.Get("▶ 切到支援基地") : RimText.Get("▶ 切到共管基地"));
                 Widgets.Label(switchRect, switchLabel);
                 if (Mouse.IsOver(switchRect))
                     TooltipHandler.TipRegion(switchRect, canBackHome
-                        ? "切回自己基地（对方镜像保持后台连接）"
-                        : "快速切换到正在支援或共管的盟友殖民地（本基地继续后台运行）");
+                        ? (urgent ? HomeClock.Alert + "\n" : "") + RimText.Get("切回自己基地（对方镜像保持后台连接）")
+                        : string.Format(RimText.Get("切换到盟友殖民地。共管时自家{0}。"), HomeClock.Description));
                 if (!_draggingHud && Widgets.ButtonInvisible(switchRect))
                 {
                     if (canBackHome)

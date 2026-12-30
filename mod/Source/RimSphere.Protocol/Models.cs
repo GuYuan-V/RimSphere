@@ -48,8 +48,44 @@ public sealed class NpcSettlementDto
     };
 }
 
+public sealed class NpcWorldObjectDto
+{
+    public string DefName { get; set; } = string.Empty;
+    public int FactionIndex { get; set; } = -1;
+    public string FactionDefName { get; set; } = string.Empty;
+    public int TileId { get; set; }
+    public int LayerId { get; set; }
+    public string Name { get; set; } = string.Empty;
+
+    public void Write(BinaryPackWriter w)
+    {
+        w.WriteString(DefName);
+        w.WriteVarInt32(FactionIndex);
+        w.WriteString(FactionDefName);
+        w.WriteVarInt32(TileId);
+        w.WriteVarInt32(LayerId);
+        w.WriteString(Name);
+    }
+
+    public static NpcWorldObjectDto Read(ref BinaryPackReader r) => new()
+    {
+        DefName = r.ReadString(),
+        FactionIndex = r.ReadVarInt32(),
+        FactionDefName = r.ReadString(),
+        TileId = r.ReadVarInt32(),
+        LayerId = r.ReadVarInt32(),
+        Name = r.ReadString()
+    };
+}
+
 public sealed class WorldParamsDto
 {
+    public const int MaxNpcFactions = 512;
+    public const int MaxNpcSettlements = 4096;
+    public const int MaxNpcWorldObjects = 4096;
+    private const byte WorldObjectsMagic0 = 0x52; // 'R'
+    private const byte WorldObjectsMagic1 = 0x57; // 'W'
+
     public string WorldName { get; set; } = "RimSphere";
     public string SeedString { get; set; } = "rimsphere";
     public float PlanetCoverage { get; set; } = 0.3f;
@@ -60,34 +96,82 @@ public sealed class WorldParamsDto
     public float Pollution { get; set; } = 0.05f;
     public List<string> FactionDefs { get; set; } = new();
     public List<string> ActiveDlcIds { get; set; } = new();
-    // Optional world-setup extras (JSON-persisted; sent explicitly in Welcome/SettlementRegister trailing bytes to keep binary layout compatible).
+    // Optional world settings follow the Welcome and SettlementRegister payloads.
     public string StorytellerDefName { get; set; } = string.Empty;
     public string DifficultyDefName { get; set; } = string.Empty;
     public int DefaultMapSize { get; set; } = 0;
     public List<NpcFactionDto> NpcFactions { get; set; } = new();
     public List<NpcSettlementDto> NpcSettlements { get; set; } = new();
+    public List<NpcWorldObjectDto> NpcWorldObjects { get; set; } = new();
+    public Dictionary<int, string> CustomSettlementDefs { get; set; } = new();
 
     public void WriteNpcWorldLayout(BinaryPackWriter w)
     {
-        var factions = NpcFactions.Take(128).ToList();
-        var settlements = NpcSettlements.Take(1024).ToList();
+        var factions = NpcFactions.Take(MaxNpcFactions).ToList();
+        var settlements = NpcSettlements.Take(MaxNpcSettlements).ToList();
         w.WriteList(factions, static (bw, f) => f.Write(bw));
         w.WriteList(settlements, static (bw, s) => s.Write(bw));
+
+        var worldObjects = NpcWorldObjects.Take(MaxNpcWorldObjects).ToList();
+        var customDefs = CustomSettlementDefs
+            .Where(kv => kv.Key >= 0 && kv.Key < settlements.Count && !string.IsNullOrEmpty(kv.Value))
+            .OrderBy(kv => kv.Key)
+            .ToList();
+        if (worldObjects.Count > 0 || customDefs.Count > 0)
+        {
+            w.WriteByte(WorldObjectsMagic0);
+            w.WriteByte(WorldObjectsMagic1);
+            w.WriteList(worldObjects, static (bw, o) => o.Write(bw));
+            w.WriteList(customDefs, static (bw, kv) =>
+            {
+                bw.WriteVarInt32(kv.Key);
+                bw.WriteString(kv.Value);
+            });
+        }
     }
 
     public void ReadNpcWorldLayout(ref BinaryPackReader r)
     {
         if (r.Remaining <= 0) return;
         int fCount = r.ReadListCount();
-        if (fCount > 128) throw new InvalidDataException($"NPC faction count {fCount} exceeds max 128.");
+        if (fCount > MaxNpcFactions) throw new InvalidDataException($"NPC faction count {fCount} exceeds max {MaxNpcFactions}.");
         NpcFactions = new List<NpcFactionDto>(fCount);
         for (int i = 0; i < fCount; i++) NpcFactions.Add(NpcFactionDto.Read(ref r));
 
         if (r.Remaining <= 0) return;
         int sCount = r.ReadListCount();
-        if (sCount > 1024) throw new InvalidDataException($"NPC settlement count {sCount} exceeds max 1024.");
+        if (sCount > MaxNpcSettlements) throw new InvalidDataException($"NPC settlement count {sCount} exceeds max {MaxNpcSettlements}.");
         NpcSettlements = new List<NpcSettlementDto>(sCount);
         for (int i = 0; i < sCount; i++) NpcSettlements.Add(NpcSettlementDto.Read(ref r));
+
+        NpcWorldObjects = new List<NpcWorldObjectDto>();
+        CustomSettlementDefs = new Dictionary<int, string>();
+        if (r.Remaining >= 2)
+        {
+            var peek = r;
+            if (peek.ReadByte() == WorldObjectsMagic0 && peek.ReadByte() == WorldObjectsMagic1)
+            {
+                int oCount = peek.ReadListCount();
+                if (oCount > MaxNpcWorldObjects) throw new InvalidDataException($"NPC world object count {oCount} exceeds max {MaxNpcWorldObjects}.");
+                NpcWorldObjects = new List<NpcWorldObjectDto>(oCount);
+                for (int i = 0; i < oCount; i++) NpcWorldObjects.Add(NpcWorldObjectDto.Read(ref peek));
+
+                if (peek.Remaining > 0)
+                {
+                    int cCount = peek.ReadListCount();
+                    if (cCount > MaxNpcSettlements) throw new InvalidDataException($"Custom settlement def count {cCount} exceeds max {MaxNpcSettlements}.");
+                    CustomSettlementDefs = new Dictionary<int, string>(cCount);
+                    for (int i = 0; i < cCount; i++)
+                    {
+                        int idx = peek.ReadVarInt32();
+                        string defName = peek.ReadString();
+                        if (idx >= 0 && !string.IsNullOrEmpty(defName))
+                            CustomSettlementDefs[idx] = defName;
+                    }
+                }
+                r = peek;
+            }
+        }
     }
 
     public void Write(BinaryPackWriter w)
@@ -138,8 +222,16 @@ public sealed class PlayerInfoDto
     public PlayMode Mode { get; set; } = PlayMode.Independent;
     public bool Online { get; set; }
     public string ActiveColonyKey { get; set; } = string.Empty;
+    // A visitor can look back at their own home without leaving the remote session.
+    public string HostedHomeKey { get; set; } = string.Empty;
     public int PingMs { get; set; }
     public int Reputation { get; set; } = 100;
+
+    // A host looking back at their own base still has a remote membership.
+    // Callers must match the owner ID before using the legacy active-key fallback.
+    public bool HostsColony(string ownerId, string key) =>
+        Online && PlayerId == ownerId && !string.IsNullOrEmpty(key) &&
+        string.Equals(HostedHomeKey.Length > 0 ? HostedHomeKey : ActiveColonyKey, key, StringComparison.OrdinalIgnoreCase);
 
     public void Write(BinaryPackWriter w)
     {
@@ -149,6 +241,7 @@ public sealed class PlayerInfoDto
         w.WriteByte((byte)Mode);
         w.WriteBool(Online);
         w.WriteString(ActiveColonyKey);
+        w.WriteString(HostedHomeKey);
         w.WriteVarInt32(PingMs);
         w.WriteVarInt32(Reputation);
     }
@@ -161,6 +254,7 @@ public sealed class PlayerInfoDto
         Mode = (PlayMode)r.ReadByte(),
         Online = r.ReadBool(),
         ActiveColonyKey = r.ReadString(),
+        HostedHomeKey = r.ReadString(),
         PingMs = r.ReadVarInt32(),
         Reputation = r.ReadVarInt32()
     };
@@ -176,8 +270,7 @@ public sealed class SettlementInfoDto
         var keys = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
         return rows.Where(s => s.SettlementKey.Length > 0 && (!joinOnly || s.CoopOpen &&
                 !string.Equals(s.OwnerPlayerId, self, StringComparison.OrdinalIgnoreCase)) &&
-            players.Any(p => p.Online && p.PlayerId == s.OwnerPlayerId &&
-                string.Equals(p.ActiveColonyKey, s.SettlementKey, StringComparison.OrdinalIgnoreCase)) &&
+            players.Any(p => p.HostsColony(s.OwnerPlayerId, s.SettlementKey)) &&
             keys.Add(s.SettlementKey)).OrderBy(s => s.SettlementName).ThenBy(s => s.OwnerName).ToList();
     }
     public string SettlementKey { get; set; } = string.Empty;
@@ -231,13 +324,16 @@ public sealed class SettlementInfoDto
 /// </summary>
 public sealed class CompactPawnDelta
 {
+    // Native overlay cue only. This is not trading authority or inventory.
+    public const byte QuestionMark = 0x40;
+
     public int ThingId { get; set; }
     public float X { get; set; }
     public float Z { get; set; }
     public byte Rotation { get; set; }
     public byte HealthPercent { get; set; }
     public byte MoodPercent { get; set; } = 100;
-    public byte Flags { get; set; } // bit0: drafted, bit1: downed, bit2: dead, bit3: moving, bit4: hostile
+    public byte Flags { get; set; } // bits 0..6: drafted, downed, dead, moving, hostile, fire at will, question mark
     public int PathSignature { get; set; }
     // Optional draw-only prefix of the current path. Kept outside the legacy
     // pawn record so snapshots and v6.2 readers retain their wire layout.

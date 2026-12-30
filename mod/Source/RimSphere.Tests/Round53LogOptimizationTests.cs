@@ -1,3 +1,4 @@
+using System.Collections.Concurrent;
 using System.Net.Sockets;
 using System.Reflection;
 using RimSphere.Protocol;
@@ -11,7 +12,7 @@ public sealed class Round53LogOptimizationTests
     [Fact]
     public async Task RawTcpProbe_DoesNotLogIncomingConnectionWhenVerboseLogsDisabled()
     {
-        var logs = new List<string>();
+        var logs = new ConcurrentQueue<string>();
         var config = new ServerConfig
         {
             BindAddress = "127.0.0.1",
@@ -22,7 +23,7 @@ public sealed class Round53LogOptimizationTests
         };
         Assert.False(config.VerboseLogs);
 
-        await using var host = new RimSphereServerHost(config, msg => { lock (logs) logs.Add(msg); });
+        await using var host = new RimSphereServerHost(config, logs.Enqueue);
         host.Start();
 
         using (var client = new TcpClient())
@@ -40,7 +41,7 @@ public sealed class Round53LogOptimizationTests
     [Fact]
     public async Task VerboseLogCommand_TogglesFlagAndLogsIncomingTcpWhenEnabled()
     {
-        var logs = new List<string>();
+        var logs = new ConcurrentQueue<string>();
         var config = new ServerConfig
         {
             BindAddress = "127.0.0.1",
@@ -50,7 +51,7 @@ public sealed class Round53LogOptimizationTests
             EnableMotionPreview = false
         };
 
-        await using var host = new RimSphereServerHost(config, msg => { lock (logs) logs.Add(msg); });
+        await using var host = new RimSphereServerHost(config, logs.Enqueue);
         host.Start();
 
         var (okStatus, statusMsg) = host.Admin.Execute(PlayerRole.Admin, "admin", "/verboselog");
@@ -68,11 +69,8 @@ public sealed class Round53LogOptimizationTests
         var deadline = DateTime.UtcNow.AddSeconds(2);
         while (DateTime.UtcNow < deadline)
         {
-            lock (logs)
-            {
-                if (logs.Any(l => l.Contains("Incoming TCP connection", StringComparison.Ordinal)))
-                    break;
-            }
+            if (logs.Any(l => l.Contains("Incoming TCP connection", StringComparison.Ordinal)))
+                break;
             await Task.Delay(30);
         }
         Assert.Contains(logs, l => l.Contains("Incoming TCP connection", StringComparison.Ordinal));

@@ -38,6 +38,7 @@ public static class RemoteLogisticsService
         });
     }
 
+    // Collect logistics data for the requested colony.
     public static void OnHostQuery(RemoteLogisticsQueryPacket query)
     {
         Map? map = ReplicaHostSampler.ResolveHostedMap(query.SettlementKey);
@@ -123,7 +124,7 @@ public static class RemoteLogisticsService
                     && !RemoteControlHost.IsPawnLockedToHost(mut.PawnId))
                 {
                     Current.Game.playSettings.useWorkPriorities = true;
-                    pawn.workSettings.SetPriority(wt, Math.Clamp(mut.IntValue, 0, 4));
+                    Replica.ReplicaWorkScheduleSync.SetHostPrioritySafe(pawn, wt, mut.IntValue);
                 }
             }
             else if (mut.Kind == LogisticsKind.WorkbenchBills &&

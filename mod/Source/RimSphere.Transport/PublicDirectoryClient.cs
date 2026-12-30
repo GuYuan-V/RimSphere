@@ -122,6 +122,7 @@ public static class PublicDirectoryClient
         return false;
     }
 
+    // Request the public list for the current directory endpoint.
     public static async Task<(List<LanServerBeacon> Rooms, string Status)> FetchAsync(
         string? directoryUrl,
         CancellationToken ct = default)

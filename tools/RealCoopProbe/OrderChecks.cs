@@ -40,6 +40,20 @@ internal static partial class Trial
     private static string FileFor(string name) => Path.Combine(run, "orders-" + name);
     private static bool Seen(string name) => File.Exists(FileFor(name));
 
+    // A workshop patch may turn Plant_Grass into harvestable hay. Derive the
+    // expectation from the host's live fixture, independently of its sampler.
+    private static bool GameplayGrass(Plant grass)
+    {
+        var def = grass.def;
+        var props = def.plant;
+        return props.Harvestable || props.harvestedThingDef != null || props.warnIfMarkedForCut ||
+            props.IsTree || grass.sown || def.passability != Traversability.Standable ||
+            def.pathCost > 0 || def.fillPercent >= 0.25f || def.blockWind || def.blockLight ||
+            def.altitudeLayer >= AltitudeLayer.Building || def.HasComp(typeof(CompGlower)) ||
+            def.HasComp(typeof(CompSpawnSubplant)) || grass.Map.designationManager.DesignationOn(grass) != null ||
+            grass.HasAttachment(ThingDefOf.Fire);
+    }
+
     private static void Advance(string name)
     {
         Log("orders " + stage++ + " " + name);
@@ -51,12 +65,17 @@ internal static partial class Trial
     private static bool PrepareOrders(Map map)
     {
         if (supply != null) return true;
+        // A generated map can be visible before the intro fade has finished.
+        // TickManager refuses speed changes while the player has no control.
+        if (!Current.Game.PlayerHasControl || Find.GravshipController?.LandingAreaConfirmationInProgress == true)
+            return false;
         Resume();
         team = map.mapPawns.FreeColonistsSpawned
             .Where(p => p.CanTakeOrder && !p.Downed && p.drafter != null)
             .OrderBy(p => p.WorkTagIsDisabled(WorkTags.Violent)).Take(2).ToArray();
         if (team.Length < 2) return false;
         Find.TickManager.CurTimeSpeed = TimeSpeed.Paused;
+        if (!Find.TickManager.Paused) return false;
         foreach (Pawn pawn in team) pawn.drafter.Drafted = true;
         var origin = team[0].Position;
         var empty = GenRadial.RadialCellsAround(origin, 45, false)
@@ -79,13 +98,18 @@ internal static partial class Trial
         var grass = Wild("Plant_Grass", 2, Grass);
         var berry = Wild("Plant_Berry", 4, Grass);
         var tree = Wild("Plant_TreeOak", 3, Tree);
+        PrepareFixedAgeKind(map, initial:true);
+        PrepareWorkshopGround(map);
         File.WriteAllLines(FileFor("ground"), map.listerThings.ThingsInGroup(ThingRequestGroup.HaulableEver)
             .Where(t => t.Spawned && t is not (Corpse or MinifiedThing or UnfinishedThing or Skyfaller) &&
                 !t.Position.Fogged(map) && t.TryGetComp<CompForbiddable>() != null)
             .Select(t => $"{t.thingIDNumber},{(t.TryGetComp<CompForbiddable>().Forbidden ? 1 : 0)}"));
         Log("HOST_PLANTS " + map.listerThings.ThingsInGroup(ThingRequestGroup.Plant).Count);
+        bool keepGrass = RimSphere.Client.RimSphereMod.Settings.SyncDecorativeWildPlants || GameplayGrass(grass);
+        Log($"HOST_GRASS id={grass.thingIDNumber} expected={keepGrass} yield={grass.def.plant.harvestedThingDef?.defName ?? "none"}");
         File.WriteAllText(FileFor("fixture"), string.Join(",", supply.thingIDNumber, other.thingIDNumber,
-            grass.thingIDNumber, tree.thingIDNumber, team[0].thingIDNumber, team[1].thingIDNumber, goal.x, goal.z, berry.thingIDNumber));
+            grass.thingIDNumber, tree.thingIDNumber, team[0].thingIDNumber, team[1].thingIDNumber, goal.x, goal.z, berry.thingIDNumber,
+            keepGrass ? 1 : 0, grass.Position.x, grass.Position.z));
         Log("orders fixture ready");
         return true;
     }
@@ -112,11 +136,13 @@ internal static partial class Trial
             Finish("order timeout stage=" + stage);
             return;
         }
+        if (stage == 0 && (adminMenuRun ??= CheckAdminMenu().GetEnumerator()).MoveNext()) return;
         if (owner)
         {
             switch (stage)
             {
                 case 0 when Seen("initial"):
+                    PrepareFixedAgeKind(map, initial:false);
                     Toggle();
                     if (!Matches(supply!, true)) throw new InvalidOperationException("host forbid");
                     Advance("host-forbid");
@@ -173,6 +199,8 @@ internal static partial class Trial
         {
             case 0:
                 if (elapsed < 1500 || AccessTools.Field(typeof(Viewer), "_buildingThings").GetValue(null) is true) return;
+                if (!CheckFixedAgeKind(map, initial:true)) return;
+                if (!CheckWorkshopGround(map)) return;
                 var f = File.ReadAllText(FileFor("fixture")).Split(',').Select(int.Parse).ToArray();
                 var ids = new HashSet<int> { f[0], f[1], f[2], f[3], f[4], f[5], f[8] };
                 var items = File.ReadAllLines(FileFor("ground")).Select(line => line.Split(','))
@@ -192,9 +220,14 @@ internal static partial class Trial
                 }
                 Log($"GROUND_ITEMS count={total} missing={items.Count} mismatches={bad}");
                 if (bad != 0 || items.Count != 0) { Finish("ground discrepancy"); return; }
-                bool expectGrass = RimSphere.Client.RimSphereMod.Settings.SyncDecorativeWildPlants;
-                if (expectGrass && !things.ContainsKey(f[2])) { Finish("expected grass missing"); return; }
-                if (!expectGrass && things.ContainsKey(f[2])) { Finish("decorative grass was not filtered"); return; }
+                bool expectGrass = f[9] == 1;
+                bool foundGrass = things.TryGetValue(f[2], out var syncedGrass);
+                Log($"GUEST_GRASS id={f[2]} expected={expectGrass} present={foundGrass}");
+                if (expectGrass != foundGrass) { Finish("grass sync mismatch id=" + f[2]); return; }
+                if (foundGrass && (syncedGrass is not Plant { sown: false } gGrass ||
+                    gGrass.def.defName != "Plant_Grass" || gGrass.Position != new IntVec3(f[10], 0, f[11]) ||
+                    MathF.Abs(gGrass.Growth - Grass) > 0.02f))
+                { Finish("grass fixture mismatch id=" + f[2]); return; }
                 foreach (int req in new[] { f[0], f[1], f[3], f[4], f[5], f[8] })
                     if (!things.ContainsKey(req)) { Finish("incomplete fixture missing=" + req); return; }
                 supply = things[f[0]];
@@ -213,6 +246,7 @@ internal static partial class Trial
             case 2 when Seen("guest-allow") && Matches(supply!, false): Toggle(); Advance("sent-forbid"); break;
             case 3 when Seen("guest-forbid") && Matches(supply!, true): Advance("matched"); break;
             case 4 when Seen("host-allow") && Matches(supply!, false):
+                if (!CheckFixedAgeKind(map, initial:false)) return;
                 Log("ITEM_BIDIRECTIONAL");
                 Find.Selector.ClearSelection();
                 foreach (var pawn in team) Find.Selector.Select(pawn, playSound: false);

@@ -38,7 +38,6 @@ internal static class ExplicitTimingsForecast
         try
         {
             adapter = new Adapter(assembly, harmony);
-            RimSphereLog.Info("COMPAT", "已接入 Explicit Timings 袭击预报。");
         }
         catch (Exception e)
         {
@@ -168,7 +167,7 @@ internal static class ExplicitTimingsForecast
             if (provide?.ReturnType != typeof(IEnumerable<>).MakeGenericType(model) || color?.ReturnType != typeof(Color?) ||
                 create == null || text == null || tooltip == null || historySetting == null || viewMode == null ||
                 !ratings.Select(r => r.ToString()).SequenceEqual(["Safe", "WillBeUnsafeSoon", "Unsafe"]))
-                throw new InvalidOperationException("预报接口与当前版本不匹配");
+                throw new InvalidOperationException(RimText.Get("预报接口与当前版本不匹配"));
 
             HarmonyMethod Prefix(string name, Type type) =>
                 new(AccessTools.Method(typeof(ExplicitTimingsForecast), name).MakeGenericMethod(type));

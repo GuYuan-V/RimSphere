@@ -5,6 +5,7 @@
     <AssemblyName>RimSphere.CoopDesk</AssemblyName>
     <RootNamespace>CoopDesk</RootNamespace>
     <Product>星环共境 · 联机测试台</Product>
+    <Version>0.1.9</Version>
     <UseWPF>true</UseWPF>
     <ImplicitUsings>enable</ImplicitUsings>
     <Nullable>enable</Nullable>

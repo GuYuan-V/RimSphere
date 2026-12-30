@@ -15,18 +15,18 @@ internal static partial class ReplicaZoneSync
         if (!Active(_map) || _applying) return;
         string? reason = null;
         if (!ReplicaClientManager.CurrentPermissions.CanPlanZones())
-            reason = "房主尚未授予区域与储存权限。";
+            reason = RimText.Get("房主尚未授予区域与储存权限。");
         else if (edit.Cells.Length > ReplicaZoneEdit.MaxEditCells)
-            reason = $"单次划区最多支持 {ReplicaZoneEdit.MaxEditCells} 格。";
+            reason = string.Format(RimText.Get("单次划区最多支持 {0} 格。"), ReplicaZoneEdit.MaxEditCells);
         else if (!edit.RequiresPlanning || !edit.Valid())
-            reason = "区域名称或操作无效。";
+            reason = RimText.Get("区域名称或操作无效。");
         else if (!RimSphereRuntime.IsConnected || !RimSphereRuntime.Transport.Send(new RemoteCommandPacket
         {
             Kind = RemoteCommandKind.EditZone,
             RequestId = Guid.NewGuid().ToString("N")[..12],
             SettlementKey = ReplicaClientManager.ActiveSettlementKey,
             ZoneEdit = edit
-        })) reason = "区域指令发送失败，请检查连接。";
+        })) reason = RimText.Get("区域指令发送失败，请检查连接。");
         if (reason != null) Messages.Message(reason, MessageTypeDefOf.RejectInput, false);
     }
 
@@ -72,6 +72,7 @@ internal static partial class ReplicaZoneSync
         return type == typeof(Zone_Stockpile) ? typeof(MirrorStockpile) : null;
     }
 
+    // Translate a zone tool into map cells for the host.
     public static bool TryForwardDesignator(Designator designator, IEnumerable<IntVec3> cells)
     {
         ZoneAction? requested = designator switch
@@ -96,7 +97,7 @@ internal static partial class ReplicaZoneSync
         var action = requested.Value;
         if (indices.Length > ReplicaZoneEdit.MaxEditCells)
         {
-            Messages.Message($"单次划区最多支持 {ReplicaZoneEdit.MaxEditCells} 格。", MessageTypeDefOf.RejectInput, false);
+            Messages.Message(string.Format(RimText.Get("单次划区最多支持 {0} 格。"), ReplicaZoneEdit.MaxEditCells), MessageTypeDefOf.RejectInput, false);
             return true;
         }
         Zone? At(int i) => map.zoneManager.ZoneAt(map.cellIndices.IndexToCell(i));
@@ -245,6 +246,22 @@ internal static class Patch_ReplicaAreaRow
     internal static Area? Source;
     public static void Prefix(Area __1) => Source = __1;
     public static void Finalizer() => Source = null;
+}
+
+// Animals and Schedule can open UI Rethemed's own manager. It defers Copy
+// until after drawing the row and creates an empty area before filling it.
+// Forward the original source ID before TryMakeNewAllowed consumes the edit.
+[HarmonyPatch]
+internal static class Patch_ReplicaThemedAreaCopy
+{
+    private static readonly System.Reflection.MethodInfo? Copy =
+        AccessTools.TypeByName("UIRethemed.Core.ManageAreasWindow")?.GetMethod("Copy",
+            System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.NonPublic |
+            System.Reflection.BindingFlags.Public, null, [typeof(Area)], null);
+
+    private static bool Prepare() => Copy?.ReturnType == typeof(void);
+    private static System.Reflection.MethodBase TargetMethod() => Copy!;
+    private static bool Prefix(Area __0) => ReplicaZoneSync.AreaInput(__0, ZoneAction.AreaCopy);
 }
 
 [HarmonyPatch(typeof(AreaManager), nameof(AreaManager.TryMakeNewAllowed))]

@@ -8,6 +8,7 @@ internal static class ManagedSaveCache
     internal static string SlotFileName(string identity) =>
         ManagedSavePacket.Hash(Encoding.UTF8.GetBytes(identity))[..20] + ".rws.gz";
 
+    // Stage the complete save before replacing the local cache.
     internal static void WriteAtomic(string cacheDir, string fileName, byte[] packed)
     {
         if (packed == null || packed.Length is < 1 or > ManagedSavePacket.MaxBytes) return;
@@ -33,6 +34,7 @@ internal static class ManagedSaveCache
         }
     }
 
+    // Check the expected size and digest before using a cached save.
     internal static bool TryReadVerified(string cacheDir, string primaryFileName, int expectedTotal, string expectedDigest, out byte[]? packed)
     {
         packed = null;

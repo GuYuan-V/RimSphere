@@ -2,7 +2,7 @@ namespace RimSphere.Protocol;
 
 public static class ProtocolConstants
 {
-    public const ushort ProtocolVersion = 6;
+    public const ushort ProtocolVersion = 7;
     public const int DefaultPort = 25670;
     public const int DefaultDirectoryPort = 25672;
     public const int DefaultWebPanelPort = 25673;
@@ -98,6 +98,7 @@ public enum PacketType : ushort
     PawnReturnRequest = 0x0404,
     PawnRevoked = 0x0405,
     ManagedSave = 0x0406,
+    LogisticsHistory = 0x0407,
     RaidHelpAlert = 0x0410,
     RaidReinforceRequest = 0x0411,
     SupportControl = 0x0412,
@@ -165,7 +166,8 @@ public enum TransferKind : byte
     VisitSupportPawns = 2,
     RaidReinforcePawns = 3,
     WarAttackPawns = 4,
-    PawnReturn = 5
+    PawnReturn = 5,
+    ExchangePawn = 6
 }
 
 public enum TransferState : byte

@@ -32,12 +32,15 @@ internal static class WorldPointers
         _supported = supported;
     }
 
+    internal static bool ChoosingSite => Find.WindowStack?.IsOpen<Page_SelectStartingSite>() == true;
+
     internal static bool Globe =>
-        (Current.ProgramState == ProgramState.Playing || Find.WindowStack?.IsOpen<Page_SelectStartingSite>() == true) &&
+        (Current.ProgramState == ProgramState.Playing || ChoosingSite) &&
         Current.Game?.World?.grid != null &&
         WorldRendererUtility.WorldSelected && !WorldRendererUtility.WorldBackgroundNow &&
         Find.WorldCamera?.gameObject.activeInHierarchy == true;
 
+    // Publish the local pointer while the world map is active.
     internal static void Tick()
     {
         if (!_supported) return;
@@ -74,10 +77,11 @@ internal static class WorldPointers
             new PlanetTile(packet.TileId, packet.LayerId), Environment.TickCount64 + 3400);
     }
 
+    // Project remote pointers onto the world view.
     private static void Postfix()
     {
         if (Peers.Count == 0 || Event.current.type != EventType.Repaint || !Globe ||
-            Find.ScreenshotModeHandler.Active || !RimSphereMod.Settings.ShareWorldPointers) return;
+            Find.ScreenshotModeHandler?.Active == true || !RimSphereMod.Settings.ShareWorldPointers) return;
         var font = Text.Font;
         var color = GUI.color;
         var anchor = Text.Anchor;

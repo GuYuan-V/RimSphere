@@ -25,7 +25,9 @@ public partial class MainWindow : Window
         new(0, 0, 0, 0, 0), new(30, 8, 1, 2000, 8000),
         new(80, 35, 5, 512, 512), new(150, 60, 10, 256, 256)
     ];
-    private record Options(string GameDir, bool Full, LinkSettings Link, string? ServerName = null, string? ServerDescription = null);
+    private record Options(string GameDir, bool Full, LinkSettings Link, string? ServerName = null, string? ServerDescription = null, ModLaunchMode? ModMode = null);
+    private ModLaunchMode _modMode = ModLaunchMode.LastFixed;
+    private int _previewSeq;
     private readonly GameLauncher _games = new();
     private readonly DispatcherTimer _timer = new() { Interval = TimeSpan.FromMilliseconds(500) };
     private RimSphereServerHost? _server;
@@ -59,8 +61,8 @@ public partial class MainWindow : Window
         foreach (var row in new[] { Up, Down, Delay, Jitter, Loss }) row.Changed += Apply;
         var options = ReadOptions();
         _games.GameDir = options.GameDir;
-        Full.IsChecked = options.Full;
-        Full.Click += (_, _) => ScheduleSave();
+        _modMode = options.ModMode ?? (options.Full ? ModLaunchMode.LastFixed : ModLaunchMode.Minimal);
+        SetModModeRadio(_modMode);
         RoomNameBox.Text = string.IsNullOrWhiteSpace(options.ServerName) ? "本机双端测试" : options.ServerName;
         RoomDescBox.Text = options.ServerDescription ?? "";
         RefreshList();
@@ -71,7 +73,7 @@ public partial class MainWindow : Window
     }
 
     private string CurrentServerName =>
-        string.IsNullOrWhiteSpace(RoomNameBox.Text) ? "本机双端测试" : PublicRoomListing.Text(RoomNameBox.Text, PublicRoomListing.NameLimit);
+        PublicRoomListing.Text(RoomNameBox.Text, PublicRoomListing.NameLimit) is { Length: > 0 } name ? name : "本机双端测试";
 
     private string CurrentServerDescription =>
         PublicRoomListing.Text(RoomDescBox.Text ?? "", PublicRoomListing.DescriptionLimit);
@@ -102,7 +104,7 @@ public partial class MainWindow : Window
             }
         }
         catch (Exception e) when (e is IOException or UnauthorizedAccessException or JsonException or ArgumentException) { }
-        return new(_games.GameDir, true, Profiles[2], "本机双端测试", "");
+        return new(_games.GameDir, true, Profiles[2], "本机双端测试", "", ModLaunchMode.LastFixed);
     }
 
     private void ScheduleSave()
@@ -118,7 +120,7 @@ public partial class MainWindow : Window
         try
         {
             Directory.CreateDirectory(Root);
-            var value = new Options(_games.GameDir, Full.IsChecked == true, Current, CurrentServerName, CurrentServerDescription);
+            var value = new Options(_games.GameDir, _modMode != ModLaunchMode.Minimal, Current, CurrentServerName, CurrentServerDescription, _modMode);
             File.WriteAllText(OptionsFile + ".tmp", JsonSerializer.Serialize(value));
             File.Move(OptionsFile + ".tmp", OptionsFile, true);
         }
@@ -128,13 +130,54 @@ public partial class MainWindow : Window
         }
     }
 
-    private void RefreshList()
+    private void SetModModeRadio(ModLaunchMode mode)
     {
-        int count = _games.ActiveCount;
-        Full.Content = count == 0 ? "日常模组（未找到）" : $"日常模组 · {count} 项";
-        Browse.ToolTip = _games.GameDir;
+        ModeLastFixed.IsChecked = mode == ModLaunchMode.LastFixed;
+        ModeCoreOnly.IsChecked = mode == ModLaunchMode.CoreOnly;
+        ModeAllMods.IsChecked = mode == ModLaunchMode.AllMods;
+        ModeMinimal.IsChecked = mode == ModLaunchMode.Minimal;
     }
 
+    private void ChooseModMode(object sender, RoutedEventArgs e)
+    {
+        if (sender is not RadioButton { Tag: string tag } || !Enum.TryParse<ModLaunchMode>(tag, out var mode))
+            return;
+        _modMode = mode;
+        SetModModeRadio(mode);
+        RefreshList();
+        if (!_loading) ScheduleSave();
+    }
+
+    private void RefreshList()
+    {
+        Browse.ToolTip = _games.GameDir;
+        var mode = _modMode;
+        int seq = ++_previewSeq;
+        ModModeNote.Text = "计算模组中…";
+        if (App.Checking)
+        {
+            var quick = new ModProfilePreview(mode, [], 0, 0, 0,
+                $"模式：{ModProfileBuilder.ModeDisplayName(mode)}", "自检模式下跳过全盘扫描。");
+            ModModeNote.Text = quick.SummaryText;
+            ModModeBar.ToolTip = quick.TooltipText;
+            return;
+        }
+        _ = Task.Run(() => _games.PreviewMode(mode)).ContinueWith(t =>
+        {
+            if (seq != _previewSeq || _closing) return;
+            if (t.IsCompletedSuccessfully)
+            {
+                ModModeNote.Text = t.Result.SummaryText;
+                ModModeBar.ToolTip = t.Result.TooltipText;
+            }
+            else
+            {
+                ModModeNote.Text = "模组扫描失败";
+            }
+        }, TaskScheduler.FromCurrentSynchronizationContext());
+    }
+
+    // Initialize launch options before opening the test room.
     private async void Ready(object sender, RoutedEventArgs e)
     {
         var args = Environment.GetCommandLineArgs();
@@ -171,6 +214,7 @@ public partial class MainWindow : Window
         {
             if (App.Checking)
             {
+                Application.Current.Exit += (_, e) => e.ApplicationExitCode = 1;
                 File.WriteAllText(App.CheckPrefix + ".txt", ex.ToString());
                 Close();
                 return;
@@ -192,7 +236,8 @@ public partial class MainWindow : Window
 #endif
         if (args.Contains("--launch"))
         {
-            Full.IsChecked = true;
+            _modMode = ModLaunchMode.LastFixed;
+            SetModModeRadio(_modMode);
             await Start(true, true, automatic: true);
         }
     }
@@ -253,7 +298,7 @@ public partial class MainWindow : Window
         Launch.IsEnabled = ready && (!owner || !guest);
         StartOwner.IsEnabled = ready && !owner;
         StartFriend.IsEnabled = ready && !guest;
-        Full.IsEnabled = Browse.IsEnabled = ready && !owner && !guest;
+        ModeLastFixed.IsEnabled = ModeCoreOnly.IsEnabled = ModeAllMods.IsEnabled = ModeMinimal.IsEnabled = Browse.IsEnabled = ready && !owner && !guest;
         ExitGames.IsEnabled = starting || guest || owner;
         if (_link == null || _server == null) return;
         var players = _server.GetOnlinePlayersSnapshot().Where(p => p.Online).ToArray();
@@ -301,6 +346,25 @@ public partial class MainWindow : Window
         bool allowDev = !_server.Config.BlockDevMode;
         bool allowPvp = _server.Config.AllowPvpWar;
         DevPolicyNote.Text = $"当前：{(allowDev ? "允许开发者" : "仅管理开发者")} · {(allowPvp ? "允许敌对" : "和平模式")}";
+        var selected = _server.Config.HomeClock switch
+        {
+            "normal" => HomeNormal,
+            "keep" => HomeKeep,
+            _ => HomePause
+        };
+        // The in-game admin dialog can also change this while the desk is open.
+        selected.IsChecked = true;
+        HomeClockNote.Text = $"全服 · {selected.Content}";
+    }
+
+    private void ChooseHomeClock(object sender, RoutedEventArgs e)
+    {
+        if (_server == null || sender is not RadioButton { Tag: string policy } ||
+            policy is not ("pause" or "normal" or "keep") || policy == _server.Config.HomeClock) return;
+        _server.Config.HomeClock = policy;
+        _server.BroadcastSystemNotice("HOME_CLOCK", policy, isWarning: false);
+        UpdatePolicyNote();
+        ShowHint("独立建家后去共管别人的基地时生效，手动暂停优先。");
     }
 
     private void DevModeToggled(object sender, RoutedEventArgs e)
@@ -493,7 +557,7 @@ public partial class MainWindow : Window
         RefreshStatus();
         try
         {
-            await _games.StartAsync(Full.IsChecked == true, owner, guest, cancel.Token);
+            await _games.StartAsync(_modMode, owner, guest, cancel.Token);
             ScheduleSave();
         }
         catch (OperationCanceledException) when (cancel.IsCancellationRequested) { }

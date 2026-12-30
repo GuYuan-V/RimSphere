@@ -47,8 +47,8 @@ public static class Patch_PawnGizmosCoop
         bool locked = RemoteControlHost.IsPawnLockedToHost(pawn.thingIDNumber);
         yield return new HostLock
         {
-            defaultLabel = locked ? "共管：已锁定" : "共管：允许操控",
-            defaultDesc = "控制共管成员是否可以在实时镜像中指挥这个小人。",
+            defaultLabel = locked ? RimText.Get("共管：已锁定") : RimText.Get("共管：允许操控"),
+            defaultDesc = RimText.Get("控制共管成员是否可以在实时镜像中指挥这个小人。"),
             icon = TexCommand.ForbidOff,
             isActive = () => !locked,
             toggleAction = () => RemoteControlHost.TogglePawnHostLock(pawn)
@@ -89,9 +89,35 @@ internal static class Patch_ReplicaGotoJob
     [HarmonyPriority(Priority.First)]
     private static bool Prefix(Pawn ___pawn, Job __0, ref bool __2)
     {
-        if (__0?.def != JobDefOf.Goto) return true;
-        if (ReplicaClientManager.IsReplicaMap(___pawn.Map)) return false;
-        if (ReferenceEquals(RemoteControlHost.QueueGotoFor, ___pawn)) __2 = true;
+        if (__0?.def == null) return true;
+        if (ReplicaClientManager.IsReplicaMap(___pawn.Map))
+        {
+            // Forward drag-and-drop Equip/Wear jobs (e.g. Dubs Mint Menus gear panel) to host.
+            if ((__0.def == JobDefOf.Equip || __0.def == JobDefOf.Wear) &&
+                __0.targetA.Thing is { } item &&
+                ReplicaClientManager.TryGetRemoteId(___pawn, out int pawnId) &&
+                ReplicaClientManager.TryGetRemoteId(item, out int itemId))
+            {
+                if (!RimSphereRuntime.IsConnected || !ReplicaClientManager.CurrentReplica(___pawn.Map))
+                    return false;
+                RimSphereRuntime.Transport.Send(new Protocol.RemoteCommandPacket
+                {
+                    RequestId = Guid.NewGuid().ToString("N")[..10],
+                    SettlementKey = ReplicaClientManager.ActiveSettlementKey,
+                    Kind = Protocol.RemoteCommandKind.FloatMenuInvoke,
+                    DefName = __0.def == JobDefOf.Equip ? "DirectEquip" : "DirectWear",
+                    PawnIds = [pawnId],
+                    ClickedThingIds = [itemId],
+                    ClickX = item.Position.x + 0.5f,
+                    ClickZ = item.Position.z + 0.5f,
+                    Label = item.LabelShortCap
+                });
+                return false;
+            }
+            if (__0.def == JobDefOf.Goto) return false;
+            return true;
+        }
+        if (__0.def == JobDefOf.Goto && ReferenceEquals(RemoteControlHost.QueueGotoFor, ___pawn)) __2 = true;
         return true;
     }
 }
@@ -99,6 +125,7 @@ internal static class Patch_ReplicaGotoJob
 [HarmonyPatch(typeof(FloatMenuMakerMap), nameof(FloatMenuMakerMap.GetOptions))]
 public static class Patch_ReplicaFloatMenu
 {
+    [HarmonyPriority(Priority.Last)]
     public static bool Prefix(List<Pawn> selectedPawns, Vector3 clickPos, ref List<FloatMenuOption> __result, out FloatMenuContext? context)
     {
         context = null;
@@ -190,7 +217,7 @@ internal static class ReplicaCancelSelection
             return false;
         if (!ReplicaClientManager.TryGetRemoteId(__0, out int id))
         {
-            Messages.Message("目标尚未同步，请稍后重试。", MessageTypeDefOf.RejectInput, false);
+            Messages.Message(RimText.Get("目标尚未同步，请稍后重试。"), MessageTypeDefOf.RejectInput, false);
             return false;
         }
         RimSphereRuntime.Transport.Send(new Protocol.RemoteCommandPacket
@@ -255,7 +282,11 @@ internal static class DesignatorTargetHelper
 
                 if (method != null && !method.IsAbstract && !method.ContainsGenericParameters &&
                     method.ReturnType == typeof(void) && method.GetParameters()[0].ParameterType == paramType && seen.Add(method))
+                {
+                    try { _ = method.GetMethodBody(); }
+                    catch { continue; }
                     yield return method;
+                }
             }
         }
     }

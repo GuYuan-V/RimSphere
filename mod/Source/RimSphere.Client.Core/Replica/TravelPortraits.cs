@@ -240,16 +240,16 @@ internal static class TravelPortraits
         if (!Visible.TryGetValue(pawn, out var passenger) || !Active) return false;
         if (passenger.Group.Kind == TravelKind.Boarded && passenger.Group.ShuttleDef.Length == 0)
         {
-            TooltipHandler.TipRegion(rect, $"位于「{passenger.Group.Label}」· 房主切图后自动跟随");
+            TooltipHandler.TipRegion(rect, string.Format(RimText.Get("位于「{0}」· 房主切图后自动跟随"), passenger.Group.Label));
             return true;
         }
         string state = passenger.Group.Kind switch
         {
-            TravelKind.Boarded => "已登机",
-            TravelKind.Flight => "飞行中",
-            _ => "远行队"
+            TravelKind.Boarded => RimText.Get("已登机"),
+            TravelKind.Flight => RimText.Get("飞行中"),
+            _ => RimText.Get("远行队")
         };
-        TooltipHandler.TipRegion(rect, state + " · 点击定位");
+        TooltipHandler.TipRegion(rect, state + RimText.Get(" · 点击定位"));
         return true;
     }
 

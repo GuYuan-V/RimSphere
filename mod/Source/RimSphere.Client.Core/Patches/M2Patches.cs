@@ -71,18 +71,18 @@ public static class Patch_HostedGuestGizmo
             }
             var lockInfo = new Command_Action
             {
-                defaultLabel = "原主专属操控",
-                defaultDesc = $"该支援小人当前仅由 {guest.OwnerName} 操控，对方可随时开启共同操控。",
+                defaultLabel = RimText.Get("原主专属操控"),
+                defaultDesc = string.Format(RimText.Get("该支援小人当前仅由 {0} 操控，对方可随时开启共同操控。"), guest.OwnerName),
                 icon = TexCommand.ForbidOff
             };
-            lockInfo.Disable($"当前仅由 {guest.OwnerName} 操控");
+            lockInfo.Disable(string.Format(RimText.Get("当前仅由 {0} 操控"), guest.OwnerName));
             yield return lockInfo;
         }
 
         yield return new Command_Action
         {
-            defaultLabel = $"送回 {guest.OwnerName}",
-            defaultDesc = $"将 {guest.OwnerName} 派来的援军/客人打包送回原殖民地（保留当前伤势、经验、装备与背包战利品）。",
+            defaultLabel = string.Format(RimText.Get("送回 {0}"), guest.OwnerName),
+            defaultDesc = string.Format(RimText.Get("将 {0} 派来的援军/客人打包送回原殖民地（保留当前伤势、经验、装备与背包战利品）。"), guest.OwnerName),
             icon = TexCommand.Install,
             action = () => PawnTransferService.SendGuestsBackToOwner(guest.OwnerPlayerId, new List<string> { guest.PawnUid })
         };
@@ -141,7 +141,7 @@ public static class Patch_BlockExclusiveGuestOrderedJob
         if (Time.realtimeSinceStartup - _lastWarnAt > 1.5f)
         {
             _lastWarnAt = Time.realtimeSinceStartup;
-            Messages.Message($"{___pawn.LabelShortCap} 当前仅由 {guest.OwnerName} 操控。", MessageTypeDefOf.RejectInput, false);
+            Messages.Message(string.Format(RimText.Get("{0} 当前仅由 {1} 操控。"), ___pawn.LabelShortCap, guest.OwnerName), MessageTypeDefOf.RejectInput, false);
         }
         __result = false;
         return false;
@@ -163,7 +163,7 @@ public static class Patch_BlockExclusiveGuestDraft
         if (Time.realtimeSinceStartup - _lastWarnAt > 1.5f)
         {
             _lastWarnAt = Time.realtimeSinceStartup;
-            Messages.Message($"{___pawn.LabelShortCap} 当前仅由 {guest.OwnerName} 操控（未开启共同操控）。", MessageTypeDefOf.RejectInput, false);
+            Messages.Message(string.Format(RimText.Get("{0} 当前仅由 {1} 操控（未开启共同操控）。"), ___pawn.LabelShortCap, guest.OwnerName), MessageTypeDefOf.RejectInput, false);
         }
         return false;
     }
@@ -173,12 +173,15 @@ public static class Patch_BlockExclusiveGuestDraft
 public static class Patch_InvaderPreventAutoExit
 {
     public static bool Prefix(Pawn __instance) =>
-        __instance == null || !WarClientManager.TryGetInvader(__instance.thingIDNumber, out _);
+        __instance == null || !WarClientManager.TryGetInvader(__instance.thingIDNumber, out _) ||
+        !WarClientManager.IsDeployedInvader(__instance);
 }
 
 [HarmonyPatch(typeof(Pawn_JobTracker), "DetermineNextJob")]
 public static class Patch_InvaderDraftedBehavior
 {
+    private static readonly ThinkNode_QueuedJob QueuedOrders = new();
+
     public static bool Prefix(
         Pawn_JobTracker __instance,
         Pawn ___pawn,
@@ -186,30 +189,26 @@ public static class Patch_InvaderDraftedBehavior
         bool ignoreQueue,
         ref ThinkResult __result)
     {
-        if (___pawn == null || !___pawn.Spawned || ___pawn.Dead || ___pawn.Downed ||
-            ___pawn.InMentalState || ___pawn.IsPrisoner)
-            return true;
-        if (!WarClientManager.TryGetInvader(___pawn.thingIDNumber, out var inv))
+        if (___pawn?.thinker == null || !WarClientManager.TryGetInvader(___pawn.thingIDNumber, out var inv) ||
+            !WarClientManager.CanCommandInvader(___pawn))
             return true;
 
-        // 1. Honor queued player orders (Goto, AttackStatic, AttackMelee, TakeInventory, Abilities, Shift-queue).
-        if (!ignoreQueue && __instance.jobQueue != null && __instance.jobQueue.Count > 0)
+        // RimWorld owns job reservation cleanup and queue ordering. Associate
+        // the result with a real node in this pawn's tree for priority checks
+        // and save/load (our standalone queue reader has no saved node key).
+        thinkTree = ___pawn.thinker.MainThinkTree;
+        var source = ___pawn.thinker.MainThinkNodeRoot;
+        if (!ignoreQueue && __instance.jobQueue.Count > 0)
         {
-            while (__instance.jobQueue.Count > 0)
+            var queued = QueuedOrders.TryIssueJobPackage(___pawn, default);
+            if (queued.IsValid)
             {
-                QueuedJob queued = __instance.jobQueue.Dequeue();
-                if (queued?.job == null) continue;
-                if (queued.job.CanBeginNow(___pawn, whileLyingDown: false))
-                {
-                    thinkTree = ___pawn.thinker?.MainThinkTree!;
-                    __result = new ThinkResult(queued.job, null, queued.tag, fromQueue: true);
-                    return false;
-                }
-                JobMaker.ReturnToPool(queued.job);
+                __result = new ThinkResult(queued.Job, source, queued.Tag, fromQueue: true);
+                return false;
             }
         }
 
-        // 2. Never let periodic CheckForJobOverride(ignoreQueue: true) interrupt an active player-ordered job.
+        // Override checks must not consume the queue or replace a forced job.
         if (ignoreQueue && __instance.curJob is { playerForced: true })
         {
             thinkTree = null!;
@@ -217,7 +216,8 @@ public static class Patch_InvaderDraftedBehavior
             return false;
         }
 
-        thinkTree = null!;
+        // Expiry must end the job. checkOverrideOnExpire would ask for a new
+        // job with ignoreQueue=true, starving Shift orders behind combat AI.
         bool nonCombatant = ___pawn.WorkTagIsDisabled(WorkTags.Violent) ||
                             (___pawn.RaceProps.Animal && ___pawn.RaceProps.packAnimal);
 
@@ -226,8 +226,7 @@ public static class Patch_InvaderDraftedBehavior
             bool allowAutoAttack = inv.FireAtWill && !nonCombatant;
             Job waitJob = JobMaker.MakeJob(allowAutoAttack ? JobDefOf.Wait_Combat : JobDefOf.Wait);
             waitJob.expiryInterval = 180;
-            waitJob.checkOverrideOnExpire = true;
-            __result = new ThinkResult(waitJob, null);
+            __result = new ThinkResult(waitJob, source);
             return false;
         }
 
@@ -235,8 +234,7 @@ public static class Patch_InvaderDraftedBehavior
         {
             Job safeWait = JobMaker.MakeJob(JobDefOf.Wait);
             safeWait.expiryInterval = 180;
-            safeWait.checkOverrideOnExpire = true;
-            __result = new ThinkResult(safeWait, null);
+            __result = new ThinkResult(safeWait, source);
             return false;
         }
 
@@ -270,15 +268,13 @@ public static class Patch_InvaderDraftedBehavior
                 atkJob.expiryInterval = 120;
                 atkJob.locomotionUrgency = LocomotionUrgency.Sprint;
             }
-            atkJob.checkOverrideOnExpire = true;
-            __result = new ThinkResult(atkJob, null);
+            __result = new ThinkResult(atkJob, source);
             return false;
         }
 
         Job idleCombat = JobMaker.MakeJob(JobDefOf.Wait_Combat);
         idleCombat.expiryInterval = 120;
-        idleCombat.checkOverrideOnExpire = true;
-        __result = new ThinkResult(idleCombat, null);
+        __result = new ThinkResult(idleCombat, source);
         return false;
     }
 }
@@ -292,7 +288,7 @@ internal static class PvpNoPauseNotice
         if (Time.realtimeSinceStartup - _lastWarnAt > 1.5f)
         {
             _lastWarnAt = Time.realtimeSinceStartup;
-            Messages.Message("玩家交战期间禁止暂停游戏！", MessageTypeDefOf.RejectInput, false);
+            Messages.Message(RimText.Get("玩家交战期间禁止暂停游戏！"), MessageTypeDefOf.RejectInput, false);
         }
     }
 }

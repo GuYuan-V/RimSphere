@@ -72,8 +72,14 @@ internal sealed class ReplicaWorkState
         if (bytes.Length != 0 && bytes.Length != PageCells / 4) return;
         int end = Math.Min(count, start + PageCells);
         var manager = map.designationManager;
-        Restore(DesignationDefOf.Mine, 1);
-        Restore(DesignationDefOf.MineVein, 2);
+        bool prevGuard = Control.WildlifeOrders.ApplyingHostDesignations;
+        Control.WildlifeOrders.ApplyingHostDesignations = true;
+        try
+        {
+            Restore(DesignationDefOf.Mine, 1);
+            Restore(DesignationDefOf.MineVein, 2);
+        }
+        finally { Control.WildlifeOrders.ApplyingHostDesignations = prevGuard; }
 
         int Flags(int i) => bytes.Length == 0 ? 0 : bytes[(i - start) / 4] >> ((i % 4) * 2);
         void Restore(DesignationDef def, int flag)

@@ -100,7 +100,7 @@ internal static partial class TravelSync
                 // repeat empty rosters so a missed landing cannot strand a portrait.
                 if (now < feed.RefreshAt && feed.Previous != null && payload.AsSpan().SequenceEqual(feed.Previous)) continue;
                 if (payload.Length > ProtocolConstants.MaxControlPayloadBytes)
-                    throw new InvalidDataException("旅途快照超过长度上限");
+                    throw new InvalidDataException(RimText.Get("旅途快照超过长度上限"));
                 if (RimSphereRuntime.Transport.Send(data))
                 {
                     feed.Previous = payload;
@@ -175,7 +175,7 @@ internal static partial class TravelSync
         {
             if (!flight.IsPlayerControlled || !flight.Spawned || !flight.destinationTile.Valid) continue;
             Add(TravelKind.Flight, flight.ID, flight.Label, flight.Tile, flight.Pawns, null,
-                flight.destinationTile, "飞行中", flight.arrivalAction,
+                flight.destinationTile, RimText.Get("飞行中"), flight.arrivalAction,
                 Progress?.GetValue(flight) is float p ? p : 0f);
         }
         foreach (Thing t in map.listerThings.ThingsInGroup(ThingRequestGroup.Transporter))
@@ -198,11 +198,11 @@ internal static partial class TravelSync
                     if (item is PassengerShuttleLeaving leaving && leaving.innerContainer.Count > 0 &&
                         leaving.Contents?.GetShuttle() is Building_PassengerShuttle ship && ship.Faction == Faction.OfPlayer)
                         Add(TravelKind.Flight, int.MaxValue - item.thingIDNumber, ship.Label, map.Tile,
-                            leaving.Contents.innerContainer.OfType<Pawn>(), ship, leaving.destinationTile, "起飞中", leaving.arrivalAction);
+                            leaving.Contents.innerContainer.OfType<Pawn>(), ship, leaving.destinationTile, RimText.Get("起飞中"), leaving.arrivalAction);
                     if (item is PassengerShuttleIncoming incoming && incoming.Shuttle is { } landed &&
                         landed.Faction == Faction.OfPlayer)
                         Add(TravelKind.Flight, int.MaxValue - item.thingIDNumber, landed.Label, map.Tile,
-                            landed.TransporterComp.innerContainer.OfType<Pawn>(), landed, map.Tile, "正在降落",
+                            landed.TransporterComp.innerContainer.OfType<Pawn>(), landed, map.Tile, RimText.Get("正在降落"),
                             progress: 1, cell: RemoteCommandPacket.PackCell(item.Position.x, item.Position.z));
                 }
             }
@@ -257,7 +257,7 @@ internal static partial class TravelSync
                 string otherLabel = UI.ColonyName.Read(otherMap);
                 int offMapId = 1_000_000_000 + (Math.Abs(otherMap.uniqueID) % 1_000_000_000);
                 Add(TravelKind.Boarded, offMapId, otherLabel, otherMap.Tile, otherPawns, null, PlanetTile.Invalid,
-                    inspect: $"位于另一张地图「{otherLabel}」", forceLocked: true);
+                    inspect: string.Format(RimText.Get("位于另一张地图「{0}」"), otherLabel), forceLocked: true);
             }
         }
         return result;
@@ -266,10 +266,10 @@ internal static partial class TravelSync
     internal static string? Execute(Map map, RemoteCommandPacket cmd)
     {
         if (!TravelOrders.HasTravelPermission(cmd) || !TravelStatePacket.ValidOrder(cmd) ||
-            ReplicaHostSampler.FriendlyStreamKey(map) != cmd.SettlementKey) return "无权控制这支队伍。";
+            ReplicaHostSampler.FriendlyStreamKey(map) != cmd.SettlementKey) return RimText.Get("无权控制这支队伍。");
         var group = Capture(map, cmd.SettlementKey).Groups.FirstOrDefault(g =>
             g.Kind.ToString() == cmd.DefName && g.Id == cmd.ClickedThingIds[0]);
-        if (group == null || group.Locked || group.Version != cmd.PackedCells[1]) return "队伍或乘员已变化，请重新选择。";
+        if (group == null || group.Locked || group.Version != cmd.PackedCells[1]) return RimText.Get("队伍或乘员已变化，请重新选择。");
         string? error = TravelOrders.Execute(map, cmd, group);
         if (error == null && Streams.TryGetValue(cmd.SettlementKey, out var feed)) feed.Next = 0;
         return error;
